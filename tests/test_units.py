@@ -1,0 +1,172 @@
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from conftest import settle
+from software_factory import cli, costs, roles
+from software_factory.claude import AgentSpec, build_command, view
+from software_factory.server import create_app
+from software_factory.store import Refused, move
+
+
+def make_job(**kw):
+    job = {"id": "001-x", "issue": 1, "stage": "review", "round": 1, "runs": [], "ended": None}
+    job.update(kw)
+    return job
+
+
+def test_moves_are_checked():
+    job = make_job(stage="intake")
+    with pytest.raises(Refused):
+        move(job, "build")
+    move(job, "spec")
+    assert job["stage"] == "spec"
+    move(job, "merged")  # a PR merged on GitHub ends any unfinished job
+    with pytest.raises(Refused):
+        move(job, "merged")
+
+
+def test_pr_body_keeps_human_text_and_replaces_factory_sections():
+    run = {"kind": "agent", "status": "ok", "step": "build", "round": 1, "agent": "builder",
+           "usage": {"claude-opus-5-5": {"input": 10, "output": 2000, "cache_read": 50000, "cache_write": 9000,
+                                          "cost_usd": 1.2345}}}
+    job = make_job(runs=[run])
+    body = costs.pr_body("", job, ["did a thing"])
+    assert body.startswith("Closes #1") and "**$1.23**" in body and "50,000" in body
+    edited = body.replace("Closes #1", "Closes #1\n\nA note from a human.")
+    job["runs"].append({**run, "step": "review", "agent": "reviewer-code",
+                        "usage": {"claude-haiku-5-5": {"input": 1, "output": 1, "cache_read": 1, "cache_write": 1,
+                                                       "cost_usd": 0.5}}})
+    again = costs.pr_body(edited, job, ["did two things"])
+    assert "A note from a human." in again
+    assert again.count(costs.COST_START) == 1 and again.count(costs.SUMMARY_START) == 1
+    assert "**$1.73**" in again and "did two things" in again and "did a thing\n" not in again
+    assert "By model:" in again
+
+
+def test_cancelled_runs_show_tokens_without_price():
+    job = make_job(runs=[{"kind": "agent", "status": "cancelled", "step": "build", "round": 1, "agent": "builder",
+                          "usage": {"m": {"input": 5, "output": 5, "cache_read": 0, "cache_write": 0, "cost_usd": 0}}}])
+    assert "| build (cancelled) |" in costs.cost_section(job)
+
+
+def test_build_command_puts_variadic_allowlist_last_and_prompt_on_stdin():
+    spec = AgentSpec(role="reviewer-code", system_prompt="be careful", model="haiku", tools=["Read"],
+                     allowed=["Read", "Bash(git diff *)"], schema={"type": "object"}, budget=2.5)
+    cmd = build_command("claude", spec, "sid", True, [Path("/jobs/1")], ["--effort", "low"])
+    assert cmd[:2] == ["claude", "-p"]
+    assert cmd[-3:] == ["--allowedTools", "Read", "Bash(git diff *)"]
+    assert cmd[cmd.index("--resume") + 1] == "sid" and "--session-id" not in cmd
+    assert cmd[cmd.index("--permission-mode") + 1] == "dontAsk"
+    assert cmd[cmd.index("--max-budget-usd") + 1] == "2.5"
+    assert json.loads(cmd[cmd.index("--agents") + 1])["reviewer-code"]["prompt"] == "be careful"
+    assert "--effort" in cmd
+    # --json-schema needs the StructuredOutput tool, which `tools` would otherwise filter out.
+    assert json.loads(cmd[cmd.index("--agents") + 1])["reviewer-code"]["tools"] == ["Read", "StructuredOutput"]
+
+
+def test_view_compacts_events():
+    items = view({"type": "assistant", "message": {"content": [
+        {"type": "text", "text": "hello"},
+        {"type": "tool_use", "name": "Bash", "input": {"command": "git diff", "description": "Show diff"}},
+        {"type": "tool_use", "name": "StructuredOutput", "input": {"verdict": "PASS"}}]}})
+    assert [i["k"] for i in items] == ["text", "tool", "output"]
+    assert items[1]["text"] == "git diff  (Show diff)"
+    long = view({"type": "user", "message": {"content": [{"type": "tool_result", "content": "x" * 5000}]}})
+    assert len(long[0]["text"]) < 1700
+    assert view({"type": "rate_limit_event"}) == []
+
+
+def test_role_markdown_first_lines_are_parseable():
+    review = roles.review_md({"verdict": "CHANGES", "summary": ["a"], "findings": [{"location": "a.py:1",
+                                                                                   "problem": "bug"}], "notes": ""})
+    assert review.startswith("VERDICT: CHANGES\n") and "`a.py:1` bug" in review
+    intake = roles.intake_md({"decision": "NEEDS-INFO", "risk": "low", "surfaces": [], "rescoped": False,
+                              "summary": ["s"], "scope": "", "why": "w", "questions": ["q1"]})
+    assert intake.startswith("DECISION: NEEDS-INFO\nRISK: low\nSURFACES: none")
+    assert roles.issue_comment({"decision": "REJECT", "risk": "low", "surfaces": [], "rescoped": False,
+                                "summary": ["s"], "scope": "", "why": "w", "questions": []}).startswith("## Summary")
+
+
+def test_every_role_has_a_prompt_and_schema():
+    for role in roles.ROLES:
+        assert roles.schema_for(role)["type"] == "object"
+    from importlib import resources
+    for name in ("_common", *roles.ROLES):
+        assert resources.files("software_factory").joinpath(f"prompts/{name}.md").read_text().strip()
+
+
+def test_project_prompt_overrides_packaged_one(sandbox):
+    f = sandbox.factory()
+    (sandbox.repo / "factory" / "agents").mkdir()
+    (sandbox.repo / "factory" / "agents" / "intake.md").write_text("PROJECT INTAKE")
+    assert roles.system_prompt(f.config, "intake").startswith("PROJECT INTAKE")
+    assert "How the factory runs you" in roles.system_prompt(f.config, "intake")
+
+
+def test_routing_adds_surface_reviewers(sandbox):
+    f = sandbox.factory()
+    assert f.config.reviewers_for("medium", ["ui", "security"]) == {
+        "code": "sonnet", "ux": "sonnet", "ui": "haiku", "security": "opus"}
+
+
+# ---- server ---------------------------------------------------------------------
+
+
+def test_server_refuses_cross_origin_and_non_json(sandbox):
+    app = create_app(sandbox.factory())
+    with TestClient(app, base_url="http://localhost:8765") as client:
+        assert client.get("/api/state").status_code == 200
+        assert client.post("/api/queue/refresh", content="x",
+                           headers={"content-type": "text/plain"}).status_code == 415
+        assert client.post("/api/queue/refresh", json={},
+                           headers={"origin": "https://evil.example"}).status_code == 403
+        assert client.get("/api/state", headers={"host": "evil.example"}).status_code == 403
+        assert client.get("/").status_code == 200
+        assert client.get("/static/app.js").status_code == 200
+
+
+async def test_server_serves_job_files_and_run_logs(sandbox):
+    sandbox.add_issue(1, "Add a feature file")
+    f = sandbox.factory()
+    job = await f.run_issue(1)
+    await settle(f)
+    app = create_app(f)
+    with TestClient(app, base_url="http://localhost:8765") as client:
+        info = client.get(f"/api/jobs/{job['id']}").json()
+        assert "spec.md" in info["files"] and info["totals"]["cost_usd"] == pytest.approx(0.05)
+        assert client.get(f"/api/jobs/{job['id']}/files/spec.md").text.startswith("# Spec:")
+        assert client.get(f"/api/jobs/{job['id']}/files/../../config.toml").status_code in (404, 409)
+        log = f.run_log(job, job["runs"][0]["id"])
+        kinds = [i["k"] for chunk in log for i in chunk["items"]]
+        assert kinds[:3] == ["note", "system", "text"] and "done" in kinds
+        r = client.post(f"/api/jobs/{job['id']}/feedback", json={"text": ""})
+        assert r.status_code == 409 and "empty" in r.json()["error"]
+
+
+# ---- cli ------------------------------------------------------------------------
+
+
+def test_init_scaffolds_a_python_repo(tmp_path, monkeypatch):
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    (repo / "pyproject.toml").write_text('[project]\nname="x"\n[dependency-groups]\ndev=["pytest","ruff"]\n')
+    (repo / "uv.lock").write_text("")
+    monkeypatch.chdir(repo)
+    assert cli.main(["init", "--no-labels", "--agents"]) == 0
+    checks = (repo / "factory" / "checks.sh").read_text()
+    assert "uv sync --frozen" in checks and "uv run pytest -q" in checks and "uv run ruff check ." in checks
+    assert 'base_branch = "main"' in (repo / "factory" / "config.toml").read_text()
+    assert (repo / "factory" / "agents" / "builder.md").exists()
+    assert "/factory/jobs/" in (repo / ".gitignore").read_text()
+    # Running it again keeps what's there.
+    (repo / "factory" / "checks.sh").write_text("custom")
+    assert cli.main(["init", "--no-labels"]) == 0
+    assert (repo / "factory" / "checks.sh").read_text() == "custom"
+    assert (repo / ".gitignore").read_text().count("/factory/jobs/") == 1

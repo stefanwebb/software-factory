@@ -1,0 +1,143 @@
+"""Configuration and paths.
+
+The package's templates/config.toml is the source of the defaults; a project's
+factory/config.toml overrides any of its keys.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import tomllib
+from dataclasses import dataclass
+from importlib import resources
+from pathlib import Path
+from typing import Any
+
+FIXED_ROLES = ("intake", "spec-writer", "builder", "approver")
+
+
+class ConfigError(Exception):
+    pass
+
+
+def _merge(base: dict, override: dict) -> dict:
+    out = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = _merge(out[key], value)
+        else:
+            out[key] = value
+    return out
+
+
+def default_config() -> dict[str, Any]:
+    text = resources.files("software_factory").joinpath("templates/config.toml").read_text()
+    return tomllib.loads(text)
+
+
+@dataclass(frozen=True)
+class Paths:
+    repo: Path
+
+    @property
+    def factory(self) -> Path:
+        return self.repo / "factory"
+
+    @property
+    def config(self) -> Path:
+        return self.factory / "config.toml"
+
+    @property
+    def checks(self) -> Path:
+        return self.factory / "checks.sh"
+
+    @property
+    def agents(self) -> Path:
+        return self.factory / "agents"
+
+    @property
+    def jobs(self) -> Path:
+        return self.factory / "jobs"
+
+    @property
+    def worktrees(self) -> Path:
+        return self.repo / ".worktrees"
+
+    def job_dir(self, job_id: str) -> Path:
+        return self.jobs / job_id
+
+    def worktree(self, job_id: str) -> Path:
+        return self.worktrees / job_id
+
+
+@dataclass(frozen=True)
+class Config:
+    data: dict[str, Any]
+    paths: Paths
+
+    def __getitem__(self, key: str) -> Any:
+        return self.data[key]
+
+    @property
+    def concurrency(self) -> int:
+        return int(self.data["concurrency"])
+
+    @property
+    def max_rounds(self) -> int:
+        return int(self.data["max_rounds"])
+
+    @property
+    def base(self) -> str:
+        return self.data["base_branch"]
+
+    @property
+    def labels(self) -> dict[str, str]:
+        return self.data["labels"]
+
+    def model(self, role: str) -> str:
+        return self.data["models"][role]
+
+    def budget(self, role: str) -> float | None:
+        value = self.data.get("budget", {}).get(role)
+        return float(value) if value is not None else None
+
+    def reviewers_for(self, risk: str, surfaces: list[str]) -> dict[str, str]:
+        routing = self.data["routing"]
+        if risk not in routing:
+            raise ConfigError(f"risk {risk!r} isn't in [routing] ({', '.join(routing)})")
+        reviewers = dict(routing[risk])
+        for surface in surfaces:
+            extra = self.data["surface_reviewers"].get(surface)
+            if extra is None:
+                raise ConfigError(f"surface {surface!r} isn't in [surface_reviewers]")
+            reviewers.update(extra)
+        return reviewers
+
+    def port(self, job_number: int, offset: int) -> int:
+        ports = self.data["ports"]
+        return int(ports["base"]) + int(ports["step"]) * job_number + offset
+
+
+def find_repo(start: Path | None = None) -> Path:
+    """The git top-level containing `start` (default: the working directory)."""
+    start = (start or Path.cwd()).resolve()
+    res = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=start,
+                         capture_output=True, text=True)
+    if res.returncode != 0:
+        raise ConfigError(f"{start} isn't inside a git repository")
+    return Path(res.stdout.strip()).resolve()
+
+
+def load(repo: Path) -> Config:
+    paths = Paths(repo.resolve())
+    if not paths.config.exists():
+        raise ConfigError(f"no {paths.config}; run `factory init` in the repository first")
+    try:
+        user = tomllib.loads(paths.config.read_text())
+    except tomllib.TOMLDecodeError as e:
+        raise ConfigError(f"{paths.config}: {e}") from e
+    data = _merge(default_config(), user)
+    missing = [r for r in FIXED_ROLES if r not in data["models"]]
+    if missing:
+        raise ConfigError(f"[models] is missing: {', '.join(missing)}")
+    return Config(data, paths)

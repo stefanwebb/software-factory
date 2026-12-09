@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""A stand-in for `claude -p` that emits stream-json like the real CLI.
+
+Behaviour comes from $FAKE_CLAUDE_DIR/scenario.json: for each role, a list of
+outputs consumed one per call (the last one repeats). Keys starting with `_`
+control the fake: _action (commit | bad | dirty | none), _sleep, _fail.
+Every call is logged to $FAKE_CLAUDE_DIR/calls.jsonl.
+"""
+import json, os, subprocess, sys, time, uuid
+from pathlib import Path
+
+args = sys.argv[1:]
+def opt(name):
+    return args[args.index(name) + 1] if name in args else None
+
+root = Path(os.environ["FAKE_CLAUDE_DIR"])
+role = opt("--agent")
+resume = opt("--resume")
+session = resume or opt("--session-id") or str(uuid.uuid4())
+model = opt("--model") or "haiku"
+prompt = sys.stdin.read()
+allowed = args[args.index("--allowedTools") + 1:] if "--allowedTools" in args else []
+
+with (root / "calls.jsonl").open("a") as f:
+    f.write(json.dumps({"role": role, "session": session, "resume": bool(resume), "model": model,
+                        "cwd": os.getcwd(), "prompt": prompt, "allowed": allowed,
+                        "schema": json.loads(opt("--json-schema") or "{}"),
+                        "agents": json.loads(opt("--agents") or "{}")}) + "\n")
+
+scenario = json.loads((root / "scenario.json").read_text()) if (root / "scenario.json").exists() else {}
+counts_path = root / "counts.json"
+counts = json.loads(counts_path.read_text()) if counts_path.exists() else {}
+n = counts.get(role, 0)
+counts[role] = n + 1
+counts_path.write_text(json.dumps(counts))
+
+round_no = 1
+for line in prompt.splitlines():
+    if line.startswith("Round: "):
+        round_no = int(line.split()[1])
+
+defaults = {
+    "intake": {"decision": "ACCEPT", "risk": "low", "surfaces": [], "rescoped": False,
+               "summary": ["Small, clear request"], "scope": "Add feature.txt.", "why": "It fits.", "questions": []},
+    "spec-writer": {"title": "Add the feature", "summary": ["Spec for feature.txt"],
+                    "spec": "## Goal\nAdd feature.txt.\n\n## Acceptance criteria\n1. feature.txt exists."},
+    "builder": {"status": "READY", "summary": ["Added feature.txt"], "changes": "- feature.txt",
+                "acceptance": [{"criterion": "feature.txt exists", "met": True, "evidence": "ls"}],
+                "validation": "bash factory/checks.sh: pass", "log": "Built it.", "blocked": "", "_action": "commit"},
+    "reviewer": {"verdict": "PASS", "summary": ["Looks right"], "findings": [], "notes": ""},
+    "approver": {"decision": "APPROVE", "summary": ["All criteria met"], "why": "Fine.",
+                 "criteria": [{"criterion": "feature.txt exists", "met": True, "how": "read it"}], "for_human": ""},
+}
+key = "reviewer" if role.startswith("reviewer-") else role
+entries = scenario.get(role) or scenario.get(key) or [{}]
+out = {**defaults[key], **entries[min(n, len(entries) - 1)]}
+
+def emit(obj):
+    print(json.dumps(obj), flush=True)
+
+emit({"type": "system", "subtype": "init", "session_id": session, "model": model, "permissionMode": "dontAsk",
+      "tools": ["Read", "Bash"], "cwd": os.getcwd()})
+emit({"type": "assistant", "session_id": session, "message": {"id": f"msg-{uuid.uuid4()}", "model": model,
+      "content": [{"type": "text", "text": f"{role} working on round {round_no}"}],
+      "usage": {"input_tokens": 100, "output_tokens": 50}}})
+emit({"type": "assistant", "session_id": session, "message": {"id": f"msg-{uuid.uuid4()}", "model": model,
+      "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "git status"}}]}})
+emit({"type": "user", "session_id": session, "message": {"content": [
+      {"type": "tool_result", "tool_use_id": "t1", "content": "clean", "is_error": False}]}})
+
+time.sleep(float(out.pop("_sleep", 0)))
+
+def git(*a):
+    subprocess.run(["git", *a], check=True, capture_output=True)
+
+action = out.pop("_action", None)
+if role == "builder" and action in ("commit", "bad", "dirty"):
+    Path("feature.txt").write_text(("bad" if action == "bad" else "ok") + f" round {round_no} call {n}\n")
+    if action != "dirty":
+        git("add", "feature.txt")
+        git("commit", "-q", "-m", f"feature round {round_no}")
+
+fail = out.pop("_fail", None)
+usage_now = {"inputTokens": 100, "outputTokens": 50, "cacheReadInputTokens": 1000,
+             "cacheCreationInputTokens": 500, "costUSD": 0.01}
+sessions_path = root / "sessions.json"
+sessions = json.loads(sessions_path.read_text()) if sessions_path.exists() else {}
+prev = sessions.get(session, {k: 0 for k in usage_now})
+cumulative = {k: prev[k] + usage_now[k] for k in usage_now}
+sessions[session] = cumulative
+sessions_path.write_text(json.dumps(sessions))
+full_model = {"haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5",
+              "fable": "claude-fable-5-2"}.get(model, model)
+result = {"type": "result", "subtype": "error_during_execution" if fail else "success", "is_error": bool(fail),
+          "session_id": session, "num_turns": 3, "duration_ms": 1200, "result": fail or "done",
+          "total_cost_usd": cumulative["costUSD"], "permission_denials": [],
+          "modelUsage": {full_model: cumulative}, "model_usage_since_last_result": {full_model: usage_now}}
+if not fail:
+    result["structured_output"] = out
+emit(result)

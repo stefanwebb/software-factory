@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""A stand-in for the `gh` commands the factory uses, backed by $FAKE_GH_STATE (JSON)."""
+import json, os, sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+path = Path(os.environ["FAKE_GH_STATE"])
+state = json.loads(path.read_text())
+args = sys.argv[1:]
+
+def opt(name, default=None):
+    return args[args.index(name) + 1] if name in args else default
+
+def opts(name):
+    return [args[i + 1] for i, a in enumerate(args) if a == name]
+
+def body():
+    return sys.stdin.read() if opt("--body-file") == "-" else opt("--body", "")
+
+def stamp():
+    state["clock"] = state.get("clock", 0) + 1
+    return datetime.fromtimestamp(1_700_000_000 + state["clock"], timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+def save():
+    path.write_text(json.dumps(state, indent=1))
+
+def out(obj):
+    print(json.dumps(obj))
+
+def log(entry):
+    state.setdefault("log", []).append(entry)
+
+group, cmd = args[0], args[1] if len(args) > 1 else None
+if group == "api" and cmd == "user":
+    out({"login": state["login"]})
+elif group == "repo":
+    out({"nameWithOwner": "acme/demo", "url": "https://github.com/acme/demo", "defaultBranchRef": {"name": "main"}})
+elif group == "label":
+    pass
+elif group == "issue":
+    if cmd == "list":
+        label = opt("--label")
+        out([{"number": i["number"], "title": i["title"], "url": i["url"], "author": i["author"],
+              "updatedAt": "2026-01-01T00:00:00Z", "labels": [{"name": l} for l in i["labels"]]}
+             for i in state["issues"].values() if i["state"] == "OPEN" and label in i["labels"]])
+    else:
+        issue = state["issues"][args[2]]
+        if cmd == "view":
+            out({**issue, "labels": [{"name": l} for l in issue["labels"]]})
+        elif cmd == "comment":
+            issue["comments"].append({"author": {"login": state["login"]}, "body": body(), "createdAt": stamp()})
+            log(["issue-comment", issue["number"]])
+        elif cmd == "edit":
+            for l in opts("--add-label"):
+                if l not in issue["labels"]:
+                    issue["labels"].append(l)
+            for l in opts("--remove-label"):
+                if l in issue["labels"]:
+                    issue["labels"].remove(l)
+                else:
+                    print(f"label {l} not on issue", file=sys.stderr)
+        save()
+elif group == "pr":
+    if cmd == "list":
+        head = opt("--head")
+        out([{"number": p["number"], "url": p["url"]} for p in state["prs"].values()
+             if p["head"] == head and p["state"] == "OPEN"])
+    elif cmd == "create":
+        number = state.get("next_pr", 100)
+        state["next_pr"] = number + 1
+        url = f"https://github.com/acme/demo/pull/{number}"
+        state["prs"][str(number)] = {"number": number, "url": url, "state": "OPEN", "isDraft": "--draft" in args,
+                                     "head": opt("--head"), "base": opt("--base"), "title": opt("--title"),
+                                     "body": body(), "comments": []}
+        save()
+        print(url)
+    else:
+        pr = state["prs"][args[2]]
+        if cmd == "view":
+            out({k: pr[k] for k in ("number", "url", "state", "isDraft", "body")})
+        elif cmd == "edit":
+            pr["body"] = body()
+            pr["edits"] = pr.get("edits", 0) + 1
+        elif cmd == "ready":
+            pr["isDraft"] = False
+        elif cmd == "comment":
+            pr["comments"].append(body())
+        elif cmd == "merge":
+            pr["state"], pr["merge_method"] = "MERGED", [a for a in args[3:] if a.startswith("--")][0]
+            for issue in state["issues"].values():
+                if f"Closes #{issue['number']}" in pr["body"]:
+                    issue["state"] = "CLOSED"
+        elif cmd == "close":
+            pr["state"] = "CLOSED"
+        save()
+else:
+    print(f"fake gh: unsupported {args}", file=sys.stderr)
+    sys.exit(1)

@@ -1,0 +1,567 @@
+// Software factory UI: a board of jobs and a live view of each headless Claude run.
+"use strict";
+
+const RUNNING = ["intake", "spec", "build", "gate", "review", "approve", "merging"];
+const WAITING = ["needs-info", "needs-human", "approved", "cancelled"];
+
+const S = {
+  state: null,
+  jobs: {},
+  issues: [],
+  selected: null,
+  tab: "live",
+  run: null,
+  follow: true,
+  runES: null,
+  lastSeq: -1,
+  file: null,
+  actionKey: null,
+};
+
+// ---- helpers -----------------------------------------------------------------
+
+function h(tag, attrs, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "dataset") Object.assign(el.dataset, v);
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children.flat(Infinity)) {
+    if (c === null || c === undefined || c === false) continue;
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+
+const $ = (id) => document.getElementById(id);
+const fill = (el, ...kids) => el.replaceChildren(...kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false));
+const fmtUSD = (x) => (x >= 1 || x === 0 ? `$${x.toFixed(2)}` : `$${x.toFixed(3)}`);
+const fmtN = (x) => (x || 0).toLocaleString();
+const tokens = (t) => t.input + t.output + t.cache_read + t.cache_write;
+
+function fmtDuration(fromIso, toIso) {
+  if (!fromIso) return "";
+  const s = Math.max(0, Math.round(((toIso ? new Date(toIso) : new Date()) - new Date(fromIso)) / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
+  return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+}
+
+function since(fromIso, toIso) {
+  return h("span", { class: "elapsed", dataset: { from: fromIso || "", to: toIso || "" } }, fmtDuration(fromIso, toIso));
+}
+
+function toast(text, level = "error") {
+  const el = h("div", { class: `toast ${level}` }, text);
+  $("toasts").append(el);
+  setTimeout(() => el.remove(), level === "error" ? 9000 : 4000);
+}
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: method === "GET" ? undefined : JSON.stringify(body || {}),
+  });
+  const ct = res.headers.get("content-type") || "";
+  const data = ct.includes("json") ? await res.json() : await res.text();
+  if (!res.ok) throw new Error((data && data.error) || data || res.statusText);
+  return data;
+}
+
+async function act(button, fn) {
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = "…";
+  try {
+    await fn();
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
+  }
+}
+
+function stagePill(job) {
+  const stage = job.stage;
+  let cls = "";
+  if (job.error && RUNNING.includes(stage)) cls = "bad";
+  else if (RUNNING.includes(stage)) cls = job.active ? "info live" : "info";
+  else if (stage === "needs-info" || stage === "needs-human") cls = "warn";
+  else if (stage === "approved" || stage === "merged") cls = "ok";
+  const label = job.error && RUNNING.includes(stage) ? `${stage} · stopped` : stage;
+  return h("span", { class: `pill ${cls}` }, label);
+}
+
+function verdictPill(name, verdict) {
+  const cls = { PASS: "ok", CHANGES: "warn", FAIL: "bad", invalid: "bad" }[verdict] || "";
+  const mark = { PASS: "✓", CHANGES: "✗", FAIL: "✗", pending: "…" }[verdict] || "?";
+  return h("span", { class: `pill ${cls}`, title: `${name}: ${verdict}` }, `${name} ${mark}`);
+}
+
+// ---- board ---------------------------------------------------------------------
+
+function renderStats() {
+  const st = S.state;
+  if (!st) return;
+  $("repo").textContent = st.repo;
+  const jobs = Object.values(S.jobs);
+  const running = jobs.filter((j) => RUNNING.includes(j.stage)).length;
+  const waiting = jobs.filter((j) => ["needs-info", "needs-human", "approved"].includes(j.stage)).length;
+  const total = jobs.reduce((a, j) => a + j.totals.cost_usd, 0);
+  const tok = jobs.reduce((a, j) => a + tokens(j.totals), 0);
+  fill($("stats"), 
+    h("div", { class: "stat" }, h("b", {}, `${running}/${st.config.concurrency}`), h("span", {}, "running")),
+    h("div", { class: "stat" }, h("b", {}, waiting), h("span", {}, "waiting on you")),
+    h("div", { class: "stat" }, h("b", {}, fmtN(tok)), h("span", {}, "tokens")),
+    h("div", { class: "stat" }, h("b", {}, fmtUSD(total)), h("span", {}, "API-equivalent")),
+  );
+  const btn = $("run-queue");
+  btn.textContent = st.draining ? "Draining queue…" : "Run queue";
+}
+
+function jobCard(job) {
+  const reviews = Object.entries(job.reviews || {});
+  return h("div", {
+      class: `card${S.selected === job.id ? " selected" : ""}`,
+      onclick: () => selectJob(job.id),
+    },
+    h("div", { class: "line1" }, h("span", { class: "id" }, `#${job.issue} · ${job.id}`), h("span", { style: "flex:1" }), stagePill(job)),
+    h("div", { class: "title", title: job.title }, job.title),
+    h("div", { class: "meta" },
+      job.round ? h("span", {}, `round ${job.round}/${job.round_limit}`) : null,
+      job.intake && job.intake.risk ? h("span", { class: "pill" }, `${job.intake.risk} risk`) : null,
+      job.gate ? verdictPill("gate", job.gate) : null,
+      reviews.map(([r, v]) => verdictPill(r, v)),
+      h("span", { class: "spacer" }),
+      h("span", {}, fmtUSD(job.totals.cost_usd)),
+      h("span", {}, "·"),
+      since(job.started, job.ended),
+    ),
+    job.error && RUNNING.includes(job.stage) ? h("div", { class: "err", title: job.error }, job.error) : null,
+  );
+}
+
+function renderBoard() {
+  renderStats();
+  const jobs = Object.values(S.jobs).sort((a, b) => a.id.localeCompare(b.id));
+  const running = jobs.filter((j) => RUNNING.includes(j.stage));
+  const waiting = jobs.filter((j) => WAITING.includes(j.stage));
+  const done = jobs.filter((j) => j.stage === "merged" || j.stage === "rejected").reverse();
+  const queued = S.issues.filter((i) => !i.job);
+
+  const group = (title, items, extra) =>
+    h("section", { class: "group" }, h("h2", {}, h("span", {}, title), h("span", {}, items.length)), extra || items);
+
+  const issueRow = (i) =>
+    h("div", { class: "issue-row" },
+      h("span", { class: "num" }, `#${i.number}`),
+      h("a", { class: "title", href: i.url, target: "_blank", rel: "noopener", title: i.title }, i.title),
+      h("button", {
+        class: "small",
+        onclick: (e) => act(e.currentTarget, async () => {
+          const job = await api("POST", `/api/issues/${i.number}/run`);
+          selectJob(job.id);
+        }),
+      }, "Run"),
+    );
+
+  const board = $("board");
+  const scroll = board.scrollTop;
+  fill(board, [
+    group("Running", running, running.length ? running.map(jobCard) : h("div", { class: "fine" }, "Nothing running.")),
+    group("Waiting on you", waiting, waiting.length ? waiting.map(jobCard) : h("div", { class: "fine" }, "Nothing waiting.")),
+    group(`Queue · label “${S.state ? S.state.config.labels.queue : "factory"}”`, queued,
+      queued.length ? queued.map(issueRow)
+        : h("div", { class: "fine" }, S.state && S.state.issues_at ? "No new issues." : "Press Refresh queue to load issues.")),
+    done.length ? group("Done", done, done.slice(0, 30).map(jobCard)) : null,
+  ].filter(Boolean));
+  board.scrollTop = scroll;
+}
+
+// ---- detail ----------------------------------------------------------------------
+
+function selectJob(id) {
+  if (S.selected !== id) {
+    S.selected = id;
+    S.run = null;
+    S.file = null;
+    S.actionKey = null;
+    closeRunStream();
+    buildDetail();
+  }
+  renderBoard();
+}
+
+function buildDetail() {
+  const job = S.jobs[S.selected];
+  const detail = $("detail");
+  if (!job) {
+    fill(detail, h("div", { class: "empty" }, "Select a job to watch its agents work, or press ", h("b", {}, "Run queue"), "."));
+    return;
+  }
+  const tabs = ["live", "files", "usage", "activity"];
+  fill(detail, 
+    h("div", { class: "detail-head" },
+      h("div", { id: "d-title" }), h("div", { id: "d-kpis", class: "kpis" }),
+      h("div", { id: "d-banner" }), h("div", { id: "d-actions", class: "actions" })),
+    h("nav", { class: "tabs" }, tabs.map((t) =>
+      h("button", { class: `tab${S.tab === t ? " active" : ""}`, dataset: { tab: t }, onclick: () => setTab(t) },
+        { live: "Live", files: "Files", usage: "Usage", activity: "Activity" }[t]))),
+    h("div", { id: "d-body", class: "tab-body" }),
+  );
+  renderDetail(true);
+}
+
+function setTab(t) {
+  S.tab = t;
+  document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === t));
+  if (t !== "live") closeRunStream();
+  renderBody(true);
+}
+
+function renderDetail(full) {
+  const job = S.jobs[S.selected];
+  if (!job || !$("d-title")) return;
+  fill($("d-title"), 
+    h("div", { class: "row" }, h("h2", {}, job.title), stagePill(job)),
+    h("div", { class: "links" },
+      h("span", { class: "id" }, job.id),
+      h("a", { href: job.issue_url, target: "_blank", rel: "noopener" }, `Issue #${job.issue} ↗`),
+      job.pr_url ? h("a", { href: job.pr_url, target: "_blank", rel: "noopener" }, `PR #${job.pr} ↗`) : null,
+      h("span", {}, job.branch)),
+  );
+  const t = job.totals;
+  const agentRuns = job.runs.filter((r) => r.kind === "agent").length;
+  fill($("d-kpis"), 
+    h("div", { class: "kpi" }, h("b", {}, fmtUSD(t.cost_usd)), h("span", {}, "API-equivalent")),
+    h("div", { class: "kpi" }, h("b", {}, fmtN(tokens(t))), h("span", {}, "tokens")),
+    h("div", { class: "kpi" }, h("b", {}, job.round ? `${job.round}/${job.round_limit}` : "–"), h("span", {}, "round")),
+    h("div", { class: "kpi" }, h("b", {}, agentRuns), h("span", {}, "agent runs")),
+    h("div", { class: "kpi" }, h("b", {}, since(job.started, job.ended)), h("span", {}, "elapsed")),
+    job.reviewers ? h("div", { class: "kpi" },
+      h("b", {}, Object.entries(job.reviewers).map(([r, m]) => `${r}·${m}`).join("  ")), h("span", {}, "reviewers")) : null,
+  );
+  renderBanner(job);
+  renderActions(job);
+  renderBody(full);
+}
+
+async function renderBanner(job) {
+  const el = $("d-banner");
+  if (job.error && RUNNING.includes(job.stage)) {
+    fill(el, h("div", { class: "banner" }, job.error));
+  } else if (job.stage === "approved") {
+    fill(el, h("div", { class: "banner info" },
+      `Approved. Merge PR #${job.pr} on GitHub to finish, or send feedback for another round.`));
+  } else if (job.stage === "needs-human" || job.stage === "needs-info") {
+    const file = job.stage === "needs-human" ? "decision.md" : "intake.md";
+    const key = `${job.id}:${job.stage}:${job.updated}`;
+    if (el.dataset.key === key) return;
+    el.dataset.key = key;
+    try {
+      const text = await api("GET", `/api/jobs/${job.id}/files/${file}`);
+      const section = job.stage === "needs-human" ? "## For the human" : "## Questions";
+      const body = text.includes(section) ? text.split(section)[1].split("\n## ")[0].trim() : text.split("\n").slice(1).join("\n").trim();
+      fill(el, h("div", { class: "banner info" },
+        job.stage === "needs-human" ? "Needs your decision: " : "Asked the author: ", "\n", body));
+    } catch {
+      fill(el, );
+    }
+  } else {
+    el.dataset.key = "";
+    fill(el, );
+  }
+}
+
+function textForm(placeholder, submitLabel, onSubmit, cancel) {
+  const ta = h("textarea", { placeholder });
+  const submit = h("button", {
+    class: "primary",
+    onclick: (e) => act(e.currentTarget, async () => {
+      if (!ta.value.trim()) throw new Error("Write something first.");
+      await onSubmit(ta.value);
+      ta.value = "";
+    }),
+  }, submitLabel);
+  return h("div", { class: "action-form" }, ta, h("div", { class: "buttons" }, submit, cancel || null));
+}
+
+function renderActions(job) {
+  const key = `${job.id}:${job.stage}:${job.active}:${!!job.error}`;
+  if (S.actionKey === key) return;
+  S.actionKey = key;
+  const el = $("d-actions");
+  const post = (path, body) => api("POST", `/api/jobs/${job.id}/${path}`, body);
+  const btn = (label, path, cls) => h("button", { class: cls || "", onclick: (e) => act(e.currentTarget, () => post(path)) }, label);
+  const rejectToggle = () => {
+    const holder = h("div", { class: "action-form", style: "display:none" });
+    const toggle = h("button", { class: "danger", onclick: () => {
+      holder.style.display = holder.style.display === "none" ? "grid" : "none";
+    } }, "Reject…");
+    holder.append(textForm("Why reject it? This is posted on the issue, its PR is closed and the factory labels are removed.",
+      "Reject job", (text) => post("reject", { text })));
+    return [toggle, holder];
+  };
+  const parts = [];
+  if (job.active) {
+    parts.push(btn("Cancel", "cancel", "danger"));
+  } else if (RUNNING.includes(job.stage)) {
+    parts.push(btn("Resume", "resume", "primary"), btn("Cancel", "cancel", "danger"));
+  } else if (job.stage === "cancelled") {
+    parts.push(btn(`Resume at ${job.resume_stage}`, "resume", "primary"), ...rejectToggle());
+  } else if (job.stage === "needs-info") {
+    parts.push(textForm("Answer the questions. This is posted on the issue as you, then intake runs again.",
+      "Answer and re-run intake", (text) => post("answer", { text })), ...rejectToggle());
+  } else if (job.stage === "needs-human" || job.stage === "approved") {
+    parts.push(textForm("Feedback for the builder. It starts another round with a fresh round budget.",
+      "Send feedback to the builder", (text) => post("feedback", { text })), ...rejectToggle());
+  }
+  fill(el, ...parts);
+}
+
+function renderBody(full) {
+  const body = $("d-body");
+  const job = S.jobs[S.selected];
+  if (!body || !job) return;
+  if (S.tab === "live") renderLive(job, full);
+  else if (S.tab === "files") { if (full) renderFiles(job); }
+  else if (S.tab === "usage") renderUsage(job);
+  else renderActivity(job);
+}
+
+// ---- live tab ---------------------------------------------------------------------
+
+function renderLive(job, full) {
+  const body = $("d-body");
+  if (full || !$("runs")) {
+    fill(body, 
+      h("div", { id: "runs", class: "runs" }),
+      h("div", { class: "console-wrap" },
+        h("div", { class: "console-bar" },
+          h("span", { id: "console-title" }, "no run selected"),
+          h("label", {}, h("input", { type: "checkbox", id: "follow", checked: S.follow ? true : null,
+            onchange: (e) => { S.follow = e.target.checked; } }), "follow latest")),
+        h("div", { id: "console", class: "console" }, h("div", { class: "placeholder" }, "Waiting for the first run…"))),
+    );
+    S.lastSeq = -1;
+    const pick = S.run && job.runs.find((r) => r.id === S.run) ? S.run
+      : (job.runs.filter((r) => r.status === "running").pop() || job.runs[job.runs.length - 1] || {}).id;
+    if (pick) openRun(pick, true);
+  }
+  renderRuns(job);
+}
+
+function renderRuns(job) {
+  const el = $("runs");
+  if (!el) return;
+  const children = [];
+  let round = null;
+  for (const r of job.runs) {
+    if (r.round !== round) {
+      round = r.round;
+      children.push(h("div", { class: "round-sep" }, round ? `Round ${round}` : "Before building"));
+    }
+    const usd = r.kind === "agent" ? fmtUSD(r.cost_usd || 0) : "";
+    const tok = Object.values(r.usage || {}).reduce((a, u) => a + tokens(u), 0);
+    children.push(h("div", {
+        class: `run${S.run === r.id ? " selected" : ""}`,
+        onclick: () => openRun(r.id),
+      },
+      h("div", { class: "r1" },
+        h("span", { class: `status-dot ${r.status}`, title: r.status }),
+        h("span", { class: "agent" }, r.agent),
+        r.model ? h("span", { class: "pill" }, r.model) : null,
+        r.verdict ? verdictPill(r.step, r.verdict) : null,
+        r.resumed ? h("span", { class: "pill", title: "resumed session" }, "resumed") : null),
+      h("div", { class: "r2" },
+        h("span", {}, r.step),
+        since(r.started, r.ended),
+        tok ? h("span", {}, `${fmtN(tok)} tok`) : null,
+        r.denials && r.denials.length ? h("span", { class: "pill bad", title: r.denials.map((d) => `${d.tool} ${d.input}`).join("\n") }, `${r.denials.length} denied`) : null,
+        h("span", { class: "cost" }, usd)),
+      r.error ? h("div", { class: "r2", style: "color:var(--bad)" }, r.error.slice(0, 160)) : null,
+    ));
+  }
+  if (!children.length) children.push(h("div", { class: "fine" }, "No runs yet."));
+  fill(el, ...children);
+}
+
+function closeRunStream() {
+  if (S.runES) S.runES.close();
+  S.runES = null;
+}
+
+function openRun(runId, keepFollow) {
+  const job = S.jobs[S.selected];
+  if (!job) return;
+  if (!keepFollow) {
+    const latest = job.runs[job.runs.length - 1];
+    S.follow = latest && latest.id === runId;
+    const f = $("follow");
+    if (f) f.checked = S.follow;
+  }
+  S.run = runId;
+  S.lastSeq = -1;
+  closeRunStream();
+  const run = job.runs.find((r) => r.id === runId);
+  $("console-title").textContent = run ? `${run.agent} · ${run.step} · ${run.session_id || run.id}` : runId;
+  fill($("console"), );
+  renderRuns(job);
+  const es = new EventSource(`/api/jobs/${encodeURIComponent(job.id)}/runs/${encodeURIComponent(runId)}/stream`);
+  es.onmessage = (m) => {
+    const evt = JSON.parse(m.data);
+    if (evt.type === "log") {
+      if (evt.seq <= S.lastSeq) return;
+      S.lastSeq = evt.seq;
+      appendItems(evt.items);
+    }
+  };
+  S.runES = es;
+}
+
+function appendItems(items) {
+  const con = $("console");
+  if (!con) return;
+  const atBottom = con.scrollHeight - con.scrollTop - con.clientHeight < 80;
+  for (const it of items) {
+    let el;
+    if (it.k === "tool") el = h("div", { class: "it tool" }, h("b", {}, it.name), it.text);
+    else if (it.k === "result") {
+      const [first, ...rest] = (it.text || "(no output)").split("\n");
+      el = h("details", { class: `result${it.error ? " error" : ""}` },
+        h("summary", {}, first.slice(0, 200) + (rest.length ? `  (+${rest.length} lines)` : "")),
+        rest.length ? h("div", { class: "it" }, rest.join("\n")) : null);
+    } else if (it.k === "output") el = h("div", { class: "it output" }, "structured output\n", it.text);
+    else el = h("div", { class: `it ${it.k}${it.error ? " error" : ""}` }, it.text);
+    con.append(el);
+  }
+  if (atBottom) con.scrollTop = con.scrollHeight;
+}
+
+// ---- files, usage, activity -----------------------------------------------------------
+
+async function renderFiles(job) {
+  const body = $("d-body");
+  const list = h("div", { class: "file-list" });
+  const view = h("pre", { class: "file-view" }, "Select a file.");
+  fill(body, h("div", { class: "pane" }, h("div", { class: "files" }, list, view)));
+  const info = await api("GET", `/api/jobs/${job.id}`);
+  const show = async (f) => {
+    S.file = f;
+    list.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.f === f));
+    view.textContent = await api("GET", `/api/jobs/${job.id}/files/${f}`);
+  };
+  fill(list, ...info.files.map((f) => h("button", { dataset: { f }, onclick: () => show(f) }, f)));
+  if (!info.files.length) list.append(h("div", { class: "fine" }, "No files yet."));
+  const first = S.file && info.files.includes(S.file) ? S.file : info.files[0];
+  if (first) show(first);
+}
+
+function renderUsage(job) {
+  const rows = [];
+  for (const r of job.runs.filter((r) => r.kind === "agent")) {
+    const entries = Object.entries(r.usage || {});
+    if (!entries.length) rows.push(h("tr", {}, h("td", {}, r.step), h("td", {}, r.round || "–"), h("td", {}, r.agent),
+      h("td", {}, r.model), h("td", { class: "n", colspan: 5 }, r.status === "running" ? "running…" : "no usage reported")));
+    for (const [model, u] of entries) {
+      rows.push(h("tr", {},
+        h("td", {}, r.step + (r.status !== "ok" ? ` (${r.status})` : "")), h("td", {}, r.round || "–"), h("td", {}, r.agent),
+        h("td", {}, model), h("td", { class: "n" }, fmtN(u.input)), h("td", { class: "n" }, fmtN(u.output)),
+        h("td", { class: "n" }, fmtN(u.cache_read)), h("td", { class: "n" }, fmtN(u.cache_write)),
+        h("td", { class: "n" }, fmtUSD(u.cost_usd))));
+    }
+  }
+  const t = job.totals;
+  fill($("d-body"), h("div", { class: "pane" },
+    h("table", { class: "usage" },
+      h("thead", {}, h("tr", {}, ["Step", "Round", "Agent", "Model"].map((c) => h("th", {}, c)),
+        ["Input", "Output", "Cache read", "Cache write", "Cost"].map((c) => h("th", { class: "n" }, c)))),
+      h("tbody", {}, rows),
+      h("tfoot", {}, h("tr", {}, h("td", { colspan: 4 }, "Total"), h("td", { class: "n" }, fmtN(t.input)),
+        h("td", { class: "n" }, fmtN(t.output)), h("td", { class: "n" }, fmtN(t.cache_read)),
+        h("td", { class: "n" }, fmtN(t.cache_write)), h("td", { class: "n" }, fmtUSD(t.cost_usd))))),
+    h("p", { class: "fine" }, "Priced by Claude Code at API list prices. On a subscription plan this measures usage, not your bill. "
+      + "The same table is kept up to date in the PR description.")));
+}
+
+function renderActivity(job) {
+  const items = (job.activity || []).slice().reverse();
+  fill($("d-body"), h("div", { class: "pane" },
+    h("ul", { class: "activity" }, items.map((a) =>
+      h("li", {}, h("time", { title: a.at }, new Date(a.at).toLocaleTimeString()), h("span", {}, a.text)))),
+    items.length ? null : h("div", { class: "fine" }, "Nothing yet.")));
+}
+
+// ---- live updates ------------------------------------------------------------------------
+
+function onEvent(evt) {
+  if (evt.type === "state") {
+    S.state = evt.state;
+    S.jobs = Object.fromEntries(evt.state.jobs.map((j) => [j.id, j]));
+    S.issues = evt.state.issues;
+    renderBoard();
+    if (S.selected && S.jobs[S.selected]) renderDetail(false);
+  } else if (evt.type === "job") {
+    const prev = S.jobs[evt.job.id];
+    S.jobs[evt.job.id] = evt.job;
+    renderBoard();
+    if (S.selected === evt.job.id) {
+      if (!prev || !$("d-title")) buildDetail();
+      else renderDetail(false);
+      maybeFollow(evt.job);
+    }
+  } else if (evt.type === "run") {
+    const job = S.jobs[evt.job];
+    if (!job) return;
+    const i = job.runs.findIndex((r) => r.id === evt.run.id);
+    if (i >= 0) job.runs[i] = evt.run; else job.runs.push(evt.run);
+    if (S.selected === evt.job && S.tab === "live") {
+      renderRuns(job);
+      maybeFollow(job);
+    }
+  } else if (evt.type === "issues") {
+    S.issues = evt.issues;
+    if (S.state) S.state.issues_at = evt.issues_at;
+    renderBoard();
+  } else if (evt.type === "draining") {
+    if (S.state) S.state.draining = evt.draining;
+    renderStats();
+  } else if (evt.type === "notice") {
+    toast(evt.text, evt.level);
+  }
+}
+
+function maybeFollow(job) {
+  if (!S.follow || S.tab !== "live" || !job.runs.length) return;
+  const latest = job.runs[job.runs.length - 1];
+  if (latest.id !== S.run && latest.status === "running") openRun(latest.id, true);
+}
+
+function connect() {
+  const es = new EventSource("/api/events");
+  es.onopen = () => $("conn").classList.add("live");
+  es.onerror = () => $("conn").classList.remove("live");
+  es.onmessage = (m) => onEvent(JSON.parse(m.data));
+}
+
+$("run-queue").addEventListener("click", (e) => act(e.currentTarget, async () => {
+  await api("POST", "/api/queue/run");  // the event stream carries the new state
+  toast("Draining the queue.", "info");
+}));
+$("refresh").addEventListener("click", (e) => act(e.currentTarget, async () => {
+  await api("POST", "/api/queue/refresh");
+}));
+
+setInterval(() => {
+  document.querySelectorAll(".elapsed").forEach((el) => {
+    if (!el.dataset.to) el.textContent = fmtDuration(el.dataset.from, null);
+  });
+}, 1000);
+
+connect();

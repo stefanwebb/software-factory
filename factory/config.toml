@@ -1,0 +1,86 @@
+# Software factory configuration.
+#
+# Anything you leave out falls back to the package defaults shown here.
+
+# How many jobs run at once. Every job between intake and merge holds a slot;
+# jobs waiting on a human or an issue author don't.
+concurrency = 2
+
+# Build rounds (build -> gate -> review) per job before a human is asked.
+max_rounds = 3
+
+# The branch every job starts from and its PR targets.
+base_branch = "main"
+
+# How `gh pr merge` merges: "merge", "squash" or "rebase".
+merge_method = "squash"
+
+# When true, an APPROVE from the approver syncs the branch with the base,
+# re-runs the gate and merges the PR. When false, the PR is marked ready and
+# labelled for you to merge.
+auto_merge = false
+
+# Files no job may modify or delete (fnmatch patterns; `*` also matches `/`).
+# The gate fails a branch that touches one. Adding new files is fine.
+protected_paths = [
+    "factory/checks.sh",
+    "factory/config.toml",
+    "factory/agents/*",
+]
+
+# Seconds before factory/checks.sh is killed.
+checks_timeout = 1800
+
+[labels]
+queue = "factory"
+needs_info = "factory:needs-info"
+needs_human = "factory:needs-human"
+approved = "factory:approved"
+
+# Model per fixed role: an alias (fable, opus, sonnet, haiku) or a full model id.
+[models]
+intake = "fable"
+spec-writer = "opus"
+builder = "opus"
+approver = "opus"
+
+# Intake rates each job's risk; this picks the code reviewer's model for it.
+[routing]
+low = { code = "haiku" }
+medium = { code = "sonnet" }
+high = { code = "sonnet" }
+
+# Extra reviewers when intake flags a surface.
+[surface_reviewers]
+ui = { ux = "sonnet", ui = "haiku" }
+security = { security = "opus" }
+
+# Optional USD cap per agent run (passed as --max-budget-usd), by role.
+[budget]
+# builder = 10.0
+
+[permissions]
+# Agents run with `--permission-mode dontAsk`: anything not allowed below is
+# denied, and the denial shows in the UI. Read-only tools and read-only shell
+# commands are always allowed. The builder may also edit files in its worktree
+# and run git add/commit/status/diff/log/show/restore/rm/mv and checks.sh.
+#
+# Extra Bash patterns the builder may run, e.g. "uv run *", "npm *", "pytest *".
+builder_bash = ["uv sync *", "uv run *"]
+# Extra tool rules for every agent, e.g. an MCP tool.
+extra_tools = []
+
+# Agents that start dev servers get a port: base + step * job number, plus 0
+# for the builder, 1 for reviewer-ux and 2 for reviewer-ui.
+[ports]
+base = 5100
+step = 10
+
+[claude]
+binary = "claude"
+# Extra arguments for every `claude -p` call.
+extra_args = []
+
+[server]
+host = "127.0.0.1"
+port = 8765

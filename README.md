@@ -1,0 +1,143 @@
+# software-factory
+
+An issue-driven software factory for any GitHub repository. Label an issue
+`factory`, press **Run queue** in the web UI, and a pipeline of headless
+Claude Code agents decides whether the issue is worth building, writes a
+spec, builds it in its own git worktree, runs your checks, reviews it, and
+opens a pull request that closes the issue. Every PR description carries a
+live table of the job's token usage and API-equivalent spend.
+
+The orchestrator is plain Python: a FastAPI server that runs the pipeline as a
+state machine and starts one `claude -p` process per agent step. You watch
+every session stream live in the browser.
+
+```
+issues labelled `factory`
+        │
+        ▼
+intake ─────── NEEDS-INFO → asks the author on the issue, waits for a reply
+        │      REJECT     → says why on the issue, removes the label
+        ▼ ACCEPT, maybe rescoped; rates risk + surfaces → picks reviewers
+spec-writer → spec.md
+        ▼
+builder → commits in .worktrees/<job>; the orchestrator pushes and opens a draft PR
+        ▼            ▲
+gate ──── FAIL ──────┤  your factory/checks.sh, plus protected-path check
+        ▼ PASS       │
+reviewers ─ CHANGES ─┘  code (+ ux & ui for UI changes, + security), in parallel
+        ▼ all PASS
+approver ── APPROVE  → PR ready + labelled factory:approved (or auto-merge)
+         └─ ESCALATE → PR ready, question posted, labelled factory:needs-human
+```
+
+## Requirements
+
+- Python 3.11+ and [uv](https://docs.astral.sh/uv/) (or pip)
+- [Claude Code](https://code.claude.com) logged in (`claude --version`)
+- An authenticated [`gh`](https://cli.github.com/) that can push to the repo
+  and manage its labels
+- A repo whose default branch exists on `origin`
+
+## Install into a project
+
+```bash
+cd your-project
+uv tool install git+https://github.com/stefanwebb/software-factory   # or: uv add --dev ...
+factory init            # writes factory/config.toml, factory/checks.sh, labels, .gitignore
+bash factory/checks.sh  # must pass on your default branch
+git add factory .gitignore && git commit -m "Add the software factory" && git push
+factory serve --open    # http://localhost:8765
+```
+
+`factory init` guesses your checks from `pyproject.toml`, `package.json`,
+`Cargo.toml`, `go.mod` or a `Makefile`. Edit `factory/checks.sh` until it runs
+your real lint, typecheck, test and build commands and exits non-zero on any
+failure. Then label an issue `factory` and press **Run queue**.
+
+`factory init --agents` also copies the agent prompts into `factory/agents/`
+so you can tailor them (say, what the security reviewer should watch for in
+your stack). A project's copy overrides the packaged default, prompt by
+prompt.
+
+## Commands
+
+```
+factory init [--agents] [--force] [--no-labels]   set up the current repo
+factory serve [--port N] [--open]                 the orchestrator and its web UI
+factory status                                    jobs, stages, tokens and cost
+factory doctor [--checks]                         check claude, gh, origin, config
+```
+
+## The web UI
+
+- **Run queue** drains every open `factory` issue, `concurrency` jobs at a
+  time, and resumes jobs that were interrupted. Each queued issue also has
+  its own **Run** button.
+- **Live** shows every run of the selected job: intake, spec writer, each
+  build round, gate, every reviewer, the approver. Click one to stream its
+  output: assistant text, tool calls and results, the structured verdict,
+  denied permissions, and the final cost line. "Follow latest" jumps to each
+  new run.
+- **Files** shows what each step wrote: `intake.md`, `spec.md`, `build.md`,
+  `round-N/checks.md`, `round-N/review-*.md`, `decision.md`.
+- **Usage** breaks tokens and cost down per run and model.
+- **Actions** appear when a job waits on you: answer intake's questions,
+  send feedback to the builder for another round, reject the job, or
+  cancel/resume a running one.
+
+You approve by merging the PR on GitHub. The factory notices on the next
+queue refresh and marks the job merged.
+
+## Configuration
+
+`factory/config.toml` (all keys optional; defaults shown in the file `init` writes):
+
+| Key | Default | |
+|---|---|---|
+| `concurrency` | 2 | jobs running at once |
+| `max_rounds` | 3 | build → gate → review rounds before a human is asked |
+| `base_branch` | detected | branch jobs start from and PRs target |
+| `merge_method` | `squash` | for auto-merge |
+| `auto_merge` | `false` | merge APPROVEd PRs (after syncing and re-gating) |
+| `protected_paths` | checks, config, agents | files no job may modify |
+| `[models]` | fable / opus | model per fixed role |
+| `[routing]`, `[surface_reviewers]` | | reviewers and their models by risk and surface |
+| `[budget]` | none | per-role `--max-budget-usd` cap |
+| `[permissions] builder_bash` | `[]` | extra Bash patterns the builder may run, e.g. `"npm *"` |
+
+## Cost
+
+Each `claude -p` run reports per-model tokens and `costUSD` in its final
+event; the factory records them per run and keeps a table in the PR
+description up to date after every step. That's Claude Code's API list-price
+figure: on a subscription it measures usage, not your bill. Runs that are
+cancelled or crash before finishing report tokens without a price.
+
+## Safety
+
+- Only issues labelled `factory` run; labels need triage or write access.
+- Issue text reaches agents only as quoted data in `issue.md`, never in a
+  prompt; only comments by the issue author and the operator are included.
+- Agents run with `--permission-mode dontAsk` and a per-role allowlist.
+  Intake, spec writer, reviewers and approver can only read. The builder can
+  edit files inside its worktree, commit, and run `checks.sh` plus whatever
+  you add to `builder_bash`. No agent can push or call GitHub: the
+  orchestrator does that.
+- The gate runs the main checkout's `checks.sh`, so a branch can't weaken
+  the checks it's judged by, and fails any branch touching `protected_paths`.
+- The server binds to localhost and refuses cross-origin or non-JSON writes.
+
+See [DESIGN.md](DESIGN.md) for how it works and why.
+
+## Development
+
+```bash
+uv sync
+uv run pytest        # runs the whole pipeline against fake claude/gh CLIs and a local git origin
+```
+
+## License
+
+MIT. The pipeline design is inspired by
+[ZazenCodes' software factory v2](https://github.com/zazencodes/zazencodes-season-3/tree/main/src/software-factory-claude-code-v2);
+the code and prompts here are written independently.
