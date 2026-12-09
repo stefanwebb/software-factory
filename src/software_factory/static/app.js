@@ -258,7 +258,7 @@ async function renderBanner(job) {
     fill(el, h("div", { class: "banner" }, job.error));
   } else if (job.stage === "approved") {
     fill(el, h("div", { class: "banner info" },
-      `Approved. Merge PR #${job.pr} on GitHub to finish, or send feedback for another round.`));
+      `Approved. Merge PR #${job.pr} here or on GitHub to finish, or send feedback for another round.`));
   } else if (job.stage === "needs-human" || job.stage === "needs-info") {
     const file = job.stage === "needs-human" ? "decision.md" : "intake.md";
     const key = `${job.id}:${job.stage}:${job.updated}`;
@@ -308,6 +308,19 @@ function renderActions(job) {
       "Reject job", (text) => post("reject", { text })));
     return [toggle, holder];
   };
+  const mergeToggle = () => {
+    const holder = h("div", { class: "action-form", style: "display:none" });
+    const toggle = h("button", { class: "primary", onclick: () => {
+      holder.style.display = holder.style.display === "none" ? "grid" : "none";
+    } }, `Merge PR #${job.pr}…`);
+    holder.append(
+      `Merge PR #${job.pr} into ${job.base}? The factory syncs with ${job.base}, re-runs the checks, then merges. `
+        + "This can't be undone from here.",
+      h("div", { class: "buttons" },
+        h("button", { class: "primary", onclick: (e) => act(e.currentTarget, () => post("merge")) }, "Confirm merge"),
+        h("button", { onclick: () => { holder.style.display = "none"; } }, "Keep it")));
+    return [toggle, holder];
+  };
   const parts = [];
   if (job.active) {
     parts.push(btn("Cancel", "cancel", "danger"));
@@ -319,6 +332,7 @@ function renderActions(job) {
     parts.push(textForm("Answer the questions. This is posted on the issue as you, then intake runs again.",
       "Answer and re-run intake", (text) => post("answer", { text })), ...rejectToggle());
   } else if (job.stage === "needs-human" || job.stage === "approved") {
+    if (job.stage === "approved") parts.push(...mergeToggle());
     parts.push(textForm("Feedback for the builder. It starts another round with a fresh round budget.",
       "Send feedback to the builder", (text) => post("feedback", { text })), ...rejectToggle());
   }
