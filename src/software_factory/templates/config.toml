@@ -60,15 +60,23 @@ security = { security = "opus" }
 # builder = 10.0
 
 [permissions]
-# Agents run with `--permission-mode dontAsk`: anything not allowed below is
-# denied, and the denial shows in the UI. Read-only tools and read-only shell
-# commands are always allowed. The builder may also edit files in its worktree
-# and run git add/commit/status/diff/log/show/restore/rm/mv and checks.sh.
-#
-# Extra Bash patterns the builder may run, e.g. "uv run *", "npm *", "pytest *".
+# How headless agents get permission for actions:
+#   "auto"    - Claude Code's auto mode: a classifier approves or denies each
+#               action that isn't pre-approved below. No prompts, few stalls.
+#   "dontAsk" - strict allowlist: anything not pre-approved below is denied.
+# Either way, denials show on the run in the UI, the `deny` rules always win,
+# and each role keeps its tool set (intake, spec writer, reviewers and approver
+# have no Edit or Write tools).
+mode = "auto"
+# Pre-approved for everyone: read-only tools. For the builder also: edits in
+# its worktree, git add/commit/status/diff/log/show/restore/rm/mv, checks.sh,
+# and these extra Bash patterns, e.g. "uv run *", "npm *", "pytest *".
 builder_bash = []
-# Extra tool rules for every agent, e.g. an MCP tool.
+# Extra tool rules pre-approved for every agent, e.g. an MCP tool.
 extra_tools = []
+# Rules denied for every agent, on top of the built-in ones: agents never push
+# or call GitHub (the orchestrator does that).
+deny = []
 
 # Agents that start dev servers get a port: base + step * job number, plus 0
 # for the builder, 1 for reviewer-ux and 2 for reviewer-ui.

@@ -11,7 +11,7 @@ from importlib import resources
 from pathlib import Path
 
 from .claude import AgentSpec
-from .config import Config
+from .config import Config, ConfigError
 
 REVIEWERS = ("code", "security", "ux", "ui")
 ROLES = ("intake", "spec-writer", "builder", *(f"reviewer-{r}" for r in REVIEWERS), "approver")
@@ -105,6 +105,9 @@ def system_prompt(config: Config, role: str) -> str:
 READ = ["Read", "Grep", "Glob"]
 GIT_READ = ["Bash(git diff *)", "Bash(git log *)", "Bash(git show *)", "Bash(git status *)",
             "Bash(git branch --show-current)", "Bash(git rev-parse *)"]
+# Agents never push or talk to GitHub, whatever the permission mode.
+DENY = ["Bash(git push)", "Bash(git push *)", "Bash(gh)", "Bash(gh *)"]
+PERMISSION_MODES = ("auto", "dontAsk")
 GIT_WRITE = ["Bash(git add *)", "Bash(git commit *)", "Bash(git restore *)", "Bash(git rm *)", "Bash(git mv *)"]
 
 
@@ -126,8 +129,12 @@ def agent_spec(config: Config, role: str, model: str, worktree: Path | None) -> 
     else:
         tools, allowed = [*READ, "Bash"], [*READ, *GIT_READ]
     allowed += list(perms.get("extra_tools", []))
+    mode = perms.get("mode", "auto")
+    if mode not in PERMISSION_MODES:
+        raise ConfigError(f"[permissions] mode must be one of {', '.join(PERMISSION_MODES)}, not {mode!r}")
     return AgentSpec(role=role, system_prompt=system_prompt(config, role), model=model, tools=tools,
-                     allowed=allowed, schema=schema_for(role), budget=config.budget(role))
+                     allowed=allowed, schema=schema_for(role), budget=config.budget(role),
+                     permission_mode=mode, disallowed=[*DENY, *perms.get("deny", [])])
 
 
 # ---- Structured output → the step's Markdown file ---------------------------

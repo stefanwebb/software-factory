@@ -4,7 +4,8 @@ Each run is
 
     claude -p --output-format stream-json --verbose
            --agents <one role> --agent <role> --model <model>
-           --permission-mode dontAsk --allowedTools <rules…>
+           --permission-mode auto|dontAsk
+           --disallowedTools <never: git push, gh…> --allowedTools <pre-approved…>
            --json-schema <verdict schema>
            --session-id <new uuid> | --resume <builder session>
 
@@ -49,6 +50,8 @@ class AgentSpec:
     allowed: list[str]
     schema: dict
     budget: float | None = None
+    permission_mode: str = "auto"
+    disallowed: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -110,13 +113,15 @@ def build_command(binary: str, spec: AgentSpec, session_id: str, resume: bool,
     }}
     cmd = [binary, "-p", "--output-format", "stream-json", "--verbose",
            "--agents", json.dumps(agent), "--agent", spec.role, "--model", spec.model,
-           "--permission-mode", "dontAsk", "--json-schema", json.dumps(spec.schema)]
+           "--permission-mode", spec.permission_mode, "--json-schema", json.dumps(spec.schema)]
     cmd += ["--resume", session_id] if resume else ["--session-id", session_id]
     for d in add_dirs:
         cmd += ["--add-dir", str(d)]
     if spec.budget is not None:
         cmd += ["--max-budget-usd", str(spec.budget)]
     cmd += list(extra_args)
+    if spec.disallowed:
+        cmd += ["--disallowedTools", *spec.disallowed]  # variadic: ends at the next flag
     cmd += ["--allowedTools", *spec.allowed]  # variadic, so it goes last
     return cmd
 

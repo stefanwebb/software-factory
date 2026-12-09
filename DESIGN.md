@@ -28,7 +28,7 @@ transition, and survives restarts because every fact it needs is in
 ```
 claude -p --output-format stream-json --verbose
        --agents '{"<role>": {prompt, tools, model}}' --agent <role> --model <model>
-       --permission-mode dontAsk --allowedTools <role's rules…>
+       --permission-mode auto --disallowedTools <git push, gh…> --allowedTools <role's rules…>
        --json-schema <role's verdict schema>
        --session-id <uuid>  |  --resume <builder session>
        --add-dir <job folder>
@@ -54,12 +54,22 @@ the branch is clean and ahead of the base, pushes it, and opens the draft PR.
 If the builder leaves uncommitted work, it gets one "fix-up" turn, and then
 the job stops with an error.
 
-**Permissions are allowlists, not prompts.** `dontAsk` denies anything not
-pre-approved and reports it in `permission_denials` (shown on the run in the
-UI). Read-only tools and read-only shell commands are allowed for everyone.
-The builder also gets `Edit`/`Write` scoped to its worktree
-(`Edit(//abs/worktree/**)`), git add/commit/restore/rm/mv, `checks.sh`, and
-the project's `builder_bash` patterns. Nobody gets `git push`.
+**Permissions never prompt.** A headless run can't answer a prompt, so every
+action is decided up front or by a classifier. Three layers:
+
+1. *Tool sets per role.* Intake, spec writer, reviewers and approver have no
+   Edit or Write tools; only the builder does.
+2. *Deny rules that always win.* `git push` and `gh` for every agent, plus
+   `[permissions] deny`.
+3. *The mode for everything else.* `auto` (default) lets Claude Code's
+   classifier approve or deny each action that isn't pre-approved; `dontAsk`
+   denies it. Pre-approved in both: read-only tools, and for the builder,
+   `Edit`/`Write` scoped to its worktree (`Edit(//abs/worktree/**)`), git
+   add/commit/restore/rm/mv, `checks.sh` and `builder_bash`.
+
+Denials are reported in `permission_denials` and shown on the run in the UI.
+Strict allowlists turned out to cost turns: agents tried shell one-liners,
+were refused, and fell back to file tools. Auto mode avoids that.
 
 **Cost is reported by Claude Code.** The `result` event carries
 `modelUsage`, which has per-model input, output, cache-read and cache-write

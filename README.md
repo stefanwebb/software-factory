@@ -103,7 +103,9 @@ queue refresh and marks the job merged.
 | `[models]` | fable / opus | model per fixed role |
 | `[routing]`, `[surface_reviewers]` | | reviewers and their models by risk and surface |
 | `[budget]` | none | per-role `--max-budget-usd` cap |
-| `[permissions] builder_bash` | `[]` | extra Bash patterns the builder may run, e.g. `"npm *"` |
+| `[permissions] mode` | `auto` | `auto` (classifier) or `dontAsk` (strict allowlist) |
+| `[permissions] builder_bash` | `[]` | extra Bash patterns pre-approved for the builder, e.g. `"npm *"` |
+| `[permissions] deny` | `[]` | extra rules denied for every agent |
 
 ## Cost
 
@@ -118,11 +120,12 @@ cancelled or crash before finishing report tokens without a price.
 - Only issues labelled `factory` run; labels need triage or write access.
 - Issue text reaches agents only as quoted data in `issue.md`, never in a
   prompt; only comments by the issue author and the operator are included.
-- Agents run with `--permission-mode dontAsk` and a per-role allowlist.
-  Intake, spec writer, reviewers and approver can only read. The builder can
-  edit files inside its worktree, commit, and run `checks.sh` plus whatever
-  you add to `builder_bash`. No agent can push or call GitHub: the
-  orchestrator does that.
+- Agents run headless with `--permission-mode auto` by default: Claude Code's
+  classifier approves or denies each action that isn't pre-approved, and
+  denials show on the run in the UI. Set `[permissions] mode = "dontAsk"`
+  for a strict allowlist instead. Intake, spec writer, reviewers and approver
+  have no Edit/Write tools. `git push` and `gh` are denied for every agent in
+  either mode: the orchestrator does those.
 - The gate runs the main checkout's `checks.sh`, so a branch can't weaken
   the checks it's judged by, and fails any branch touching `protected_paths`.
 - The server binds to localhost and refuses cross-origin or non-JSON writes.

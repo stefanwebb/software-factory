@@ -58,11 +58,13 @@ def test_cancelled_runs_show_tokens_without_price():
 def test_build_command_puts_variadic_allowlist_last_and_prompt_on_stdin():
     spec = AgentSpec(role="reviewer-code", system_prompt="be careful", model="haiku", tools=["Read"],
                      allowed=["Read", "Bash(git diff *)"], schema={"type": "object"}, budget=2.5)
+    spec.disallowed = ["Bash(git push *)"]
     cmd = build_command("claude", spec, "sid", True, [Path("/jobs/1")], ["--effort", "low"])
     assert cmd[:2] == ["claude", "-p"]
     assert cmd[-3:] == ["--allowedTools", "Read", "Bash(git diff *)"]
     assert cmd[cmd.index("--resume") + 1] == "sid" and "--session-id" not in cmd
-    assert cmd[cmd.index("--permission-mode") + 1] == "dontAsk"
+    assert cmd[cmd.index("--permission-mode") + 1] == "auto"
+    assert cmd[cmd.index("--disallowedTools") + 1:cmd.index("--allowedTools")] == ["Bash(git push *)"]
     assert cmd[cmd.index("--max-budget-usd") + 1] == "2.5"
     assert json.loads(cmd[cmd.index("--agents") + 1])["reviewer-code"]["prompt"] == "be careful"
     assert "--effort" in cmd
@@ -170,3 +172,16 @@ def test_init_scaffolds_a_python_repo(tmp_path, monkeypatch):
     assert cli.main(["init", "--no-labels"]) == 0
     assert (repo / "factory" / "checks.sh").read_text() == "custom"
     assert (repo / ".gitignore").read_text().count("/factory/jobs/") == 1
+
+
+def test_permission_mode_is_configurable(sandbox):
+    from software_factory.config import ConfigError
+    f = sandbox.factory()
+    assert roles.agent_spec(f.config, "intake", "haiku", None).permission_mode == "auto"
+    f.config.data["permissions"]["mode"] = "dontAsk"
+    f.config.data["permissions"]["deny"] = ["Bash(rm *)"]
+    spec = roles.agent_spec(f.config, "reviewer-code", "haiku", None)
+    assert spec.permission_mode == "dontAsk" and "Bash(rm *)" in spec.disallowed and "Bash(gh *)" in spec.disallowed
+    f.config.data["permissions"]["mode"] = "bypassPermissions"
+    with pytest.raises(ConfigError):
+        roles.agent_spec(f.config, "intake", "haiku", None)

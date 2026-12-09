@@ -32,7 +32,8 @@ factory itself. Read `DESIGN.md` for how it works and why.
 - Python 3.11+, standard library plus FastAPI/uvicorn only. Type hints,
   `from __future__ import annotations`, f-strings, line length about 120.
 - Every GitHub call goes through `github.py` (bodies via stdin). Every git
-  call that changes state goes through `gitops.py`. Agents never push.
+  call that changes state goes through `gitops.py`. Agents never push:
+  `roles.DENY` denies `git push` and `gh` in every permission mode.
 - Stage changes go through `store.move`; add new transitions to `TRANSITIONS`.
 - New behaviour gets a test. Pipeline behaviour is tested end to end in
   `tests/test_pipeline.py` with the fake CLIs. Extend `fake_bin/claude`'s

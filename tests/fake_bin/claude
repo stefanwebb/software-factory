@@ -20,10 +20,17 @@ session = resume or opt("--session-id") or str(uuid.uuid4())
 model = opt("--model") or "haiku"
 prompt = sys.stdin.read()
 allowed = args[args.index("--allowedTools") + 1:] if "--allowedTools" in args else []
+disallowed = []
+if "--disallowedTools" in args:
+    for a in args[args.index("--disallowedTools") + 1:]:
+        if a.startswith("--"):
+            break
+        disallowed.append(a)
 
 with (root / "calls.jsonl").open("a") as f:
     f.write(json.dumps({"role": role, "session": session, "resume": bool(resume), "model": model,
-                        "cwd": os.getcwd(), "prompt": prompt, "allowed": allowed,
+                        "cwd": os.getcwd(), "prompt": prompt, "allowed": allowed, "disallowed": disallowed,
+                        "mode": opt("--permission-mode"),
                         "schema": json.loads(opt("--json-schema") or "{}"),
                         "agents": json.loads(opt("--agents") or "{}")}) + "\n")
 

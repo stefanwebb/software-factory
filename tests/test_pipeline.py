@@ -54,6 +54,8 @@ async def test_happy_path_ends_approved_with_cost_in_pr(sandbox):
     assert not builder["resume"] and builder["model"] == "sonnet"
     assert f"Edit(//{job['worktree'].lstrip('/')}/**)" in builder["allowed"]
     assert not any("push" in rule for rule in builder["allowed"])
+    assert all(c["mode"] == "auto" for c in calls)
+    assert all({"Bash(git push *)", "Bash(gh *)"} <= set(c["disallowed"]) for c in calls)
     assert calls[0]["allowed"] == ["Read", "Grep", "Glob"]
     assert "Job folder: " in builder["prompt"] and "Round: 1 of 3" in builder["prompt"]
     assert "Please add it" not in builder["prompt"]  # issue text never goes into a prompt
