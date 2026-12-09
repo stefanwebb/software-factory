@@ -214,6 +214,72 @@ async def test_auto_merge_merges_and_cleans_up(sandbox):
     assert (f.job_dir(job) / "round-1" / "merge-checks.md").read_text().startswith("GATE: PASS")
 
 
+async def test_ui_merge_merges_an_approved_job(sandbox):
+    sandbox.add_issue(14, "Merged from the UI")
+    f = sandbox.factory()
+    job = await f.run_issue(14)
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+
+    await f.merge(job["id"])
+    await settle(f)
+    assert job["stage"] == "merged", job.get("error")
+    gh = sandbox.gh()
+    pr = gh["prs"][str(job["pr"])]
+    assert pr["state"] == "MERGED" and pr["merge_method"] == "--squash"
+    assert (f.job_dir(job) / "round-1" / "merge-checks.md").read_text().startswith("GATE: PASS")
+    assert "factory:approved" not in gh["issues"]["14"]["labels"]
+    assert not Path(job["worktree"]).exists()
+    assert any("requested by @operator" in a["text"] for a in job["activity"])
+
+
+async def test_merge_is_refused_unless_approved_and_idle(sandbox):
+    from software_factory.store import Refused
+
+    sandbox.add_issue(15, "Escalated, not approved")
+    sandbox.scenario(approver=[{"decision": "ESCALATE", "for_human": "?"}])
+    f = sandbox.factory()
+    job = await f.run_issue(15)
+    await settle(f)
+    assert job["stage"] == "needs-human"
+    with pytest.raises(Refused, match="not approved"):
+        await f.merge(job["id"])
+    assert sandbox.gh()["prs"][str(job["pr"])]["state"] == "OPEN"
+    assert job["stage"] == "needs-human"
+
+    sandbox.add_issue(16, "Still building")
+    sandbox.scenario(builder=[{"_sleep": 30}, {"_action": "commit"}])
+    busy = await f.run_issue(16)
+    for _ in range(200):
+        if any(r["agent"] == "builder" and r["status"] == "running" for r in busy["runs"]):
+            break
+        await asyncio.sleep(0.05)
+    with pytest.raises(Refused, match="running"):
+        await f.merge(busy["id"])
+    await f.cancel(busy["id"])
+    assert busy["stage"] == "cancelled"
+    assert sandbox.gh()["prs"][str(job["pr"])]["state"] == "OPEN"
+
+
+async def test_ui_merge_gate_fails_needs_a_human(sandbox):
+    sandbox.add_issue(17, "Merge gate fails")
+    f = sandbox.factory()
+    job = await f.run_issue(17)
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+
+    (sandbox.repo / "factory" / "checks.sh").write_text("exit 1\n")
+    await f.merge(job["id"])
+    await settle(f)
+    assert job["stage"] == "needs-human", job.get("error")
+    gh = sandbox.gh()
+    assert gh["prs"][str(job["pr"])]["state"] == "OPEN"
+    assert (f.job_dir(job) / "round-1" / "merge-checks.md").read_text().startswith("GATE: FAIL")
+    assert "gate failed after syncing" in (f.job_dir(job) / "decision.md").read_text()
+    labels = gh["issues"]["17"]["labels"]
+    assert "factory:needs-human" in labels and "factory:approved" not in labels
+
+
 async def test_reject_at_intake(sandbox):
     sandbox.add_issue(11, "Mine crypto")
     sandbox.scenario(intake=[{"decision": "REJECT", "why": "Not this project."}])

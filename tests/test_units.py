@@ -126,6 +126,10 @@ def test_server_refuses_cross_origin_and_non_json(sandbox):
                            headers={"content-type": "text/plain"}).status_code == 415
         assert client.post("/api/queue/refresh", json={},
                            headers={"origin": "https://evil.example"}).status_code == 403
+        assert client.post("/api/jobs/x/merge", content="x",
+                           headers={"content-type": "text/plain"}).status_code == 415
+        assert client.post("/api/jobs/x/merge", json={},
+                           headers={"origin": "https://evil.example"}).status_code == 403
         assert client.get("/api/state", headers={"host": "evil.example"}).status_code == 403
         assert client.get("/").status_code == 200
         assert client.get("/static/app.js").status_code == 200
@@ -147,6 +151,12 @@ async def test_server_serves_job_files_and_run_logs(sandbox):
         assert kinds[:3] == ["note", "system", "text"] and "done" in kinds
         r = client.post(f"/api/jobs/{job['id']}/feedback", json={"text": ""})
         assert r.status_code == 409 and "empty" in r.json()["error"]
+        assert client.post("/api/jobs/nope/merge", json={}).status_code == 409
+        other = f.store.create({"number": 2, "title": "Escalated", "url": "u"})
+        other["stage"] = "needs-human"
+        f.store.save(other)
+        r = client.post(f"/api/jobs/{other['id']}/merge", json={})
+        assert r.status_code == 409 and "not approved" in r.json()["error"]
 
 
 # ---- cli ------------------------------------------------------------------------
