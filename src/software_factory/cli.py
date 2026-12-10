@@ -15,7 +15,7 @@ import webbrowser
 from importlib import resources
 from pathlib import Path
 
-from . import __version__, costs
+from . import __version__, costs, roles
 from .config import ConfigError, Paths, find_repo, load
 from .roles import ROLES
 from .sandbox import Sandbox
@@ -220,6 +220,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     check("factory/checks.sh", config.paths.checks.exists())
     ignored = _out(["git", "check-ignore", "factory/jobs/x", ".worktrees/x"], repo)
     check("runtime state gitignored", bool(ignored) and len(ignored.splitlines()) == 2)
+    mcp = config.data.get("mcp", {})
+    if mcp.get("config") or mcp.get("tools"):
+        try:
+            given = {role: roles.agent_spec(config, role, "-", config.paths.repo).mcp_hosts for role in ROLES
+                     if roles.mcp_tools(config, role)}
+            check("[mcp] config", True, "; ".join(f"{r}: {', '.join(roles.mcp_tools(config, r))}"
+                                                   + (f" (hosts {', '.join(h)})" if h else "") for r, h in given.items())
+                  or "no role is given MCP tools")
+        except ConfigError as e:
+            check("[mcp] config", False, str(e))
     sandbox = Sandbox(config)
     if sandbox.enabled:
         found = shutil.which(sandbox.binary)

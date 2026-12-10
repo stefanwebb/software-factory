@@ -6,7 +6,7 @@ Each run is
            --agents <one role> --agent <role> --model <model>
            --permission-mode auto|dontAsk
            --disallowedTools <never: git push, gh…> --allowedTools <pre-approved…>
-           --json-schema <verdict schema>
+           --json-schema <verdict schema> [--mcp-config <[mcp] config>] --strict-mcp-config
            --session-id <new uuid> | --resume <builder session>
 
 with the prompt on stdin. Every stream-json line is appended to the run's log
@@ -55,6 +55,8 @@ class AgentSpec:
     budget: float | None = None
     permission_mode: str = "auto"
     disallowed: list[str] = field(default_factory=list)
+    mcp_config: Path | None = None
+    mcp_hosts: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -122,6 +124,10 @@ def build_command(binary: str, spec: AgentSpec, session_id: str, resume: bool,
         cmd += ["--add-dir", str(d)]
     if spec.budget is not None:
         cmd += ["--max-budget-usd", str(spec.budget)]
+    if spec.mcp_config is not None:
+        cmd += ["--mcp-config", str(spec.mcp_config)]  # variadic: ends at the next flag
+    # Only the factory's MCP servers, ever: never a .mcp.json from the branch or the user's config.
+    cmd += ["--strict-mcp-config"]
     cmd += list(extra_args)
     if spec.disallowed:
         cmd += ["--disallowedTools", *spec.disallowed]  # variadic: ends at the next flag

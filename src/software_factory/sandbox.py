@@ -167,8 +167,10 @@ class Sandbox:
                       profile)
 
     def agent(self, job_dir: Path, run_id: str, *, role: str, cwd: Path, claude: str,
-              git_dirs: tuple[Path, Path] | None = None) -> Launch:
-        """The launch for one agent run. The builder also gets its worktree and git dirs (worktree gitdir, common dir)."""
+              git_dirs: tuple[Path, Path] | None = None, mcp_config: Path | None = None,
+              mcp_hosts: list[str] | None = None) -> Launch:
+        """The launch for one agent run. The builder also gets its worktree and git dirs (worktree gitdir,
+        common dir); a role with MCP tools gets the servers file and its remote servers' hosts."""
         job_dir = job_dir.resolve()
         config_dir = job_dir / "claude"
         config_dir.mkdir(parents=True, exist_ok=True)
@@ -184,8 +186,9 @@ class Sandbox:
         env = {"CLAUDE_CONFIG_DIR": str(config_dir), "CLAUDE_CODE_TMPDIR": str(tmp),
                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
                "DISABLE_AUTOUPDATER": "1", **self.credentials()}
-        return self._launch(job_dir / "sandbox", run_id, cwd=cwd, writes=writes, reads=self._binary_dirs(claude),
-                            domains=[*ANTHROPIC, *self.domains], env=env)
+        reads = [*self._binary_dirs(claude), *([mcp_config] if mcp_config else [])]
+        return self._launch(job_dir / "sandbox", run_id, cwd=cwd, writes=writes, reads=reads,
+                            domains=[*ANTHROPIC, *self.domains, *(mcp_hosts or [])], env=env)
 
     def gate(self, job_dir: Path, run_id: str, worktree: Path) -> Launch:
         return self._launch(job_dir.resolve() / "sandbox", run_id, cwd=worktree, writes=[worktree.resolve()],
