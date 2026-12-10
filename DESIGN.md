@@ -101,6 +101,17 @@ orchestrator refuses a branch whose commits contain it. If srt or the token is
 missing, `serve` won't start and a job stops with an error. Agents never run
 unsandboxed by accident. `factory doctor` runs a self-test of the profile.
 
+**MCP servers are opt-in per role.** An agent's `--agents` definition lists
+its tools, and Claude Code drops every tool not in that list, MCP tools
+included. So `[mcp.tools]` adds the named tools (`mcp__<server>` for all of
+a server's tools, or `mcp__<server>__<tool>`) to a role's tool list and to
+`--allowedTools`. The servers come from `[mcp] config`, passed as
+`--mcp-config`, and every agent gets `--strict-mcp-config`, so nothing else
+loads: not a `.mcp.json` on the branch, not the user's servers. Local (stdio)
+servers are children of `claude`, so they run in the agent's sandbox. The
+hosts of the remote servers a role uses are added to that role's network
+allowlist. `factory doctor` validates the table.
+
 **Cost is reported by Claude Code.** The `result` event carries
 `modelUsage`, which has per-model input, output, cache-read and cache-write
 tokens and `costUSD`. For a resumed session `modelUsage` is cumulative, so the

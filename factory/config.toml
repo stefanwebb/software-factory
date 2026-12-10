@@ -26,6 +26,7 @@ protected_paths = [
     "factory/checks.sh",
     "factory/config.toml",
     "factory/agents/*",
+    "factory/mcp.json",
 ]
 
 # Seconds before factory/checks.sh is killed.
@@ -72,7 +73,8 @@ mode = "auto"
 # its worktree, git add/commit/status/diff/log/show/restore/rm/mv, checks.sh,
 # and these extra Bash patterns, e.g. "uv run *", "npm *", "pytest *".
 builder_bash = ["uv sync *", "uv run *"]
-# Extra tool rules pre-approved for every agent, e.g. an MCP tool.
+# Extra rules pre-approved for every agent, for tools it already has, e.g.
+# "Bash(make *)". This doesn't give an agent new tools: for MCP tools see [mcp].
 extra_tools = []
 # Rules denied for every agent, on top of the built-in ones: agents never push
 # or call GitHub (the orchestrator does that).
@@ -103,6 +105,23 @@ read = ["~/.local/bin", "~/.local/share/uv", "~/.cache/uv", "~/.cargo", "~/.rust
 write = ["~/.cache/uv", "~/.npm", "~/.cargo/registry", "~/go/pkg"]
 # Environment variables passed through; every other one is dropped.
 env = []
+
+[mcp]
+# MCP servers agents may use: a file in Claude Code's .mcp.json format
+# ({"mcpServers": {...}}), relative to the repo root. The factory reads it from
+# the main checkout, so a job's branch can't change it. Agents get only these
+# servers: the factory always passes --strict-mcp-config, so neither a
+# .mcp.json in the repo nor your own Claude config ever loads for them.
+config = ""
+
+# Which roles get which MCP tools: "mcp__<server>" for every tool of a server,
+# or "mcp__<server>__<tool>" for one. Listed tools are also pre-approved.
+# A remote server's host (its "url") is added to those roles' sandbox network.
+# A local (stdio) server runs inside the agent's sandbox: its binary must be
+# readable ([sandbox] read), and any key it needs must be in [sandbox] env,
+# which the agent can then see too.
+[mcp.tools]
+# builder = ["mcp__context7"]
 
 # Agents that start dev servers get a port: base + step * job number, plus 0
 # for the builder, 1 for reviewer-ux and 2 for reviewer-ui.

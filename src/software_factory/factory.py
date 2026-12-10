@@ -296,7 +296,7 @@ class Factory:
         outcome = RunOutcome(session_id=session)
         emit = self._log_writer(job, run)
         try:
-            launch = await self._agent_launch(job, run, role, cwd)
+            launch = await self._agent_launch(job, run, spec, cwd)
             emit({"type": "note", "text": f"$ {'srt … ' if launch else ''}claude -p --agent {role} --model {model} "
                                           f"{'--resume' if resume else '--session-id'} {session}  (cwd {cwd})"})
             await run_agent(binary=self.claude_bin, spec=spec, prompt=self._header(job, cwd, role) + task, cwd=cwd,
@@ -321,13 +321,13 @@ class Factory:
             await self._update_pr(job)
         return outcome.output or {}
 
-    async def _agent_launch(self, job: dict, run: dict, role: str, cwd: Path) -> Launch | None:
+    async def _agent_launch(self, job: dict, run: dict, spec: roles.AgentSpec, cwd: Path) -> Launch | None:
         if not self.sandbox.enabled:
             return None
         self.sandbox.check()
-        git_dirs = await gitops.git_dirs(Path(job["worktree"])) if role == "builder" else None
-        return self.sandbox.agent(self.job_dir(job), run["id"], role=role, cwd=cwd, claude=self.claude_bin,
-                                  git_dirs=git_dirs)
+        git_dirs = await gitops.git_dirs(Path(job["worktree"])) if spec.role == "builder" else None
+        return self.sandbox.agent(self.job_dir(job), run["id"], role=spec.role, cwd=cwd, claude=self.claude_bin,
+                                  git_dirs=git_dirs, mcp_config=spec.mcp_config, mcp_hosts=spec.mcp_hosts)
 
     async def _gate(self, job: dict, merge: bool) -> str:
         run = self._new_run(job, "script", "merge-gate" if merge else "gate", "gate", None)

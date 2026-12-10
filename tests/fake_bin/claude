@@ -35,6 +35,7 @@ with (root / "calls.jsonl").open("a") as f:
                         "env": {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_TMPDIR", "TMPDIR", "GIT_CONFIG_GLOBAL",
                                                                "FAKE_GH_STATE")},
                         "has_token": bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")),
+                        "mcp_config": opt("--mcp-config"), "strict_mcp": "--strict-mcp-config" in args,
                         "schema": json.loads(opt("--json-schema") or "{}"),
                         "agents": json.loads(opt("--agents") or "{}")}) + "\n")
 

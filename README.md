@@ -112,7 +112,10 @@ queue refresh and marks the job merged.
 | `[budget]` | none | per-role `--max-budget-usd` cap |
 | `[permissions] mode` | `auto` | `auto` (classifier) or `dontAsk` (strict allowlist) |
 | `[permissions] builder_bash` | `[]` | extra Bash patterns pre-approved for the builder, e.g. `"npm *"` |
+| `[permissions] extra_tools` | `[]` | extra rules pre-approved for every agent, for tools it already has, e.g. `"Bash(make *)"` |
 | `[permissions] deny` | `[]` | extra rules denied for every agent |
+| `[mcp] config` | none | MCP servers file for agents (`.mcp.json` format), read from the main checkout |
+| `[mcp.tools]` | none | MCP tools per role, e.g. `builder = ["mcp__context7"]`; listed tools are pre-approved |
 | `[sandbox] enabled` | `true` | run agents and checks inside `srt` |
 | `[sandbox] allowed_domains` | PyPI, npm | hosts reachable besides Anthropic's API |
 | `[sandbox] read`, `write` | toolchains, caches | home-folder paths sandboxed processes may read / write |
@@ -145,6 +148,11 @@ cancelled or crash before finishing report tokens without a price.
   config in the job folder. A branch whose commits contain the agents' token
   is never pushed. Without `srt` or the token, the factory refuses to run
   agents rather than run them unsandboxed.
+- Agents get only the MCP servers in `[mcp] config`, and only the roles and
+  tools `[mcp.tools]` names. `--strict-mcp-config` is always passed, so a
+  `.mcp.json` committed on a branch, or your own MCP setup, never loads.
+  Local servers run inside the agent's sandbox. A remote server's host is
+  opened only for the roles that use it.
 - The gate runs the main checkout's `checks.sh`, so a branch can't weaken
   the checks it's judged by, and fails any branch touching `protected_paths`.
 - The server binds to localhost and refuses cross-origin or non-JSON writes.

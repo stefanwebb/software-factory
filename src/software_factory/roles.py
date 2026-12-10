@@ -7,8 +7,10 @@ needs to write anything, and only inside its worktree.
 
 from __future__ import annotations
 
+import json
 from importlib import resources
 from pathlib import Path
+from urllib.parse import urlparse
 
 from .claude import AgentSpec
 from .config import Config, ConfigError
@@ -116,6 +118,40 @@ def _abs_rule(tool: str, path: Path) -> str:
     return f"{tool}(//{str(path).lstrip('/')}/**)"
 
 
+def mcp_config(config: Config) -> Path | None:
+    """The [mcp] servers file, read from the main checkout."""
+    rel = config.data.get("mcp", {}).get("config", "")
+    if not rel:
+        return None
+    path = (config.paths.repo / rel).resolve()
+    if not path.is_file():
+        raise ConfigError(f"[mcp] config {rel!r} doesn't exist")
+    return path
+
+
+def mcp_tools(config: Config, role: str) -> list[str]:
+    """The MCP tools [mcp.tools] gives this role: `mcp__<server>` or `mcp__<server>__<tool>`."""
+    table = config.data.get("mcp", {}).get("tools", {})
+    if unknown := [r for r in table if r not in ROLES]:
+        raise ConfigError(f"[mcp.tools] has unknown roles: {', '.join(unknown)} (roles: {', '.join(ROLES)})")
+    tools = list(table.get(role, []))
+    if bad := [t for t in tools if not t.startswith("mcp__") or not t.split("__")[1]]:
+        raise ConfigError(f"[mcp.tools] {role}: not MCP tool names: {', '.join(bad)} (use mcp__<server>[__<tool>])")
+    return tools
+
+
+def mcp_hosts(path: Path, tools: list[str]) -> list[str]:
+    """Hosts of the remote servers these tools belong to, for the sandbox's network allowlist."""
+    try:
+        servers = json.loads(path.read_text()).get("mcpServers", {})
+    except (OSError, ValueError, AttributeError) as e:
+        raise ConfigError(f"[mcp] config {path}: {e}") from e
+    names = {t.split("__")[1] for t in tools}
+    if missing := sorted(names - set(servers)):
+        raise ConfigError(f"[mcp.tools] names servers that aren't in {path.name}: {', '.join(missing)}")
+    return sorted({host for name in names if (host := urlparse(servers[name].get("url", "")).hostname)})
+
+
 def agent_spec(config: Config, role: str, model: str, worktree: Path | None) -> AgentSpec:
     perms = config["permissions"]
     if role == "intake":
@@ -129,12 +165,20 @@ def agent_spec(config: Config, role: str, model: str, worktree: Path | None) -> 
     else:
         tools, allowed = [*READ, "Bash"], [*READ, *GIT_READ]
     allowed += list(perms.get("extra_tools", []))
+    mcp_path, hosts = None, []
+    if mcp := mcp_tools(config, role):
+        mcp_path = mcp_config(config)
+        if mcp_path is None:
+            raise ConfigError(f"[mcp.tools] gives {role} MCP tools, but [mcp] config names no servers file")
+        hosts = mcp_hosts(mcp_path, mcp)
+        tools, allowed = [*tools, *mcp], [*allowed, *mcp]
     mode = perms.get("mode", "auto")
     if mode not in PERMISSION_MODES:
         raise ConfigError(f"[permissions] mode must be one of {', '.join(PERMISSION_MODES)}, not {mode!r}")
     return AgentSpec(role=role, system_prompt=system_prompt(config, role), model=model, tools=tools,
                      allowed=allowed, schema=schema_for(role), budget=config.budget(role),
-                     permission_mode=mode, disallowed=[*DENY, *perms.get("deny", [])])
+                     permission_mode=mode, disallowed=[*DENY, *perms.get("deny", [])],
+                     mcp_config=mcp_path, mcp_hosts=hosts)
 
 
 # ---- Structured output → the step's Markdown file ---------------------------
