@@ -2,7 +2,8 @@
 
 It runs the main checkout's factory/checks.sh inside the job's worktree, so a
 branch can't change the checks it is judged by, and fails any branch that
-modifies or deletes a protected path.
+modifies or deletes a protected path. The checks run the branch's own code
+(tests the builder wrote), so with [sandbox] on they run inside the sandbox.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from . import gitops
 from .claude import child_env
 from .config import Config
 from .proc import terminate
+from .sandbox import Launch
 
 TAIL = 80
 
@@ -29,12 +31,15 @@ async def protected_changes(config: Config, worktree: Path, base: str) -> list[s
     return hits
 
 
-async def run_checks(config: Config, worktree: Path, emit: Callable[[str], None], procs: set) -> tuple[int, str, int]:
+async def run_checks(config: Config, worktree: Path, emit: Callable[[str], None], procs: set,
+                     launch: Launch | None = None) -> tuple[int, str, int]:
     start = time.monotonic()
+    cmd, env = ["bash", str(config.paths.checks)], child_env(FACTORY_WORKTREE=str(worktree))
+    if launch is not None:
+        cmd, env = launch.wrap(cmd), launch.env
     proc = await asyncio.create_subprocess_exec(
-        "bash", str(config.paths.checks), cwd=str(worktree), stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT, stdin=asyncio.subprocess.DEVNULL,
-        env=child_env(FACTORY_WORKTREE=str(worktree)), start_new_session=True,
+        *cmd, cwd=str(worktree), stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT, stdin=asyncio.subprocess.DEVNULL, env=env, start_new_session=True,
     )
     procs.add(proc)
     lines: list[str] = []
@@ -63,14 +68,14 @@ async def run_checks(config: Config, worktree: Path, emit: Callable[[str], None]
 
 
 async def gate(config: Config, job: dict, round_dir: Path, *, merge: bool,
-               emit: Callable[[str], None], procs: set) -> str:
+               emit: Callable[[str], None], procs: set, launch: Launch | None = None) -> str:
     """Write round-N/checks.md (or merge-checks.md) and return PASS or FAIL."""
     worktree = Path(job["worktree"])
     commit = await gitops.head(worktree)
     protected = await protected_changes(config, worktree, job["base"])
     for p in protected:
         emit(f"factory: protected path changed: {p}")
-    code, log, seconds = await run_checks(config, worktree, emit, procs)
+    code, log, seconds = await run_checks(config, worktree, emit, procs, launch)
     verdict = "PASS" if code == 0 and not protected else "FAIL"
     name = "merge-checks" if merge else "checks"
     round_dir.mkdir(parents=True, exist_ok=True)

@@ -78,6 +78,32 @@ extra_tools = []
 # or call GitHub (the orchestrator does that).
 deny = []
 
+[sandbox]
+# Run every agent, and the gate's checks.sh, inside Anthropic's sandbox runtime
+# (`srt`; install: npm install -g @anthropic-ai/sandbox-runtime). It uses
+# Seatbelt on macOS and bubblewrap on Linux. Sandboxed, they can't read your
+# home folder (except the repo and the `read` paths below), the builder writes
+# only its worktree and the git objects it commits, other agents write nothing,
+# and the network reaches only Anthropic's API and `allowed_domains`: no
+# GitHub, so nothing can push. The orchestrator itself stays outside.
+# Agents log in with a token from `claude setup-token` (save it with
+# `factory token`), and keep their Claude config in the job folder, never in
+# your ~/.claude. If srt or the token is missing, the factory refuses to run
+# agents rather than run them unsandboxed.
+enabled = true
+binary = "srt"
+token_file = "~/.software-factory/oauth-token"
+# Hosts agents and checks may reach besides Anthropic's API, e.g. package registries.
+allowed_domains = ["pypi.org", "files.pythonhosted.org", "registry.npmjs.org"]
+# Paths in your home folder they may read: toolchains. Missing ones are skipped.
+# The claude binary's own folder is added automatically.
+read = ["~/.local/bin", "~/.local/share/uv", "~/.cache/uv", "~/.cargo", "~/.rustup", "~/.nvm", "~/.pyenv",
+        "~/.npm", "~/.bun", "~/go"]
+# Paths the builder and checks may also write: package caches.
+write = ["~/.cache/uv", "~/.npm", "~/.cargo/registry", "~/go/pkg"]
+# Environment variables passed through; every other one is dropped.
+env = []
+
 # Agents that start dev servers get a port: base + step * job number, plus 0
 # for the builder, 1 for reviewer-ux and 2 for reviewer-ui.
 [ports]

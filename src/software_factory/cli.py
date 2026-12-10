@@ -1,12 +1,16 @@
-"""`factory` command line: init, serve, status, doctor."""
+"""`factory` command line: init, serve, status, doctor, token."""
 
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import webbrowser
 from importlib import resources
 from pathlib import Path
@@ -14,6 +18,7 @@ from pathlib import Path
 from . import __version__, costs
 from .config import ConfigError, Paths, find_repo, load
 from .roles import ROLES
+from .sandbox import Sandbox
 
 GITIGNORE = ("/factory/jobs/", "/.worktrees/")
 LABELS = {
@@ -140,7 +145,10 @@ def cmd_init(args: argparse.Namespace) -> int:
           "  1. Check factory/checks.sh runs this repo's real checks and passes: bash factory/checks.sh\n"
           "  2. Review factory/config.toml (models, concurrency, builder_bash permissions).\n"
           "  3. Commit factory/ and .gitignore, and push them to the base branch.\n"
-          "  4. Label an issue `factory`, then run: factory serve")
+          "  4. Agents run sandboxed ([sandbox] in config.toml). Install the runtime with\n"
+          "     `npm install -g @anthropic-ai/sandbox-runtime`, run `claude setup-token`, and save\n"
+          "     the token with `factory token`. Then check everything with: factory doctor\n"
+          "  5. Label an issue `factory`, then run: factory serve")
     return 0
 
 
@@ -151,6 +159,9 @@ def cmd_serve(args: argparse.Namespace) -> int:
     from .server import create_app
 
     config = load(find_repo(Path(args.repo) if args.repo else None))
+    if problems := Sandbox(config).problems():
+        print("factory: agents run sandboxed, but:\n" + "\n".join(f"  - {p}" for p in problems), file=sys.stderr)
+        return 1
     host = args.host or config["server"]["host"]
     port = args.port or config["server"]["port"]
     app = create_app(Factory(config))
@@ -209,10 +220,50 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     check("factory/checks.sh", config.paths.checks.exists())
     ignored = _out(["git", "check-ignore", "factory/jobs/x", ".worktrees/x"], repo)
     check("runtime state gitignored", bool(ignored) and len(ignored.splitlines()) == 2)
+    sandbox = Sandbox(config)
+    if sandbox.enabled:
+        found = shutil.which(sandbox.binary)
+        version = _out([sandbox.binary, "--version"], repo) if found else None
+        check("sandbox runtime", found is not None, version or f"`{sandbox.binary}` not found; "
+                                                          "npm install -g @anthropic-ai/sandbox-runtime")
+        creds = sandbox.credentials()
+        check("agents' Claude login", bool(creds), next(iter(creds), "") or
+              f"run `claude setup-token`, then `factory token` (saves to {sandbox.token_file})")
+        if found:
+            with tempfile.TemporaryDirectory() as tmp:
+                sandbox.self_test(Path(tmp), check)
+    else:
+        print("note  [sandbox] is off: agents and checks run with your full privileges")
     if args.checks and config.paths.checks.exists():
         res = subprocess.run(["bash", str(config.paths.checks)], cwd=repo)
         check("checks.sh passes in the main checkout", res.returncode == 0)
     return 0 if ok else 1
+
+
+def cmd_token(args: argparse.Namespace) -> int:
+    """Save the sandboxed agents' login token (from `claude setup-token`) where only the orchestrator reads it."""
+    if args.token:
+        print("factory: don't pass the token as an argument: it lands in your shell history and `ps`.\n"
+              "  Run `factory token` with no arguments and paste it at the hidden prompt,\n"
+              "  or pipe it in: pbpaste | factory token\n"
+              "  Then remove the line you just typed from your shell history (zsh: ~/.zsh_history).",
+              file=sys.stderr)
+        return 2
+    config = load(find_repo(Path(args.repo) if args.repo else None))
+    path = Sandbox(config).token_file
+    token = (sys.stdin.read() if not sys.stdin.isatty()
+             else getpass.getpass("Paste the token from `claude setup-token` (input hidden): ")).strip()
+    if not token or any(c.isspace() for c in token):
+        print("factory: that doesn't look like a token", file=sys.stderr)
+        return 1
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.chmod(0o700)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(token + "\n")
+    path.chmod(0o600)
+    print(f"saved to {path} (readable only by you; sandboxed agents can't read it)")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -241,6 +292,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--repo")
     p.add_argument("--checks", action="store_true", help="also run factory/checks.sh")
     p.set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser("token", help="save the sandboxed agents' Claude login token (from `claude setup-token`)",
+                       description="Reads the token from a hidden prompt, or from stdin (e.g. `pbpaste | factory token`).")
+    p.add_argument("--repo")
+    p.add_argument("token", nargs="?", help=argparse.SUPPRESS)  # only to explain why it isn't accepted
+    p.set_defaults(func=cmd_token)
 
     args = parser.parse_args(argv)
     try:
