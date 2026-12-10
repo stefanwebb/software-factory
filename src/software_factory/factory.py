@@ -620,6 +620,17 @@ class Factory:
         self._start(job)
         return job
 
+    async def merge(self, job_id: str) -> dict:
+        job = self._idle(job_id, "approved")
+        if not job["pr"]:
+            raise Refused(f"{job_id} has no PR to merge")
+        login = await self.gh.login()
+        await self.gh.label_issue(job["issue"], remove=[self.config.labels["approved"]])
+        move(job, "merging")
+        self.note(job, f"merge of PR #{job['pr']} requested by @{login}")
+        self._start(job)
+        return job
+
     async def answer(self, job_id: str, text: str) -> dict:
         job = self._idle(job_id, "needs-info")
         if not text.strip():

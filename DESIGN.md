@@ -94,7 +94,9 @@ checkout's `checks.sh`, not the branch's, and fails any branch that modifies
 or deletes a protected path.
 
 **Humans approve by merging.** `auto_merge` is off by default: APPROVE marks
-the PR ready and labels the issue `factory:approved`. ESCALATE posts the
+the PR ready and labels the issue `factory:approved`. An approved PR can then
+be merged with the Merge button in the UI, which syncs with the base and
+re-runs the gate before merging, or merged on GitHub. ESCALATE posts the
 approver's question on the PR and labels `factory:needs-human`. From either
 state, feedback in the UI starts another round with a fresh round budget, and
 reject closes the PR and removes the labels. A PR merged on GitHub at any

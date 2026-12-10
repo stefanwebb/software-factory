@@ -5,7 +5,7 @@
     GET  /api/jobs/{id}/runs/{run}/stream   SSE: one run's output, replayed then live
     GET  /api/jobs/{id}/files/{path}        a file the job wrote
     POST /api/queue/refresh | /api/queue/run | /api/issues/{n}/run
-    POST /api/jobs/{id}/{feedback|answer|reject|cancel|resume}
+    POST /api/jobs/{id}/{feedback|answer|reject|merge|cancel|resume}
 
 The server binds to localhost. Requests that change anything must be JSON and
 come from the page itself, so another website can't drive the factory.
@@ -126,6 +126,10 @@ def create_app(factory: Factory) -> FastAPI:
     @app.post("/api/jobs/{job_id}/reject")
     async def reject(job_id: str, body: Text):
         return factory.public(await factory.reject(job_id, body.text))
+
+    @app.post("/api/jobs/{job_id}/merge")
+    async def merge(job_id: str):
+        return factory.public(await factory.merge(job_id))
 
     @app.post("/api/jobs/{job_id}/cancel")
     async def cancel(job_id: str):
