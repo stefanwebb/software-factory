@@ -1,4 +1,4 @@
-"""A sandbox repo with a local bare `origin`, and fake `claude` and `gh` CLIs."""
+"""A sandbox repo with a local bare `origin`, and fake `claude`, `gh` and `srt` CLIs."""
 
 from __future__ import annotations
 
@@ -27,7 +27,14 @@ intake = "haiku"
 spec-writer = "haiku"
 builder = "sonnet"
 approver = "haiku"
+
+[sandbox]
+enabled = true
+token_file = "{token_file}"
+env = ["FAKE_CLAUDE_DIR"]
 """
+
+TOKEN = "sk-ant-oat01-test-token-0123456789"
 
 CHECKS = """#!/usr/bin/env bash
 set -euo pipefail
@@ -79,6 +86,7 @@ class Sandbox:
             cfg.data[k] = v
         f = Factory(cfg, GitHub(self.repo, str(FAKE_BIN / "gh")))
         f.claude_bin = str(FAKE_BIN / "claude")
+        f.sandbox.binary = str(FAKE_BIN / "srt")
         f.startup()
         return f
 
@@ -91,7 +99,8 @@ def sandbox(tmp_path: Path, monkeypatch) -> Sandbox:
     for k, v in (("user.email", "factory@example.com"), ("user.name", "Factory Test"), ("commit.gpgsign", "false")):
         sh(repo, "git", "config", k, v)
     (repo / "factory").mkdir()
-    (repo / "factory" / "config.toml").write_text(CONFIG.format(auto_merge="false"))
+    (repo / "factory" / "config.toml").write_text(CONFIG.format(auto_merge="false",
+                                                                token_file=tmp_path / "no-token-file"))
     (repo / "factory" / "checks.sh").write_text(CHECKS)
     (repo / ".gitignore").write_text("/factory/jobs/\n/.worktrees/\n")
     (repo / "README.md").write_text("demo\n")
@@ -106,6 +115,7 @@ def sandbox(tmp_path: Path, monkeypatch) -> Sandbox:
     gh_state.write_text(json.dumps({"login": "operator", "issues": {}, "prs": {}}))
     monkeypatch.setenv("FAKE_CLAUDE_DIR", str(claude_dir))
     monkeypatch.setenv("FAKE_GH_STATE", str(gh_state))
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", TOKEN)
     monkeypatch.setenv("GIT_AUTHOR_NAME", "Factory Test")
     monkeypatch.setenv("GIT_AUTHOR_EMAIL", "factory@example.com")
     monkeypatch.setenv("GIT_COMMITTER_NAME", "Factory Test")

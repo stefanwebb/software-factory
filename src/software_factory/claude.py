@@ -22,9 +22,12 @@ import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .proc import terminate
+
+if TYPE_CHECKING:
+    from .sandbox import Launch
 
 STREAM_LIMIT = 64 * 1024 * 1024
 
@@ -129,15 +132,18 @@ def build_command(binary: str, spec: AgentSpec, session_id: str, resume: bool,
 async def run_agent(
     *, binary: str, spec: AgentSpec, prompt: str, cwd: Path, session_id: str, resume: bool,
     add_dirs: list[Path], extra_args: list[str], emit: Callable[[dict], None], procs: set,
-    outcome: RunOutcome, previous_cumulative: dict | None = None,
+    outcome: RunOutcome, previous_cumulative: dict | None = None, launch: Launch | None = None,
 ) -> RunOutcome:
     """Run the agent to completion, filling `outcome` as it goes.
 
     Raises AgentError when the run fails, and lets CancelledError through when
-    the job is cancelled; `outcome` then holds whatever usage was seen.
+    the job is cancelled; `outcome` then holds whatever usage was seen. With a
+    `launch`, the run happens inside the sandbox runtime with its environment.
     """
     cmd = build_command(binary, spec, session_id, resume, add_dirs, extra_args)
     env = child_env()
+    if launch is not None:
+        cmd, env = launch.wrap(cmd), launch.env
     proc = await asyncio.create_subprocess_exec(
         *cmd, cwd=str(cwd), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE, env=env, limit=STREAM_LIMIT, start_new_session=True,

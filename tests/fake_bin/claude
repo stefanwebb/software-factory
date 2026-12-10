@@ -3,7 +3,8 @@
 
 Behaviour comes from $FAKE_CLAUDE_DIR/scenario.json: for each role, a list of
 outputs consumed one per call (the last one repeats). Keys starting with `_`
-control the fake: _action (commit | bad | dirty | none), _sleep, _fail.
+control the fake: _action (commit | bad | dirty | leak | none), _sleep, _fail.
+`leak` commits the agents' login token, as a hostile builder might.
 Every call is logged to $FAKE_CLAUDE_DIR/calls.jsonl.
 """
 import json, os, subprocess, sys, time, uuid
@@ -31,6 +32,9 @@ with (root / "calls.jsonl").open("a") as f:
     f.write(json.dumps({"role": role, "session": session, "resume": bool(resume), "model": model,
                         "cwd": os.getcwd(), "prompt": prompt, "allowed": allowed, "disallowed": disallowed,
                         "mode": opt("--permission-mode"),
+                        "env": {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_TMPDIR", "TMPDIR", "GIT_CONFIG_GLOBAL",
+                                                               "FAKE_GH_STATE")},
+                        "has_token": bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")),
                         "schema": json.loads(opt("--json-schema") or "{}"),
                         "agents": json.loads(opt("--agents") or "{}")}) + "\n")
 
@@ -81,8 +85,9 @@ def git(*a):
     subprocess.run(["git", *a], check=True, capture_output=True)
 
 action = out.pop("_action", None)
-if role == "builder" and action in ("commit", "bad", "dirty"):
-    Path("feature.txt").write_text(("bad" if action == "bad" else "ok") + f" round {round_no} call {n}\n")
+if role == "builder" and action in ("commit", "bad", "dirty", "leak"):
+    Path("feature.txt").write_text(("bad" if action == "bad" else "ok") + f" round {round_no} call {n}\n"
+                                   + (os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "") if action == "leak" else ""))
     if action != "dirty":
         git("add", "feature.txt")
         git("commit", "-q", "-m", f"feature round {round_no}")

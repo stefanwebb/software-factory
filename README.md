@@ -37,6 +37,9 @@ approver ── APPROVE  → PR ready + labelled factory:approved (or auto-merge
 - An authenticated [`gh`](https://cli.github.com/) that can push to the repo
   and manage its labels
 - A repo whose default branch exists on `origin`
+- For the sandbox (on by default): Node and Anthropic's sandbox runtime,
+  `npm install -g @anthropic-ai/sandbox-runtime` (on Linux also `bubblewrap`,
+  `socat` and `ripgrep`)
 
 ## Install into a project
 
@@ -46,6 +49,9 @@ uv tool install git+https://github.com/stefanwebb/software-factory   # or: uv ad
 factory init            # writes factory/config.toml, factory/checks.sh, labels, .gitignore
 bash factory/checks.sh  # must pass on your default branch
 git add factory .gitignore && git commit -m "Add the software factory" && git push
+claude setup-token      # once: a login token for the sandboxed agents
+factory token           # paste it; saved to ~/.software-factory/oauth-token (0600)
+factory doctor          # prerequisites, plus a self-test of the sandbox
 factory serve --open    # http://localhost:8765
 ```
 
@@ -65,7 +71,8 @@ prompt.
 factory init [--agents] [--force] [--no-labels]   set up the current repo
 factory serve [--port N] [--open]                 the orchestrator and its web UI
 factory status                                    jobs, stages, tokens and cost
-factory doctor [--checks]                         check claude, gh, origin, config
+factory doctor [--checks]                         check claude, gh, origin, config, sandbox
+factory token                                     save the agents' login token (stdin or prompt)
 ```
 
 ## The web UI
@@ -106,6 +113,10 @@ queue refresh and marks the job merged.
 | `[permissions] mode` | `auto` | `auto` (classifier) or `dontAsk` (strict allowlist) |
 | `[permissions] builder_bash` | `[]` | extra Bash patterns pre-approved for the builder, e.g. `"npm *"` |
 | `[permissions] deny` | `[]` | extra rules denied for every agent |
+| `[sandbox] enabled` | `true` | run agents and checks inside `srt` |
+| `[sandbox] allowed_domains` | PyPI, npm | hosts reachable besides Anthropic's API |
+| `[sandbox] read`, `write` | toolchains, caches | home-folder paths sandboxed processes may read / write |
+| `[sandbox] env` | `[]` | environment variables passed through; all others are dropped |
 
 ## Cost
 
@@ -126,6 +137,14 @@ cancelled or crash before finishing report tokens without a price.
   for a strict allowlist instead. Intake, spec writer, reviewers and approver
   have no Edit/Write tools. `git push` and `gh` are denied for every agent in
   either mode: the orchestrator does those.
+- Agents and the gate's checks run inside Anthropic's sandbox runtime. They
+  can't read your home folder beyond the repo and toolchains. The builder
+  writes only its worktree and the git objects it commits, and other agents
+  write nothing. The network reaches only Anthropic's API and package
+  registries (no GitHub). Each gets a clean environment and its own Claude
+  config in the job folder. A branch whose commits contain the agents' token
+  is never pushed. Without `srt` or the token, the factory refuses to run
+  agents rather than run them unsandboxed.
 - The gate runs the main checkout's `checks.sh`, so a branch can't weaken
   the checks it's judged by, and fails any branch touching `protected_paths`.
 - The server binds to localhost and refuses cross-origin or non-JSON writes.

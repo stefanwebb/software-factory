@@ -4,9 +4,10 @@
                      ▲        │FAIL     │CHANGES
                      └────────┴─────────┘   at most `max_rounds` rounds
 
-Each agent step is one headless `claude -p` run (see claude.py). The gate,
-pushing, the PR and every GitHub side effect are done here, in Python. All
-state lives in factory/jobs/<job-id>/, so the server can stop and resume.
+Each agent step is one headless `claude -p` run (see claude.py), inside the
+sandbox runtime when [sandbox] is on (see sandbox.py). The gate, pushing, the
+PR and every GitHub side effect are done here, in Python. All state lives in
+factory/jobs/<job-id>/, so the server can stop and resume.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import asyncio
 import json
 import logging
 import os
+import shutil
 import uuid
 from collections import defaultdict
 from pathlib import Path
@@ -26,6 +28,7 @@ from .claude import AgentError, RunOutcome, run_agent, view
 from .config import Config
 from .gate import gate as run_gate
 from .github import GitHub, issue_markdown, replied_since_question
+from .sandbox import Launch, Sandbox
 from .store import RUNNING, TERMINAL, WAITING, Refused, Store, cancel, move, next_round, now
 
 log = logging.getLogger("software_factory")
@@ -56,6 +59,7 @@ class Factory:
         self.lock = asyncio.Lock()
         self._background: set[asyncio.Task] = set()
         self.claude_bin = os.environ.get("FACTORY_CLAUDE") or config["claude"]["binary"]
+        self.sandbox = Sandbox(config)
 
     # ---- state and events ---------------------------------------------------
 
@@ -81,7 +85,7 @@ class Factory:
         return {
             "repo": str(self.paths.repo),
             "config": {k: self.config[k] for k in ("concurrency", "max_rounds", "base_branch", "auto_merge")}
-                      | {"labels": self.config.labels},
+                      | {"labels": self.config.labels, "sandbox": self.sandbox.enabled},
             "jobs": [self.public(j) for j in jobs],
             "issues": self.issues,
             "issues_at": self.issues_at,
@@ -244,6 +248,14 @@ class Factory:
             lines.append(f"Protected paths, never modify or delete: {', '.join(self.config['protected_paths'])}")
         if role in PORT_OFFSETS:
             lines.append(f"Port for any dev server: {self.config.port(job['number'], PORT_OFFSETS[role])}")
+        if self.sandbox.enabled:
+            hosts = ", ".join(self.sandbox.domains) or "none"
+            lines.append("Sandbox: you run in an OS sandbox. You can't read the user's home folder outside the repo "
+                         "and toolchains, "
+                         + ("and can write only in your worktree and $TMPDIR. " if role == "builder"
+                            else "and can't write files (except in $TMPDIR). ")
+                         + f"Network reaches only Anthropic's API and: {hosts}. A refused action is the sandbox, "
+                           "not a bug to work around.")
         return "\n".join(lines) + "\n\n"
 
     def _log_writer(self, job: dict, run: dict):
@@ -283,18 +295,20 @@ class Factory:
                          if r.get("session_id") == session and r.get("cumulative")), None)
         outcome = RunOutcome(session_id=session)
         emit = self._log_writer(job, run)
-        emit({"type": "note", "text": f"$ claude -p --agent {role} --model {model} "
-                                      f"{'--resume' if resume else '--session-id'} {session}  (cwd {cwd})"})
         try:
+            launch = await self._agent_launch(job, run, role, cwd)
+            emit({"type": "note", "text": f"$ {'srt … ' if launch else ''}claude -p --agent {role} --model {model} "
+                                          f"{'--resume' if resume else '--session-id'} {session}  (cwd {cwd})"})
             await run_agent(binary=self.claude_bin, spec=spec, prompt=self._header(job, cwd, role) + task, cwd=cwd,
                             session_id=session, resume=resume, add_dirs=[self.job_dir(job)],
                             extra_args=self.config["claude"].get("extra_args", []), emit=emit,
-                            procs=self.procs[job["id"]], outcome=outcome, previous_cumulative=previous)
+                            procs=self.procs[job["id"]], outcome=outcome, previous_cumulative=previous,
+                            launch=launch)
             run["status"] = "ok"
         except asyncio.CancelledError:
             run["status"] = "cancelled"
             raise
-        except AgentError as e:
+        except Exception as e:
             run["status"], run["error"] = "error", str(e)
             raise
         finally:
@@ -307,13 +321,26 @@ class Factory:
             await self._update_pr(job)
         return outcome.output or {}
 
+    async def _agent_launch(self, job: dict, run: dict, role: str, cwd: Path) -> Launch | None:
+        if not self.sandbox.enabled:
+            return None
+        self.sandbox.check()
+        git_dirs = await gitops.git_dirs(Path(job["worktree"])) if role == "builder" else None
+        return self.sandbox.agent(self.job_dir(job), run["id"], role=role, cwd=cwd, claude=self.claude_bin,
+                                  git_dirs=git_dirs)
+
     async def _gate(self, job: dict, merge: bool) -> str:
         run = self._new_run(job, "script", "merge-gate" if merge else "gate", "gate", None)
         emit = self._log_writer(job, run)
         try:
+            launch = None
+            if self.sandbox.enabled:
+                self.sandbox.check()
+                launch = self.sandbox.gate(self.job_dir(job), run["id"], Path(job["worktree"]))
+                emit({"type": "note", "text": f"$ srt --settings sandbox/{launch.settings.name} bash factory/checks.sh"})
             verdict = await run_gate(self.config, job, self.round_dir(job), merge=merge,
                                      emit=lambda line: emit({"type": "stdout", "text": line}),
-                                     procs=self.procs[job["id"]])
+                                     procs=self.procs[job["id"]], launch=launch)
             run["status"], run["verdict"] = "ok", verdict
             emit({"type": "note", "text": f"GATE: {verdict}"})
             return verdict
@@ -446,6 +473,9 @@ class Factory:
             self.note(job, "builder left problems: " + "; ".join(problems))
             return
 
+        if leaks := await gitops.commits_containing(worktree, job["base"], self.sandbox.secrets()):
+            raise Refused(f"not pushing: commit {', '.join(c[:7] for c in leaks)} contains the agents' Claude "
+                          "login token. Rewrite the branch to remove it, and revoke the token.")
         await gitops.push(worktree, job["branch"])
         if not job["pr"]:
             existing = await self.gh.find_pr(job["branch"])
@@ -589,6 +619,7 @@ class Factory:
 
     async def _cleanup(self, job: dict) -> None:
         await gitops.remove_worktree(self.paths.repo, Path(job["worktree"]), job["branch"])
+        shutil.rmtree(self.job_dir(job) / "tmp", ignore_errors=True)
 
     # ---- human actions ------------------------------------------------------------
 

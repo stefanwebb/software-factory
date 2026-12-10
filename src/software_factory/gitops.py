@@ -70,3 +70,26 @@ async def sync_with_base(worktree: Path, base: str) -> str | None:
         await git(worktree, "merge", "--abort", check=False)
         return e.output
     return None
+
+
+async def git_dirs(worktree: Path) -> tuple[Path, Path]:
+    """(the worktree's own git dir, the repository's common git dir), both absolute."""
+    out = await git(worktree, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+    git_dir, common = out.strip().splitlines()
+    return Path(git_dir).resolve(), Path(common).resolve()
+
+
+async def commits_containing(worktree: Path, base: str, secrets: list[str]) -> list[str]:
+    """The branch's commits (vs. origin/<base>) whose message or files contain any of `secrets`."""
+    revs = (await git(worktree, "rev-list", f"origin/{base}..HEAD")).split()
+    if not revs or not secrets:
+        return []
+    hits = set()
+    for rev in revs:
+        message = await git(worktree, "show", "-s", "--format=%an%n%ae%n%B", rev)
+        if any(s in message for s in secrets):
+            hits.add(rev)
+    args = [a for s in secrets for a in ("-e", s)]
+    out = await git(worktree, "grep", "-F", "-l", *args, *revs, "--", check=False)
+    hits.update(line.split(":", 1)[0] for line in out.splitlines() if ":" in line)
+    return sorted(hits)

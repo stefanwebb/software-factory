@@ -9,6 +9,7 @@
 | Agents | `prompts/*.md` + `roles.py` | one headless `claude -p` per step; each returns a typed verdict |
 | Runner | `claude.py` | builds the command, streams stream-json to disk and the browser, extracts usage |
 | Gate | `gate.py` | runs the main checkout's `factory/checks.sh` in the worktree; protected paths |
+| Sandbox | `sandbox.py` | per-run `srt` profiles for agents and the gate; clean environment |
 | State | `factory/jobs/<job>/` in the target repo | `job.json`, every step's Markdown file, every run's raw log |
 | UI | `static/` | board, live console per run, files, usage, human actions |
 | Exit | the PR | one per issue; its description carries the usage table |
@@ -70,6 +71,35 @@ action is decided up front or by a classifier. Three layers:
 Denials are reported in `permission_denials` and shown on the run in the UI.
 Strict allowlists turned out to cost turns: agents tried shell one-liners,
 were refused, and fell back to file tools. Auto mode avoids that.
+
+**Agents and checks run in an OS sandbox.** Permission rules only match
+tool calls and command patterns, and the gate runs tests the builder wrote.
+So with `[sandbox] enabled` (the default) every agent and every gate run is
+wrapped in Anthropic's sandbox runtime: `srt --settings <run>.json -c '<cmd>'`
+(Seatbelt on macOS, bubblewrap on Linux). `sandbox.py` writes a profile per
+run into `factory/jobs/<job>/sandbox/`:
+
+| Process | Reads in your home folder | Writes | Network |
+|---|---|---|---|
+| builder | the repo, toolchains (`read`), the claude binary | its worktree; the common git dir's `objects`, `refs`, `logs`, `packed-refs`; its worktree git dir; caches (`write`) | Anthropic API + `allowed_domains` |
+| other agents | the same | nothing but their Claude config and `$TMPDIR` | Anthropic API + `allowed_domains` |
+| gate | the same | the worktree, caches, `$TMPDIR` | `allowed_domains` |
+
+Outside the home folder everything stays readable, as srt works. The main
+repo's `.git/hooks` and `.git/config` are never writable, so nothing an agent
+does runs later in the orchestrator's own unsandboxed git commands. GitHub
+isn't reachable, so `git push` and `gh` fail at the network whatever their
+spelling. Sandboxed processes get a fresh environment (`KEEP_ENV` plus
+`[sandbox] env`), a `GIT_CONFIG_GLOBAL` holding only the repo user's identity
+(they can't read `~/.gitconfig`), and `$TMPDIR` in the job folder. Agents
+use `CLAUDE_CONFIG_DIR=<job>/claude`, so session files for the builder's
+`--resume` live with the job and nothing can plant hooks or settings in your
+own `~/.claude`. They log in with a token from `claude setup-token`, kept in
+`~/.software-factory/oauth-token` (read-denied in the sandbox) or
+`CLAUDE_CODE_OAUTH_TOKEN`. Agents do see that token, so before every push the
+orchestrator refuses a branch whose commits contain it. If srt or the token is
+missing, `serve` won't start and a job stops with an error. Agents never run
+unsandboxed by accident. `factory doctor` runs a self-test of the profile.
 
 **Cost is reported by Claude Code.** The `result` event carries
 `modelUsage`, which has per-model input, output, cache-read and cache-write
