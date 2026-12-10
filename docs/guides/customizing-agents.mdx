@@ -1,0 +1,128 @@
+---
+title: "Customizing agents"
+description: "Tailor any agent's prompt for one repository, pick models, and steer agents with AGENTS.md."
+icon: "pen-ruler"
+---
+
+## Override a prompt
+
+Every role's prompt ships with the package. To change one for a single
+repository, copy the prompts into the repo:
+
+```bash
+factory init --agents
+```
+
+This writes `factory/agents/<role>.md` for every role, plus
+`_common.md`, the part every agent gets. A file in `factory/agents/` replaces
+the packaged prompt of the same name. Delete the ones you don't change, so you
+keep getting upstream improvements for those.
+
+```text
+factory/agents/
+├── _common.md            # how the factory runs agents: shared by every role
+├── intake.md
+├── spec-writer.md
+├── builder.md
+├── reviewer-code.md
+├── reviewer-security.md
+├── reviewer-ux.md
+├── reviewer-ui.md
+└── approver.md
+```
+
+A role's system prompt is its own file followed by `_common.md`.
+
+<Note>
+  `factory/agents/*` is a protected path, so jobs can't change the prompts that
+  judge them. Edit them yourself and commit to your base branch.
+</Note>
+
+### Good things to customize
+
+<CardGroup cols={2}>
+  <Card title="Security reviewer" icon="shield">
+    What to watch for in your stack: your auth library, ORM, templating, the
+    secrets that matter.
+  </Card>
+  <Card title="Intake" icon="door-open">
+    What your project accepts and rejects, and how small a first slice should be.
+  </Card>
+  <Card title="Approver" icon="stamp">
+    Your own escalation rules: areas of the code that always need a human.
+  </Card>
+  <Card title="UX / UI reviewers" icon="palette">
+    Your design system, accessibility bar and how to run the app.
+  </Card>
+</CardGroup>
+
+<Warning>
+  Keep the output instructions consistent with the schema. Each role answers
+  through `--json-schema` ([Agent outputs](/reference/agent-outputs)), and the
+  schema is fixed in code: you can change how an agent decides, not what fields it returns.
+</Warning>
+
+## Steer with AGENTS.md
+
+Every agent is told to read `AGENTS.md` or `CLAUDE.md` at the root of its working
+directory and follow it. This is the best place for repository knowledge that
+isn't factory-specific:
+
+```markdown AGENTS.md
+# calc
+
+- Setup for a fresh checkout: `uv sync`
+- Tests: `uv run pytest -q`
+- Code lives in `src/calc/`; tests in `tests/`. Every operation in `ops.py`
+  gets a docstring, a test, and a CLI choice.
+```
+
+The builder does the fresh-checkout setup from it in round 1.
+
+## Pick models and budgets
+
+```toml factory/config.toml
+[models]            # fixed roles
+intake = "haiku"
+spec-writer = "sonnet"
+builder = "opus"
+approver = "opus"
+
+[routing]           # code reviewer by risk
+low = { code = "haiku" }
+medium = { code = "sonnet" }
+high = { code = "opus" }
+
+[surface_reviewers] # extra reviewers by surface
+ui = { ux = "sonnet", ui = "haiku" }
+security = { security = "opus" }
+
+[budget]            # USD cap per run, by role
+builder = 5.0
+```
+
+## Pre-approve more commands
+
+In the default `auto` permission mode, a classifier decides each action that
+isn't pre-approved. Pre-approving the commands your builder runs all the time
+saves turns:
+
+```toml factory/config.toml
+[permissions]
+builder_bash = ["uv sync *", "uv run *", "npm run *"]
+extra_tools = ["Bash(make *)"]   # pre-approved for every agent
+deny = ["Bash(rm -rf *)"]        # denied for every agent, always
+```
+
+See [Permissions](/security/permissions) for the full model.
+
+## Pass extra CLI arguments
+
+`[claude] extra_args` is appended to every `claude -p` call. `[claude] binary`
+picks the executable (or set the `FACTORY_CLAUDE` environment variable):
+
+```toml factory/config.toml
+[claude]
+binary = "claude"
+extra_args = ["--fallback-model", "sonnet"]
+```

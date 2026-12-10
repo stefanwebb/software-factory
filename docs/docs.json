@@ -1,0 +1,74 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "mint",
+  "name": "Software Factory",
+  "description": "An issue-driven software factory: a Python orchestrator that runs sandboxed, headless Claude Code agents and opens one pull request per GitHub issue.",
+  "colors": {
+    "primary": "#5319E7",
+    "light": "#A78BFA",
+    "dark": "#5319E7"
+  },
+  "favicon": "/favicon.svg",
+  "logo": {
+    "light": "/logo/light.svg",
+    "dark": "/logo/dark.svg"
+  },
+  "navbar": {
+    "links": [
+      { "label": "Changelog", "href": "https://github.com/stefanwebb/software-factory/commits/main" }
+    ],
+    "primary": { "type": "github", "href": "https://github.com/stefanwebb/software-factory" }
+  },
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "icon": "book-open",
+        "groups": [
+          {
+            "group": "Get started",
+            "pages": ["index", "quickstart", "concepts/how-it-works"]
+          },
+          {
+            "group": "Core concepts",
+            "pages": ["concepts/pipeline", "concepts/agents", "concepts/rounds", "concepts/job-folder"]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/writing-checks",
+              "guides/web-ui",
+              "guides/human-in-the-loop",
+              "guides/customizing-agents",
+              "guides/mcp",
+              "guides/costs"
+            ]
+          },
+          {
+            "group": "Security",
+            "pages": ["security/overview", "security/sandbox", "security/permissions"]
+          }
+        ]
+      },
+      {
+        "tab": "Reference",
+        "icon": "square-terminal",
+        "groups": [
+          {
+            "group": "Reference",
+            "pages": ["reference/cli", "reference/configuration", "reference/agent-outputs", "reference/http-api"]
+          },
+          {
+            "group": "Help",
+            "pages": ["troubleshooting", "development"]
+          }
+        ]
+      }
+    ]
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/stefanwebb/software-factory"
+    }
+  }
+}

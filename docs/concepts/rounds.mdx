@@ -1,0 +1,104 @@
+---
+title: "Build rounds"
+description: "How build, gate and review loop, how the builder remembers earlier rounds, and when a human is asked."
+icon: "arrows-rotate"
+---
+
+A **round** is one pass of build → gate → review. A job gets `max_rounds`
+rounds (3 by default). A failed gate or a CHANGES review starts the next
+round. When rounds run out, the job goes to `needs-human` with a precise
+explanation.
+
+```mermaid title="The round loop"
+flowchart TD
+    start([spec written]) --> r["round N starts"]
+    r --> build["builder<br/>(resumed session)"]
+    build -->|BLOCKED| human([needs-human])
+    build -->|problems left| fix["one fix-up turn"]
+    fix -->|still broken| err(["error: job stops"])
+    fix --> push
+    build -->|clean, committed| push["orchestrator pushes,<br/>opens/updates PR"]
+    push --> gate{"gate"}
+    gate -->|PASS| review{"reviewers"}
+    gate -->|FAIL| left1{"rounds left?"}
+    review -->|all PASS| approve([approve])
+    review -->|CHANGES| left2{"rounds left?"}
+    left1 -->|yes| r
+    left2 -->|yes| r
+    left1 -->|no| human
+    left2 -->|no| human
+```
+
+## Why each round runs
+
+The builder's message says why this round is happening. The orchestrator
+keeps it in `job.json` as `build_reason`:
+
+| Reason | When | What the builder is told |
+|---|---|---|
+| `initial` | Round 1 | Implement `spec.md`, run the checks, verify the acceptance criteria, commit. |
+| `gate` | The gate failed | Read `round-<N>/checks.md` and `checks.log`, fix the cause, commit. |
+| `changes` | A reviewer asked for changes | Read every `review-*.md` in `round-<N>/` and address each finding in reviews whose verdict is CHANGES. |
+| `feedback` | You gave feedback | Read `feedback-<k>.md` (it overrides the spec and reviews) and `decision.md`. |
+| `fixup` | The builder left problems | Fix exactly these: wrong branch, uncommitted changes, no commits. |
+| `resume` | Interrupted mid-round | Check `git status` and `git log`, then finish this round. |
+
+## One builder, many rounds
+
+The builder is **one Claude Code session per job**. Round 1 starts it with a
+known `--session-id`, and every later round passes `--resume`. The builder
+remembers the code it wrote, the commands it ran and the decisions it made,
+so a review finding costs a small follow-up, not a rebuild.
+
+```mermaid title="The builder session across rounds"
+sequenceDiagram
+    participant O as Orchestrator
+    participant B as Builder session
+    participant G as Gate
+    participant R as Reviewers
+
+    O->>B: --session-id S · "Build round 1: implement spec.md"
+    B-->>O: READY (commits)
+    O->>G: checks.sh
+    G-->>O: FAIL
+    O->>B: --resume S · "Round 2: the gate failed, read round-1/checks.md"
+    B-->>O: READY (fix committed)
+    O->>G: checks.sh
+    G-->>O: PASS
+    O->>R: review round 2
+    R-->>O: CHANGES (reviewer-code)
+    O->>B: --resume S · "Round 3: address review-code.md"
+    B-->>O: READY
+```
+
+Session files live in the job folder (`factory/jobs/<job>/claude/`), not your
+`~/.claude`. If a session can't be resumed (say its transcript is gone), the
+factory starts a fresh builder and tells it to read `git log` to see how far it
+got.
+
+Usage is counted once. A resumed session reports cumulative usage, so the
+factory records only the part used by this run.
+
+## When a human is asked
+
+<CardGroup cols={2}>
+  <Card title="Rounds run out" icon="battery-empty">
+    The last round's gate failed, or reviewers still want changes. `decision.md`
+    names the failing round and the outstanding reviewers.
+  </Card>
+  <Card title="The builder is blocked" icon="hand">
+    The spec contradicts itself, a human decision is needed, or the environment fails.
+    The builder's explanation goes on the PR, or on the issue if there's no PR yet.
+  </Card>
+  <Card title="The approver escalates" icon="user-tie">
+    A real decision is needed: money, auth, CI, migrations, dependencies, a
+    product call. The question is posted on the PR.
+  </Card>
+  <Card title="Merging hits trouble" icon="code-merge">
+    The branch conflicts with the base, or the gate fails after syncing.
+  </Card>
+</CardGroup>
+
+From `needs-human`, your **feedback** starts another round with a **fresh
+round budget**: `round_limit` becomes the current round plus `max_rounds`.
+See [Human in the loop](/guides/human-in-the-loop).

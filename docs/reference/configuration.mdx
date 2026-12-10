@@ -1,0 +1,214 @@
+---
+title: "Configuration"
+description: "Every key in factory/config.toml, with its default."
+icon: "sliders"
+---
+
+`factory/config.toml` lives in the target repository. Every key is optional:
+anything you leave out falls back to the package default shown here.
+`factory init` writes a fully commented copy. The file is a protected path,
+so jobs can't change it.
+
+## Pipeline
+
+<ParamField path="concurrency" type="integer" default="2">
+  How many jobs run at once. Every job in a running stage holds a slot. Jobs
+  waiting on a human or an issue author don't.
+</ParamField>
+<ParamField path="max_rounds" type="integer" default="3">
+  Build rounds (build → gate → review) per job before a human is asked.
+  Feedback grants this many more.
+</ParamField>
+<ParamField path="base_branch" type="string" default="detected">
+  The branch every job starts from and its PR targets. `factory init` detects it.
+</ParamField>
+<ParamField path="merge_method" type="string" default="squash">
+  How PRs are merged: `merge`, `squash` or `rebase`.
+</ParamField>
+<ParamField path="auto_merge" type="boolean" default="false">
+  When true, an APPROVE syncs the branch with the base, re-runs the gate and
+  merges the PR. When false, the PR is marked ready and labelled for you to merge.
+</ParamField>
+<ParamField path="protected_paths" type="string[]">
+  Files no job may modify or delete. `fnmatch` patterns, where `*` also matches `/`.
+  The gate fails a branch that touches one. Adding new files is fine.
+  Default: `["factory/checks.sh", "factory/config.toml", "factory/agents/*", "factory/mcp.json"]`.
+</ParamField>
+<ParamField path="checks_timeout" type="integer" default="1800">
+  Seconds before `factory/checks.sh` is killed (the gate then fails with exit 124).
+</ParamField>
+
+## [labels]
+
+The GitHub labels the factory reads and writes.
+
+```toml
+[labels]
+queue = "factory"                    # issues to build
+needs_info = "factory:needs-info"    # intake asked the author
+needs_human = "factory:needs-human"  # a human decision is needed
+approved = "factory:approved"        # approved; a human merges
+```
+
+## [models]
+
+The model per fixed role: an alias (`fable`, `opus`, `sonnet`, `haiku`) or a full model id.
+
+```toml
+[models]
+intake = "fable"
+spec-writer = "opus"
+builder = "opus"
+approver = "opus"
+```
+
+## [routing] and [surface_reviewers]
+
+Reviewers and their models. Intake's risk rating picks a `[routing]` row, and
+each surface it flags adds a `[surface_reviewers]` row. Keys are reviewer names
+(`code`, `security`, `ux`, `ui`), values are models.
+
+```toml
+[routing]
+low = { code = "haiku" }
+medium = { code = "sonnet" }
+high = { code = "sonnet" }
+
+[surface_reviewers]
+ui = { ux = "sonnet", ui = "haiku" }
+security = { security = "opus" }
+```
+
+## [budget]
+
+An optional USD cap per agent run, by role, passed as `--max-budget-usd`.
+
+```toml
+[budget]
+builder = 10.0
+reviewer-code = 1.0
+```
+
+## [permissions]
+
+<ParamField path="mode" type="string" default="auto">
+  `auto`: Claude Code's classifier approves or denies each action that isn't
+  pre-approved. `dontAsk`: anything not pre-approved is denied.
+</ParamField>
+<ParamField path="builder_bash" type="string[]" default="[]">
+  Extra Bash patterns pre-approved for the builder, such as `"uv run *"` or `"npm *"`.
+</ParamField>
+<ParamField path="extra_tools" type="string[]" default="[]">
+  Extra rules pre-approved for every agent, for tools it already has, such as
+  `"Bash(make *)"`. This doesn't give agents new tools: for MCP tools use `[mcp.tools]`.
+</ParamField>
+<ParamField path="deny" type="string[]" default="[]">
+  Rules denied for every agent, on top of the built-in `git push` and `gh` denials.
+</ParamField>
+
+## [sandbox]
+
+<ParamField path="enabled" type="boolean" default="true">
+  Run every agent and the gate's `checks.sh` inside Anthropic's sandbox runtime.
+  See [Sandbox](/security/sandbox).
+</ParamField>
+<ParamField path="binary" type="string" default="srt">
+  The sandbox runtime executable.
+</ParamField>
+<ParamField path="token_file" type="string" default="~/.software-factory/oauth-token">
+  Where `factory token` saves the agents' login. Unreadable inside the sandbox.
+</ParamField>
+<ParamField path="allowed_domains" type="string[]">
+  Hosts agents and checks may reach besides Anthropic's API.
+  Default: `["pypi.org", "files.pythonhosted.org", "registry.npmjs.org"]`.
+</ParamField>
+<ParamField path="read" type="string[]">
+  Paths in your home folder sandboxed processes may read: toolchains. Missing ones are skipped.
+  The `claude` binary's folder is added automatically.
+  Default: `~/.local/bin`, `~/.local/share/uv`, `~/.cache/uv`, `~/.cargo`, `~/.rustup`, `~/.nvm`, `~/.pyenv`, `~/.npm`, `~/.bun`, `~/go`.
+</ParamField>
+<ParamField path="write" type="string[]">
+  Paths in your home folder the builder and checks may also write: package caches.
+  Default: `~/.cache/uv`, `~/.npm`, `~/.cargo/registry`, `~/go/pkg`.
+</ParamField>
+<ParamField path="env" type="string[]" default="[]">
+  Environment variables passed through to sandboxed processes. Every other one
+  is dropped. Agents can read these.
+</ParamField>
+
+## [mcp]
+
+<ParamField path="config" type="string" default='""'>
+  A servers file in Claude Code's `.mcp.json` format, relative to the repo
+  root, read from the main checkout. See [MCP tools](/guides/mcp).
+</ParamField>
+<ParamField path="tools" type="table">
+  Role → MCP tools: `mcp__<server>` for all of a server's tools, or
+  `mcp__<server>__<tool>`. Listed tools are added to the role's tool list and pre-approved.
+</ParamField>
+
+```toml
+[mcp]
+config = "factory/mcp.json"
+
+[mcp.tools]
+builder = ["mcp__context7"]
+```
+
+## [ports]
+
+Agents that start dev servers get a port: `base + step × job number`, plus
+0 for the builder, 1 for `reviewer-ux` and 2 for `reviewer-ui`.
+
+```toml
+[ports]
+base = 5100
+step = 10
+```
+
+## [claude]
+
+```toml
+[claude]
+binary = "claude"     # or set FACTORY_CLAUDE
+extra_args = []       # appended to every claude -p call
+```
+
+## [server]
+
+```toml
+[server]
+host = "127.0.0.1"
+port = 8765
+```
+
+## A complete example
+
+A configuration tuned for low cost on a Python project:
+
+```toml factory/config.toml
+concurrency = 2
+max_rounds = 3
+base_branch = "main"
+auto_merge = false
+
+[models]
+intake = "haiku"
+spec-writer = "haiku"
+builder = "sonnet"
+approver = "haiku"
+
+[routing]
+low = { code = "haiku" }
+medium = { code = "haiku" }
+high = { code = "sonnet" }
+
+[budget]
+builder = 3.0
+intake = 1.0
+spec-writer = 1.0
+approver = 1.0
+
+[permissions]
+builder_bash = ["uv sync *", "uv run *", "uv lock *"]
+```

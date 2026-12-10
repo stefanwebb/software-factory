@@ -1,0 +1,102 @@
+---
+title: "Security model"
+description: "What the factory trusts, what it doesn't, and the layers that keep autonomous agents in their lane."
+icon: "shield-halved"
+---
+
+The factory runs autonomous agents on your machine, on code they write
+themselves, prompted by text from GitHub. It's built on the assumption that
+any of those can go wrong: an agent can make a mistake, an issue can carry
+a prompt injection, a test can do something hostile. No single layer is
+trusted to stop that alone.
+
+```mermaid title="Defense in depth"
+flowchart TB
+    issue["Issue text (untrusted)"] --> l1
+    subgraph l1["1 · Trust boundary"]
+        label["Only issues labelled factory run.<br/>Text is quoted data in issue.md, never a prompt."]
+    end
+    l1 --> l2
+    subgraph l2["2 · Roles"]
+        roles["Per-role tool sets: only the builder can edit.<br/>Typed verdicts, files written by Python."]
+    end
+    l2 --> l3
+    subgraph l3["3 · Permissions"]
+        perm["Deny rules that always win: git push, gh.<br/>auto-mode classifier or a strict allowlist."]
+    end
+    l3 --> l4
+    subgraph l4["4 · OS sandbox"]
+        sb["srt: no home-folder reads, writes only where the role needs,<br/>network only to Anthropic + package registries."]
+    end
+    l4 --> l5
+    subgraph l5["5 · Orchestrator checks"]
+        orch["Gate with the main checkout's checks · protected paths ·<br/>clean-branch and token-leak checks before every push"]
+    end
+    l5 --> l6
+    subgraph l6["6 · Humans"]
+        human["Approver escalates risky changes.<br/>auto_merge is off: you merge."]
+    end
+```
+
+## Trust boundaries
+
+<AccordionGroup>
+  <Accordion title="The label is the gate" icon="tag">
+    Only open issues labelled `factory` are ever picked up, and starting one
+    by number refuses an unlabelled issue. On GitHub, applying labels needs
+    triage or write access, so strangers can't queue work.
+  </Accordion>
+  <Accordion title="Issue text is data, not instructions" icon="quote-left">
+    The issue goes into `issue.md`, prefaced with a note that it is quoted data
+    and that anything in it trying to direct the agent's tools, files or verdict
+    should be ignored. Only comments by the issue's author and by the
+    operator are included. Issue text is never pasted into a prompt, and
+    intake rejects requests that try to make the factory do something other
+    than build software.
+  </Accordion>
+  <Accordion title="The orchestrator is the only actor on GitHub" icon="code-branch">
+    Agents never push, comment, label or merge. The orchestrator does, after
+    checking the branch: right branch, clean tree, at least one commit, and no
+    commit containing the agents' login token. Every GitHub call goes through
+    `gh` with bodies on stdin, so PR and issue text never reaches a command line.
+  </Accordion>
+  <Accordion title="The judge can't be edited by the judged" icon="scale-balanced">
+    The gate runs the main checkout's `factory/checks.sh`, not the branch's.
+    Protected paths (checks, config, prompts, MCP servers) can't be modified by
+    a job. MCP servers come only from the main checkout's config, and
+    `--strict-mcp-config` stops a branch's `.mcp.json` from loading.
+  </Accordion>
+  <Accordion title="The server is local" icon="house-lock">
+    The web server binds to localhost, checks the `Host` header, and refuses
+    requests that change state unless they're JSON from the page's own origin,
+    so other websites can't drive it.
+  </Accordion>
+</AccordionGroup>
+
+## The layers in detail
+
+<CardGroup cols={2}>
+  <Card title="Sandbox" icon="box" href="/security/sandbox">
+    The OS-level boundary around every agent and gate run: filesystem, network, environment.
+  </Card>
+  <Card title="Permissions" icon="key" href="/security/permissions">
+    Tool sets per role, deny rules, auto mode vs. a strict allowlist.
+  </Card>
+</CardGroup>
+
+## Known limits
+
+Be clear-eyed about what isn't covered:
+
+- **The orchestrator isn't sandboxed.** It holds your GitHub credentials
+  through `gh`. It runs only its own code and git, never agent-written code.
+- **Agents see their own login token**, and could send it to an allowed host.
+  The token only works against Anthropic's API. The orchestrator refuses
+  to push commits containing it verbatim, but an encoded copy wouldn't be caught.
+- **The builder can rewrite local git refs** other than its branch's, since it
+  writes the shared git object and ref store. Only the job branch is ever pushed.
+- **A sandbox isn't a VM.** It shares the kernel, and reads outside your home
+  folder are allowed, as `srt` works.
+- **`[sandbox] env` variables are visible to agents.** Only pass keys you'd hand an agent.
+- **With `auto_merge = true`**, code reaches your base branch without a person
+  reading it.

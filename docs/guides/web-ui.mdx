@@ -1,0 +1,99 @@
+---
+title: "The web UI"
+description: "Watch agents work live, read every file a job produced, and act on jobs that are waiting for you."
+icon: "window-maximize"
+---
+
+`factory serve` starts the orchestrator and its web UI at
+`http://localhost:8765`. It's a single page with no build step, kept up to
+date over server-sent events. Leave it open: the green dot in the top bar
+means it's live.
+
+```bash
+factory serve --open            # open the browser too
+factory serve --port 9000       # another port
+factory serve --repo ../other   # serve another repository
+```
+
+## Layout
+
+```mermaid title="The page"
+flowchart LR
+    subgraph top["Top bar"]
+        stats["Running · waiting · tokens · spend"]
+        rq["Refresh queue"]
+        run["Run queue"]
+    end
+    subgraph board["Board"]
+        running["Running"]
+        waiting["Waiting on you"]
+        queue["Queue · label factory"]
+        done["Done"]
+    end
+    subgraph detail["Job detail"]
+        head["Title · stage · issue / PR / branch<br/>KPIs · banner · actions"]
+        tabs["Live · Files · Usage · Activity"]
+    end
+    board -->|click a job| detail
+```
+
+### Top bar
+
+- **Stats**: running jobs against `concurrency`, jobs waiting on you, and total tokens and API-equivalent spend.
+- **Refresh queue**: re-reads open issues labelled `factory`. It also detects PRs merged on GitHub and marks their jobs merged.
+- **Run queue**: drains the queue, keeping `concurrency` jobs running until nothing is left to start.
+
+### Board
+
+| Group | Shows |
+|---|---|
+| **Running** | Jobs in a running stage. |
+| **Waiting on you** | `needs-info`, `needs-human`, `approved` and `cancelled` jobs. |
+| **Queue** | Labelled issues without a job yet, each with a **Run** button to start just that one. |
+| **Done** | The last 30 merged or rejected jobs. |
+
+## Job detail
+
+The header shows the title, a stage pill, the job id, links to the issue and
+the PR, and the branch. Below that are the job's KPIs: API-equivalent cost,
+tokens, round (for example `2/3`), agent runs, elapsed time and the reviewers
+with their models. A banner shows what needs your attention: a step's error,
+the approver's question from `decision.md`, intake's questions to the author,
+or a reminder that an approved PR is ready to merge. The buttons below it are
+the actions for the job's current stage ([Human in the loop](/guides/human-in-the-loop)).
+
+<Tabs>
+  <Tab title="Live">
+    Every run of the job, agents and gate, with status, model, verdict, tokens
+    and cost. Select one to watch its console: assistant text, thinking, each tool call
+    with its input, each tool result, the structured output, and the final
+    line (turns, cost, duration, permission denials). A live run streams as it
+    happens. A finished run replays from its log file.
+  </Tab>
+  <Tab title="Files">
+    Every Markdown and log file the job wrote: `issue.md`, `intake.md`,
+    `spec.md`, `build.md`, each round's `checks.md`, `checks.log` and reviews,
+    `decision.md` and feedback.
+  </Tab>
+  <Tab title="Usage">
+    Token usage and API-equivalent cost per run and per model: input,
+    output, cache reads and cache writes.
+  </Tab>
+  <Tab title="Activity">
+    A timestamped history of the job: created, intake decision, rounds, pushes,
+    escalations, feedback, merges.
+  </Tab>
+</Tabs>
+
+<Tip>
+  Large tool results are clipped in the console so the page stays fast. The
+  full, raw stream of every run is in `factory/jobs/<job>/runs/<run>.jsonl`.
+</Tip>
+
+## Remote access
+
+The server binds to `127.0.0.1` and checks the `Host` header, so only your
+machine can use it. Requests that change anything must be JSON and come from
+the page's own origin, so another website open in your browser can't drive the
+factory. To serve on another interface, pass `--host` (or set
+`[server] host`). Only do that on a network you trust: the UI has no login.

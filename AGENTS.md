@@ -25,6 +25,8 @@ factory itself. Read `DESIGN.md` for how it works and why.
 - `gate.py`, `gitops.py`, `github.py`, `costs.py`, `server.py`, `cli.py`
 - `static/`: the vanilla-JS UI (no build step, no frameworks)
 - `templates/`: what `factory init` writes into a target repo
+- `docs/`: the Mintlify documentation site (`cd docs && npx mint dev` to preview);
+  update it when behaviour it describes changes
 - `tests/`: pytest; `tests/fake_bin/{claude,gh}` simulate the CLIs, and
   `conftest.py` builds a sandbox repo with a local bare `origin`; `fake_bin/srt`
   records each sandbox profile and runs the command unsandboxed

@@ -157,7 +157,8 @@ cancelled or crash before finishing report tokens without a price.
   the checks it's judged by, and fails any branch touching `protected_paths`.
 - The server binds to localhost and refuses cross-origin or non-JSON writes.
 
-See [DESIGN.md](DESIGN.md) for how it works and why.
+See [DESIGN.md](DESIGN.md) for how it works and why, and the full documentation in
+[`docs/`](docs/) (a Mintlify site: `cd docs && npx mint dev`).
 
 ## Development
 

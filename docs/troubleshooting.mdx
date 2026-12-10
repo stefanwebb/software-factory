@@ -1,0 +1,110 @@
+---
+title: "Troubleshooting"
+description: "Common problems, what causes them, and how to fix them."
+icon: "life-ring"
+---
+
+Start with `factory doctor`. It checks every prerequisite and tests the
+sandbox. Then look at the job: its banner and **Activity** tab in the UI, the
+run's console, and the files in `factory/jobs/<job>/`.
+
+## Setup
+
+<AccordionGroup>
+  <Accordion title="factory serve: “agents run sandboxed, but: the sandbox runtime `srt` isn't installed”">
+    Install it with `npm install -g @anthropic-ai/sandbox-runtime`. On Linux, also
+    install `bubblewrap`, `socat` and `ripgrep`. Or set `[sandbox] enabled = false`
+    to run unsandboxed (not recommended).
+  </Accordion>
+  <Accordion title="“sandboxed agents have no Claude login”">
+    Run `claude setup-token` in a normal terminal, then `factory token` and paste the
+    token. `claude setup-token` is interactive (it opens a browser), so it won't
+    work from a non-interactive shell. You can also export `CLAUDE_CODE_OAUTH_TOKEN`
+    or `ANTHROPIC_API_KEY` before `factory serve`.
+  </Accordion>
+  <Accordion title="factory token: “don't pass the token as an argument”">
+    Run `factory token` with no arguments and paste at the prompt, or pipe the
+    token in. Then remove the line with the token from your shell history (zsh:
+    `~/.zsh_history`).
+  </Accordion>
+  <Accordion title="The gate fails on every job, even trivial ones">
+    Run `bash factory/checks.sh` on a clean checkout of your base branch. It must
+    pass there. If it passes outside the factory but fails in the gate, the
+    sandbox is probably blocking something: see below.
+  </Accordion>
+</AccordionGroup>
+
+## Sandbox refusals
+
+Sandbox refusals look like `Operation not permitted`, `EPERM`, or
+`403 … not on the allow list` in a run's console or in `checks.log`.
+
+| Symptom | Fix |
+|---|---|
+| `curl`/`pip`/`cargo` can't reach a host | Add the host to `[sandbox] allowed_domains`. |
+| A tool in your home folder isn't found or can't start | Add its folder to `[sandbox] read`. |
+| A package cache can't be written | Add it to `[sandbox] write`. |
+| A tool needs an API key | Add the variable to `[sandbox] env` (agents can read it). |
+| Docker or another local socket is refused | Local Unix sockets are blocked by design. |
+| `srt` fails to start inside a container or another sandbox | Sandboxes don't nest. Run the factory on the host. |
+
+Each run's exact profile is in `factory/jobs/<job>/sandbox/<run>.json`.
+
+## Jobs
+
+<AccordionGroup>
+  <Accordion title="The builder reports BLOCKED">
+    Read its reason in the banner or in `build.md` under **Blocked**. Common
+    causes: the spec can't be met without touching a protected path, the spec
+    contradicts itself, or the environment refuses something it needs (see
+    the sandbox table above). Fix the cause, then send **Feedback** to start
+    another round.
+  </Accordion>
+  <Accordion title="“the builder's work still can't be pushed”">
+    The builder left the worktree on the wrong branch, with uncommitted changes,
+    or with no commits, twice. Inspect `.worktrees/<job>/`, then **Resume** or
+    give **Feedback**.
+  </Accordion>
+  <Accordion title="“not pushing: commit … contains the agents' Claude login token”">
+    A commit on the branch contains the token verbatim, and the factory refused to push it.
+    Revoke the token and create a new one (`claude setup-token`, then `factory token`).
+    Then reject the job, or rewrite the branch to remove the token before resuming.
+  </Accordion>
+  <Accordion title="A job says “Interrupted: the server stopped during this step”">
+    The server stopped while the job was mid-step. Press **Resume** to rerun the step.
+    The builder resumes its session, and reviews rerun only for reviewers
+    whose file is missing.
+  </Accordion>
+  <Accordion title="“couldn't resume the builder session; starting a new one”">
+    The builder's session transcript was missing. Jobs created before the sandbox
+    existed keep their sessions in your own `~/.claude`, so this is expected for them.
+    A fresh builder starts and reads `git log` to pick up where the last one left off.
+  </Accordion>
+  <Accordion title="A needs-info job never restarts">
+    It restarts when you **Answer** in the UI, or when the issue's author replies
+    on GitHub and you then press **Run queue**. Replies from other people don't count:
+    only the author's and yours are trusted.
+  </Accordion>
+  <Accordion title="A run fails with a budget error">
+    The run hit `[budget]` for its role. Raise the cap, or give more specific
+    feedback, then **Resume**.
+  </Accordion>
+  <Accordion title="Many permission denials on a run">
+    Every denial is listed on the run. If they're legitimate commands, pre-approve them
+    with `builder_bash` or `extra_tools`, or use `auto` mode. If they're not, the
+    agent is doing something it shouldn't, so read its console.
+  </Accordion>
+</AccordionGroup>
+
+## The UI
+
+<AccordionGroup>
+  <Accordion title="The dot in the top bar isn't green">
+    The live connection dropped. The page reconnects by itself. If it doesn't,
+    check `factory serve` is still running and reload.
+  </Accordion>
+  <Accordion title="403 “forbidden host” or “cross-origin request refused”">
+    The server only answers loopback hosts and same-origin, JSON writes. Use
+    `http://localhost:8765`, or start it with `--host` on a trusted network.
+  </Accordion>
+</AccordionGroup>

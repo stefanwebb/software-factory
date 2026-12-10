@@ -1,0 +1,119 @@
+---
+title: "Writing checks"
+description: "factory/checks.sh is the gate: no reviewer starts until it passes. Make it run your real checks."
+icon: "list-check"
+---
+
+`factory/checks.sh` decides whether a branch works. The gate runs it after
+every build round, before any reviewer starts, and again before an
+auto-merge. The builder runs it too before it reports READY.
+
+```bash factory/checks.sh
+#!/usr/bin/env bash
+# This repository's checks. Exit 0 only when a branch is fit for review.
+set -euo pipefail
+
+uv sync --frozen --quiet
+uv run ruff check .
+uv run mypy .
+uv run pytest -q
+```
+
+## What `factory init` guesses
+
+`factory init` writes a first version from what it finds in the repository:
+
+| Found | Commands |
+|---|---|
+| `pyproject.toml` (+ `uv.lock`) | `uv sync --frozen --quiet`, then `ruff check .`, `mypy .` and `pytest -q` for whichever the project uses, via `uv run` (or `python -m` without a lockfile) |
+| `package.json` | `npm ci` (with a lockfile) or `npm install`, then `npm run lint`, `typecheck`, `test`, `build` for the scripts that exist |
+| `Cargo.toml` | `cargo build --quiet`, `cargo test --quiet` |
+| `go.mod` | `go vet ./...`, `go test ./...` |
+| `Makefile` with a `test:` target | `make test` (only if nothing else matched) |
+
+If it finds nothing, the script prints a reminder and exits 1, so the
+gate fails until you fill it in.
+
+## Rules for a good checks.sh
+
+<Steps>
+  <Step title="Exit non-zero on any failure">
+    Keep `set -euo pipefail`. A check that prints an error but exits 0 lets
+    broken code through to review.
+  </Step>
+  <Step title="Be deterministic and non-interactive">
+    No watch modes, no prompts, no flaky network calls. The same commit must
+    get the same verdict.
+  </Step>
+  <Step title="Never rewrite files">
+    No `--fix`, no `--write`, no snapshot updates. The gate judges the commit
+    as it is. Fixing is the builder's job.
+  </Step>
+  <Step title="Keep it fast">
+    It runs at least once per round per job. `checks_timeout` (default
+    1800 seconds) kills it, and the gate then fails with exit 124.
+  </Step>
+  <Step title="Pass on your default branch">
+    Run `bash factory/checks.sh` (or `factory doctor --checks`) on a clean
+    checkout. If it fails there, every job will fail the gate.
+  </Step>
+</Steps>
+
+## How the gate runs it
+
+- **The main checkout's copy**, with the job's worktree as the working directory.
+  A branch that edits `factory/checks.sh` changes nothing about how it is judged.
+- **Inside the sandbox** (when `[sandbox]` is on). The branch's tests were written
+  by the builder, so they're untrusted code. The gate's profile can write the
+  worktree, package caches and its temp folder, and reach only
+  `[sandbox] allowed_domains`. It has no Anthropic access and no login token.
+- **With `FACTORY_WORKTREE`** set to the worktree path, if your script needs it.
+
+<Warning>
+  If your checks download dependencies, make sure their hosts are in
+  `[sandbox] allowed_domains`. PyPI and npm are allowed by default. Rust crates
+  (`crates.io`, `static.crates.io`) and Go modules (`proxy.golang.org`) are not.
+</Warning>
+
+## Protected paths
+
+The gate also fails any branch that **modifies or deletes** a file matching
+`protected_paths`. Adding new files there is allowed:
+
+```toml factory/config.toml
+protected_paths = [
+    "factory/checks.sh",
+    "factory/config.toml",
+    "factory/agents/*",
+    "factory/mcp.json",
+]
+```
+
+Patterns use `fnmatch`, where `*` also matches `/`. Add anything a job should
+never change, such as CI workflows (`.github/workflows/*`), lockfiles you
+manage by hand, or deployment config. The builder is told the list and
+reports BLOCKED if the spec can't be met without touching one.
+
+## Reading a gate result
+
+Each gate run writes `round-<N>/checks.md`:
+
+```markdown round-1/checks.md
+GATE: FAIL
+COMMIT: 3f2a91c…
+
+## Summary
+- checks.sh failed with exit 1 in 14s
+- Protected paths: none changed
+- Commit 3f2a91c
+
+## Protected paths
+None changed.
+
+## checks.sh
+Exit 1 in 14s. Last 80 lines of checks.log:
+…
+```
+
+The full output is in `checks.log`. On a FAIL with rounds left, the builder is
+resumed and told to read both.

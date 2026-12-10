@@ -1,0 +1,97 @@
+---
+title: "Human in the loop"
+description: "Answer questions, give feedback, merge, reject, cancel and resume: everything you can do to a job."
+icon: "user-check"
+---
+
+The factory works on its own until it needs a person. Then the job moves to a
+**waiting** stage, the issue or PR gets a comment and a label, and the job
+appears under **Waiting on you** in the UI with the actions for that stage.
+
+```mermaid title="Where you come in"
+flowchart LR
+    subgraph wait["Waiting stages"]
+        ni(["needs-info<br/>intake has questions"])
+        nh(["needs-human<br/>blocked or escalated"])
+        ap(["approved<br/>ready to merge"])
+        ca(["cancelled<br/>you stopped it"])
+    end
+    ni -->|Answer| intake[intake reruns]
+    ni -.->|author replies on GitHub,<br/>then Run queue| intake
+    nh -->|Feedback| build[new build round,<br/>fresh round budget]
+    ap -->|Feedback| build
+    ap -->|Merge| merging[sync · gate · merge]
+    ca -->|Resume| back[back to its stage]
+    ni & nh & ap & ca -->|Reject| rejected([rejected])
+```
+
+## Actions by stage
+
+| Stage | Label on the issue | Actions |
+|---|---|---|
+| running, active | none | **Cancel** |
+| running, stopped with an error | none | **Resume**, **Cancel** |
+| `cancelled` | none | **Resume at `<stage>`**, **Reject** |
+| `needs-info` | `factory:needs-info` | **Answer**, **Reject** |
+| `needs-human` | `factory:needs-human` | **Feedback**, **Reject** |
+| `approved` | `factory:approved` | **Merge PR**, **Feedback**, **Reject** |
+
+<AccordionGroup>
+  <Accordion title="Answer: reply to intake's questions" icon="comments">
+    Your answer is posted on the issue as you. Then intake runs again with
+    the updated issue. Its earlier decision is kept as `intake-<k>.md`, and it
+    reads that to see what it asked.
+
+    You don't have to use the UI. If the issue's author replies on GitHub,
+    the next **Run queue** notices the reply and sends the job back to intake.
+  </Accordion>
+  <Accordion title="Feedback: send the builder another round" icon="message">
+    Your text is saved as `feedback-<k>.md`, the waiting label is removed,
+    and a new build round starts with a **fresh round budget** (`max_rounds`
+    more rounds). The builder is resumed and told to read your feedback, which
+    overrides the spec and the reviews where they disagree. It's available from
+    `needs-human` and from `approved`, if you want changes before merging.
+  </Accordion>
+  <Accordion title="Merge: land an approved PR" icon="code-merge">
+    Asks for confirmation, then moves the job to `merging`. The factory
+    merges the latest base branch into the job branch and runs the gate again
+    on the result. If that passes, it pushes, marks the PR ready and merges it with
+    `merge_method` (`squash` by default). Then it removes labels, deletes the
+    remote branch and cleans up. A conflict or a failing gate sends the job to
+    `needs-human` with the details.
+
+    Merging the PR yourself on GitHub works too: the next queue refresh marks
+    the job merged.
+  </Accordion>
+  <Accordion title="Reject: end the job" icon="ban">
+    Asks for a reason, which is posted on the issue and saved as
+    `rejection.md`. The factory removes all its labels from the issue
+    (including `factory`, so it won't be picked up again), closes the PR,
+    deletes the remote branch and cleans up the worktree.
+  </Accordion>
+  <Accordion title="Cancel and Resume" icon="pause">
+    **Cancel** stops a running job immediately: its process group is killed
+    and the job parks in `cancelled`, remembering the stage it was in.
+    **Resume** continues from there. Resume also reruns a step that stopped
+    with an error, or one interrupted by a server restart.
+  </Accordion>
+</AccordionGroup>
+
+## Auto-merge
+
+By default the approver's APPROVE stops at `approved`, and you merge. To let
+the factory merge on its own:
+
+```toml factory/config.toml
+auto_merge = true
+merge_method = "squash"   # or "merge", "rebase"
+```
+
+Then APPROVE goes straight to `merging`, with the same sync, re-gate and merge
+steps. The approver still escalates anything that needs a human decision.
+
+<Warning>
+  With auto-merge on, code reaches your base branch without a human reading
+  it. Keep it off unless your checks and protected paths are strong, and
+  your branch protection rules require what you'd require of a person.
+</Warning>
