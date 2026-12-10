@@ -1,0 +1,104 @@
+---
+title: "MCP tools"
+description: "Give specific roles specific MCP tools, without ever loading a server from a job's branch or your own config."
+icon: "plug"
+---
+
+Agents get **no MCP servers by default**. You opt in per role and per tool. The
+factory always passes `--strict-mcp-config`, so the only servers an agent can
+see are the ones in your factory config. A `.mcp.json` committed on a job's
+branch never loads, and neither do your personal MCP servers.
+
+## Set it up
+
+<Steps>
+  <Step title="Describe the servers">
+    Write a servers file in Claude Code's `.mcp.json` format, in the repo:
+
+    ```json factory/mcp.json
+    {
+      "mcpServers": {
+        "docs": {
+          "type": "http",
+          "url": "https://mcp.example.com/mcp"
+        },
+        "db-schema": {
+          "command": "/opt/homebrew/bin/schema-mcp",
+          "args": ["--read-only"]
+        }
+      }
+    }
+    ```
+  </Step>
+  <Step title="Give roles their tools">
+    ```toml factory/config.toml
+    [mcp]
+    config = "factory/mcp.json"
+
+    [mcp.tools]
+    builder = ["mcp__docs", "mcp__db-schema__describe_table"]
+    spec-writer = ["mcp__docs"]
+    ```
+
+    Name a whole server with `mcp__<server>` or one tool with
+    `mcp__<server>__<tool>`. Keys are role names: `intake`, `spec-writer`,
+    `builder`, `reviewer-code`, `reviewer-security`, `reviewer-ux`,
+    `reviewer-ui`, `approver`.
+  </Step>
+  <Step title="Check it">
+    ```bash
+    factory doctor
+    ```
+    ```text
+    ok    [mcp] config: builder: mcp__docs, mcp__db-schema__describe_table (hosts mcp.example.com); spec-writer: mcp__docs (hosts mcp.example.com)
+    ```
+    It catches unknown roles, names that aren't MCP tools, servers missing
+    from the file, and a missing file.
+  </Step>
+  <Step title="Commit it">
+    `factory/mcp.json` is a default protected path. The factory reads it from
+    the main checkout, so a job's branch can't change which servers agents get.
+  </Step>
+</Steps>
+
+## What the factory does with it
+
+```mermaid title="MCP for one role"
+flowchart LR
+    cfg["[mcp.tools]<br/>builder = mcp__docs"] --> tools["added to the builder's<br/>--agents tool list"]
+    cfg --> allow["added to --allowedTools<br/>(pre-approved)"]
+    cfg --> flag["builder gets<br/>--mcp-config factory/mcp.json"]
+    file["factory/mcp.json<br/>docs.url = mcp.example.com"] --> net["mcp.example.com added to the<br/>builder's sandbox network"]
+    all["every agent"] --> strict["--strict-mcp-config:<br/>no other servers, ever"]
+```
+
+- **Tool list.** Claude Code drops every tool not named in an agent's
+  definition, MCP tools included, so the listed tools are added to the role's tool list.
+- **Pre-approved.** They're added to `--allowedTools`, so they work in `dontAsk`
+  mode too, without the classifier deciding each call.
+- **Network.** The host of each remote server (its `url`) is added to the sandbox
+  network allowlist, but only for the roles that use it.
+- **Local servers.** A stdio server is a child of `claude`, so it runs inside
+  the agent's sandbox with the same limits.
+
+## Sandbox notes for local servers
+
+A local server's binary must be readable inside the sandbox. Anything
+outside your home folder is, such as `/usr/bin` and `/opt/homebrew`. In your home folder,
+add its location to `[sandbox] read`. If it downloads packages (for example
+`npx -y some-mcp`), its registry must be in `allowed_domains` and its cache
+in `[sandbox] write`. The npm registry and `~/.npm` are allowed by default.
+
+<Warning>
+  **API keys.** Servers usually read keys from the environment, for example
+  `"env": {"API_KEY": "${DOCS_API_KEY}"}` in the servers file. Sandboxed
+  agents get a clean environment, so add the variable to `[sandbox] env`.
+  The agent itself can then read that key too, and send it to any allowed
+  host. Prefer keys scoped to read-only access.
+</Warning>
+
+## Why `extra_tools` doesn't do this
+
+`[permissions] extra_tools` pre-approves rules for tools an agent **already
+has**. Listing an MCP tool there approves it, but doesn't add it to the
+agent's tool list, so the agent still can't call it. Use `[mcp.tools]`.

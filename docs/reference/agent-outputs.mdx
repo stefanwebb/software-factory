@@ -1,0 +1,119 @@
+---
+title: "Agent outputs"
+description: "The JSON schema each role answers with, and the file the orchestrator writes from it."
+icon: "file-code"
+---
+
+Every agent answers through `--json-schema`. Claude Code validates the
+answer, the orchestrator reads `structured_output` from the final `result`
+event, and writes the step's Markdown file. All fields are required, and no
+extra fields are allowed. Every role has a `summary`: 1 to 5 short bullets a
+human can skim. They appear in the UI, in the files and in the PR.
+
+## intake → intake.md
+
+<ResponseField name="decision" type='"ACCEPT" | "NEEDS-INFO" | "REJECT"' required />
+<ResponseField name="risk" type='"low" | "medium" | "high"' required>
+  Picks the code reviewer's model from `[routing]`.
+</ResponseField>
+<ResponseField name="surfaces" type='("ui" | "security")[]' required>
+  Each adds reviewers from `[surface_reviewers]`.
+</ResponseField>
+<ResponseField name="rescoped" type="boolean" required>
+  True when the accepted scope differs from what the issue asked for.
+</ResponseField>
+<ResponseField name="summary" type="string[]" required />
+<ResponseField name="scope" type="string" required>
+  For ACCEPT, the brief the spec writer follows. Otherwise empty.
+</ResponseField>
+<ResponseField name="why" type="string" required>
+  Two or three sentences on the decision, citing the code.
+</ResponseField>
+<ResponseField name="questions" type="string[]" required>
+  For NEEDS-INFO, the fewest questions that unblock the work. Otherwise empty.
+</ResponseField>
+
+## spec-writer → spec.md
+
+<ResponseField name="title" type="string" required>
+  Short imperative PR title, under 70 characters.
+</ResponseField>
+<ResponseField name="summary" type="string[]" required />
+<ResponseField name="spec" type="string" required>
+  Markdown with Goal, Requirements, Acceptance criteria, Design, Out of scope, Assumptions.
+</ResponseField>
+
+## builder → build.md
+
+<ResponseField name="status" type='"READY" | "BLOCKED"' required />
+<ResponseField name="summary" type="string[]" required>
+  Also becomes the PR description's Summary section.
+</ResponseField>
+<ResponseField name="changes" type="string" required>
+  Markdown: the files changed and what each change does.
+</ResponseField>
+<ResponseField name="acceptance" type="object[]" required>
+  <Expandable title="properties">
+    <ResponseField name="criterion" type="string" required />
+    <ResponseField name="met" type="boolean" required />
+    <ResponseField name="evidence" type="string" required>
+      The command and its result, or what was observed.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+<ResponseField name="validation" type="string" required>
+  Markdown: the commands run and whether each passed.
+</ResponseField>
+<ResponseField name="log" type="string" required>
+  This round only: what was done, and how each gate failure, review finding or feedback point was handled.
+  `build.md` keeps every round's log.
+</ResponseField>
+<ResponseField name="blocked" type="string" required>
+  For BLOCKED: exactly what blocks the builder. Otherwise empty.
+</ResponseField>
+
+## reviewers → round-N/review-&lt;name&gt;.md
+
+The same schema for `code`, `security`, `ux` and `ui`.
+
+<ResponseField name="verdict" type='"PASS" | "CHANGES"' required />
+<ResponseField name="summary" type="string[]" required />
+<ResponseField name="findings" type="object[]" required>
+  <Expandable title="properties">
+    <ResponseField name="location" type="string" required>`path:line`</ResponseField>
+    <ResponseField name="problem" type="string" required>The problem and the fix wanted.</ResponseField>
+  </Expandable>
+</ResponseField>
+<ResponseField name="notes" type="string" required>
+  Non-blocking observations, or empty.
+</ResponseField>
+
+## approver → decision.md
+
+<ResponseField name="decision" type='"APPROVE" | "ESCALATE"' required />
+<ResponseField name="summary" type="string[]" required />
+<ResponseField name="why" type="string" required>Two or three sentences.</ResponseField>
+<ResponseField name="criteria" type="object[]" required>
+  <Expandable title="properties">
+    <ResponseField name="criterion" type="string" required />
+    <ResponseField name="met" type="boolean" required />
+    <ResponseField name="how" type="string" required>How the approver knows.</ResponseField>
+  </Expandable>
+</ResponseField>
+<ResponseField name="for_human" type="string" required>
+  For ESCALATE: the exact decision or check needed from a human, and the files to look at.
+  Posted on the PR. Otherwise empty.
+</ResponseField>
+
+## Example: a review file
+
+```markdown round-1/review-code.md
+VERDICT: CHANGES
+
+## Summary
+- power() matches Python's ** for ints and floats
+- The CLI crashes on complex results from negative bases with fractional exponents
+
+## Findings
+1. `src/calc/cli.py:22` int(result) raises TypeError for a complex result; print complex results as-is and exit 0.
+```

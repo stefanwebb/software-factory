@@ -1,0 +1,163 @@
+---
+title: "Sandbox"
+description: "Every agent and every gate run is wrapped in Anthropic's sandbox runtime, with a profile written for its role."
+icon: "box"
+---
+
+Permission rules match tool calls and command patterns, which leaves gaps: a
+command can be spelled many ways, and the gate runs tests the builder wrote.
+So, by default, every agent run and every gate run happens inside
+**Anthropic's sandbox runtime** (`srt`). It uses Seatbelt on macOS and
+bubblewrap on Linux, and routes all network traffic through a proxy with a
+domain allowlist. The orchestrator itself stays outside.
+
+```mermaid title="What each process can reach"
+flowchart LR
+    subgraph outside["Outside the sandbox"]
+        orch["Orchestrator<br/>git push · gh"]
+    end
+    subgraph b["builder sandbox"]
+        builder["claude -p builder"]
+    end
+    subgraph r["reader sandbox"]
+        reader["intake · spec · reviewers · approver"]
+    end
+    subgraph g["gate sandbox"]
+        gate["checks.sh"]
+    end
+
+    anthropic(["api.anthropic.com"])
+    registries(["PyPI · npm<br/>allowed_domains"])
+    github(["github.com"])
+    home[("~/.ssh · ~/.aws · ~/.config/gh<br/>~/.claude · your home folder")]
+    wt[("job worktree")]
+
+    builder -->|read + write| wt
+    reader -->|read only| wt
+    gate -->|read + write| wt
+    builder & reader --> anthropic
+    builder & reader & gate --> registries
+    orch --> github
+    builder & reader & gate -.-x|blocked| github
+    builder & reader & gate -.-x|blocked| home
+```
+
+## What each process may do
+
+| | builder | other agents | gate |
+|---|---|---|---|
+| **Read** in your home folder | the repo, toolchains (`[sandbox] read`), the `claude` binary | the same | the same, minus Claude |
+| **Write** | its worktree; the shared git dir's `objects`, `refs`, `logs`, `packed-refs`; its worktree's git dir; caches (`[sandbox] write`) | only its own Claude config and `$TMPDIR` | the worktree, caches, `$TMPDIR` |
+| **Network** | Anthropic's API + `allowed_domains` | Anthropic's API + `allowed_domains` | `allowed_domains` only |
+| **Login token** | yes | yes | no |
+
+Outside your home folder (`/usr`, `/opt/homebrew`, system files)
+everything stays readable, because that's how `srt` works. Your main repo's
+`.git/hooks` and `.git/config` are never writable, so nothing an agent does
+runs later in the orchestrator's own unsandboxed git commands. GitHub isn't
+reachable, so `git push` and `gh` fail at the network, however they're spelled.
+
+## What else a sandboxed process gets
+
+<ResponseField name="A clean environment">
+  Only `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TERM`, `TZ`,
+  plus anything in `[sandbox] env`. Your tokens and your Claude Code session's
+  variables never reach agents. The factory's own virtualenv is removed from `PATH`.
+</ResponseField>
+<ResponseField name="Its own Claude config">
+  `CLAUDE_CONFIG_DIR=factory/jobs/<job>/claude`. Session files for the
+  builder's `--resume` live with the job, and nothing can plant hooks or
+  settings in your own `~/.claude`.
+</ResponseField>
+<ResponseField name="A login">
+  `CLAUDE_CODE_OAUTH_TOKEN`, from `~/.software-factory/oauth-token` (see
+  `factory token`) or from your environment. Without one, `ANTHROPIC_API_KEY` from
+  your environment is used. The token file itself can't be read in the sandbox.
+</ResponseField>
+<ResponseField name="A git identity">
+  `GIT_CONFIG_GLOBAL` pointing at a generated file with only your repo's
+  `user.name` and `user.email` (and `commit.gpgsign = false`), since
+  `~/.gitconfig` is unreadable.
+</ResponseField>
+<ResponseField name="Its own temp folder">
+  `TMPDIR` and `CLAUDE_CODE_TMPDIR` point at `factory/jobs/<job>/tmp/`,
+  which is removed when the job ends.
+</ResponseField>
+
+Each run's profile is saved as `factory/jobs/<job>/sandbox/<run>.json`, so you
+can see exactly what any run was allowed.
+
+## Setup
+
+```bash
+npm install -g @anthropic-ai/sandbox-runtime   # Linux: also bubblewrap, socat, ripgrep
+claude setup-token                              # in a normal terminal
+factory token                                   # paste the token
+factory doctor                                  # includes a sandbox self-test
+```
+
+<Warning>
+  **No silent fallback.** If `srt` or the login is missing, `factory serve`
+  refuses to start, and a job that reaches an agent step stops with an
+  error. Agents never run unsandboxed by accident.
+</Warning>
+
+## Configure it
+
+```toml factory/config.toml
+[sandbox]
+enabled = true
+binary = "srt"
+token_file = "~/.software-factory/oauth-token"
+# Hosts reachable besides Anthropic's API.
+allowed_domains = ["pypi.org", "files.pythonhosted.org", "registry.npmjs.org"]
+# Home-folder paths sandboxed processes may read: toolchains. Missing ones are skipped.
+read = ["~/.local/bin", "~/.local/share/uv", "~/.cache/uv", "~/.cargo", "~/.rustup",
+        "~/.nvm", "~/.pyenv", "~/.npm", "~/.bun", "~/go"]
+# Home-folder paths the builder and checks may also write: package caches.
+write = ["~/.cache/uv", "~/.npm", "~/.cargo/registry", "~/go/pkg"]
+# Environment variables passed through. Agents can read them.
+env = []
+```
+
+<AccordionGroup>
+  <Accordion title="A tool can't find its binary or config" icon="magnifying-glass">
+    Add its folder to `read`. For example `"~/.volta"` for Volta-managed Node,
+    or `"~/.sdkman"` for a JVM.
+  </Accordion>
+  <Accordion title="Installing dependencies fails" icon="download">
+    Add the registry's hosts to `allowed_domains`, such as `crates.io` and
+    `static.crates.io` for Rust, or `proxy.golang.org` and `sum.golang.org` for Go.
+    Add its cache to `write`.
+  </Accordion>
+  <Accordion title="A check needs a service" icon="database">
+    Local Unix sockets (such as Docker's) are blocked. Prefer tests that don't
+    need external services, or run them outside the factory.
+  </Accordion>
+  <Accordion title="Turning it off" icon="toggle-off">
+    `enabled = false` runs agents and checks with your full privileges,
+    using your own `~/.claude` login. `factory doctor` notes it. Only do this
+    on a disposable machine or VM.
+  </Accordion>
+</AccordionGroup>
+
+## The self-test
+
+`factory doctor` runs a free self-test with a reader agent's profile. It
+checks that the sandbox can run a command and read the repo, and that it
+**can't** list your home folder, **can't** write the main checkout, and that
+its proxy **refuses** github.com.
+
+```text
+ok    sandbox runs a command
+ok    sandbox reads the repo
+ok    sandbox can't list your home folder
+ok    sandbox can't write the main checkout
+ok    sandbox refuses github.com
+```
+
+<Info>
+  The sandbox runtime is a beta research preview, and its settings format may
+  change. The factory pins nothing. If `srt` changes, `factory doctor` is the
+  first place a problem will show.
+</Info>

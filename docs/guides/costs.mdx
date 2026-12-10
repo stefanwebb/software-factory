@@ -1,0 +1,81 @@
+---
+title: "Costs and usage"
+description: "Every run's tokens and API-equivalent spend, recorded per job and kept up to date in the PR description."
+icon: "receipt"
+---
+
+Claude Code reports usage itself: the final `result` event of every run
+carries per-model input, output, cache-read and cache-write tokens and a
+`costUSD` figure at API list prices. The factory records that per run, sums
+it per job, and shows it in three places.
+
+```mermaid title="Where the numbers come from"
+flowchart LR
+    run["claude -p run"] -->|result event:<br/>modelUsage| rec["run.usage in job.json"]
+    rec --> ui["UI: Usage tab,<br/>top-bar totals"]
+    rec --> pr["PR description:<br/>Factory usage table"]
+    rec --> cli["factory status"]
+```
+
+## In the pull request
+
+After every agent run, the factory rewrites two sections of the PR
+description, each between HTML comment markers:
+
+- **Summary**, between `<!-- factory:summary:start -->` and `<!-- factory:summary:end -->`: the builder's summary bullets.
+- **Factory usage**, between `<!-- factory:cost:start -->` and `<!-- factory:cost:end -->`: one row per agent run and model, then totals.
+
+For example (abridged):
+
+| Step | Round | Agent | Model | Input | Output | Cache read | Cache write | Cost |
+|---|---|---|---|---:|---:|---:|---:|---:|
+| intake | – | intake | `claude-haiku-5-5` | 9 | 812 | 21,402 | 6,113 | $0.003 |
+| build | 1 | builder | `claude-sonnet-5-5` | 22 | 6,405 | 58,113 | 18,094 | $0.113 |
+| review | 1 | reviewer-code | `claude-haiku-5-5` | 7 | 1,903 | 30,021 | 5,411 | $0.007 |
+| **Total** | | | | **38** | **9,120** | **109,536** | **29,618** | **$0.123** |
+
+Anything else you write in the description is kept. Only the marked
+sections are replaced.
+
+## From the command line
+
+```bash
+factory status
+```
+
+```text
+job                        issue  stage     round  pr  tokens   cost
+001-add-a-power-operation  #5     approved  2      #6  510,952  $0.18
+total $0.18 API-equivalent
+```
+
+## How it's counted
+
+- **Resumed sessions count once.** A resumed builder session reports cumulative
+  usage, so the factory records `model_usage_since_last_result`, the part used by
+  this run alone. Older CLIs get the previous total subtracted.
+- **Cancelled or crashed runs** report tokens, counted from the assistant
+  messages seen, but no price, and they're marked as partial in the table.
+- **Gate runs** cost nothing: they're your own `checks.sh`.
+
+<Info>
+  The figure is Claude Code's **API list-price** estimate. On a Claude
+  subscription it measures usage, not what you're billed.
+</Info>
+
+## Keeping costs down
+
+<CardGroup cols={2}>
+  <Card title="Cheaper models where judgement is light" icon="feather">
+    Intake, the spec writer and low-risk code review often do well on haiku or sonnet.
+  </Card>
+  <Card title="Budgets" icon="gauge">
+    `[budget] builder = 3.0` caps a runaway run. The job stops, and you can resume.
+  </Card>
+  <Card title="Good AGENTS.md and checks" icon="book">
+    Fewer failed gates and review rounds. Most cost is in the builder's rounds.
+  </Card>
+  <Card title="Pre-approved commands" icon="check-double">
+    `builder_bash` saves the turns spent on refusals and classifier decisions.
+  </Card>
+</CardGroup>

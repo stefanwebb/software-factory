@@ -1,0 +1,92 @@
+---
+title: "Development"
+description: "Work on Software Factory itself: layout, tests, conventions, and how the factory builds itself."
+icon: "code"
+---
+
+```bash
+git clone https://github.com/stefanwebb/software-factory
+cd software-factory
+uv sync
+bash factory/checks.sh     # what the gate runs: ruff + pytest
+```
+
+## Layout
+
+```text
+src/software_factory/
+├── factory.py      # the orchestrator: queue, pipeline steps, human actions
+├── store.py        # job.json and the legal stage TRANSITIONS
+├── claude.py       # building and streaming claude -p; events → display items; usage
+├── roles.py        # per-role tools, permission rules, JSON schemas, Markdown renderers, MCP
+├── sandbox.py      # per-run srt profiles and environments
+├── gate.py         # checks.sh in the worktree; protected paths
+├── gitops.py       # every git call that changes state
+├── github.py       # every GitHub call, via gh, bodies on stdin
+├── costs.py        # usage totals and the PR description sections
+├── server.py       # FastAPI: JSON API + SSE
+├── cli.py          # init, serve, status, doctor, token
+├── prompts/*.md    # the agent prompts (_common.md goes into every agent)
+├── static/         # the vanilla-JS UI: no build step, no framework
+└── templates/      # what factory init writes into a target repo
+tests/
+├── conftest.py     # a sandbox repo with a local bare origin
+├── fake_bin/       # claude, gh and srt stand-ins
+├── test_pipeline.py
+├── test_sandbox.py
+├── test_mcp.py
+└── test_units.py
+docs/               # this site (Mintlify)
+```
+
+## Testing
+
+Pipeline behaviour is tested end to end, with no network and no tokens:
+
+- `tests/fake_bin/claude` emits stream-json like the real CLI. Each role's output
+  comes from a scenario file, and `_action` makes the builder commit, fail the
+  gate, leave a dirty tree or leak its token.
+- `tests/fake_bin/gh` keeps issues and PRs in a JSON file.
+- `tests/fake_bin/srt` records each sandbox profile, then runs the command.
+- `conftest.py` builds a real git repository with a local bare `origin`.
+
+```python
+async def test_gate_failure_goes_back_to_the_builder(sandbox):
+    sandbox.add_issue(3, "Feature that fails first")
+    sandbox.scenario(builder=[{"_action": "bad"}, {"_action": "commit"}])
+    f = sandbox.factory()
+    job = await f.run_issue(3)
+    await settle(f)
+    ...
+```
+
+Add new behaviour to the fakes' scenario options rather than mocking internals.
+`test_sandbox.py` also has a live test against the real `srt` that skips itself
+where `srt` can't run.
+
+## Conventions
+
+- Python 3.11+, standard library plus FastAPI and uvicorn only. Type hints,
+  `from __future__ import annotations`, line length about 120.
+- Every GitHub call goes through `github.py`, and every state-changing git call through `gitops.py`.
+- Stage changes go through `store.move`. Add new transitions to `TRANSITIONS`.
+- UI code builds DOM with `h()`/`fill()`, never `innerHTML` with data, because issue titles are untrusted.
+- New behaviour gets a test.
+- Agent prompts are original text under the MIT license.
+
+## The factory builds itself
+
+This repository has the factory installed (`factory/config.toml`,
+`factory/checks.sh`). Label an issue on it `factory`, run `uv run factory serve`
+from the repo root, and the factory works on its own code. Its gate runs this
+repo's checks inside the sandbox.
+
+## Docs
+
+The documentation is a [Mintlify](https://mintlify.com) site in `docs/`.
+Preview it locally:
+
+```bash
+cd docs
+npx mint dev
+```

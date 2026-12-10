@@ -1,0 +1,94 @@
+---
+title: "The job folder"
+description: "Everything a job produces, on disk, in your repository: state, step files, run logs and sandbox profiles."
+icon: "folder-tree"
+---
+
+Every job has a folder, `factory/jobs/<job>/`, and a git worktree,
+`.worktrees/<job>/`. Both are gitignored runtime state in the target
+repository. The job id is a three-digit counter plus a slug of the issue
+title, such as `001-add-a-power-operation`. Its branch is `factory/<job>`.
+
+```text
+factory/jobs/001-add-a-power-operation/
+├── job.json              # all state: stage, round, runs, usage, reviewers, PR…
+├── issue.md              # the issue, quoted as data, with author + operator comments
+├── intake.md             # intake's decision (earlier ones kept as intake-1.md, …)
+├── spec.md               # the spec
+├── build.md              # the builder's report, with a log of every round
+├── decision.md           # approver's APPROVE/ESCALATE, or why the factory escalated
+├── feedback-1.md         # your feedback, one file per time you sent some
+├── rejection.md          # if you rejected the job
+├── round-1/
+│   ├── checks.md         # gate verdict, protected paths, last 80 lines
+│   ├── checks.log        # full checks.sh output
+│   ├── review-code.md    # one per reviewer
+│   └── merge-checks.md   # the gate after syncing with the base, when merging
+├── runs/
+│   ├── 01-intake.jsonl   # every stream-json event of every run, raw
+│   ├── 02-spec-writer.jsonl
+│   └── …
+├── sandbox/
+│   ├── 03-builder.json   # the srt profile each run used
+│   └── gitconfig         # identity-only git config for sandboxed git
+├── claude/               # the agents' Claude config: sessions for --resume
+└── tmp/                  # $TMPDIR for sandboxed processes (removed at cleanup)
+```
+
+## Files are written by the orchestrator
+
+Agents never write in the job folder. They answer with structured output,
+and the orchestrator renders each step's file from it. So the first line of
+each file is always machine-readable:
+
+| File | First line |
+|---|---|
+| `intake.md` | `DECISION: ACCEPT` (then `RISK:`, `SURFACES:`, `RESCOPED:`) |
+| `build.md` | `STATUS: READY` or `STATUS: BLOCKED` |
+| `round-N/checks.md` | `GATE: PASS` or `GATE: FAIL`, then `COMMIT: <sha>` |
+| `round-N/review-*.md` | `VERDICT: PASS` or `VERDICT: CHANGES` |
+| `decision.md` | `APPROVE` or `ESCALATE` |
+
+Later agents read these files. The approver, for example, reads every round
+folder. You can read them in the UI's **Files** tab or on disk.
+
+## job.json
+
+The orchestrator's single source of truth, rewritten atomically after every
+change. The important fields:
+
+<ResponseField name="stage" type="string">
+  The current stage. See [The pipeline](/concepts/pipeline).
+</ResponseField>
+<ResponseField name="round / round_limit" type="number">
+  The current round and the last allowed round. Feedback raises the limit.
+</ResponseField>
+<ResponseField name="build_reason" type="object | null">
+  Why the next build round runs: `initial`, `gate`, `changes`, `feedback`, `fixup` or `resume`.
+</ResponseField>
+<ResponseField name="builder_session" type="string | null">
+  The builder's Claude Code session id, resumed every round.
+</ResponseField>
+<ResponseField name="reviewers" type="object">
+  Reviewer name → model, chosen at intake. `reviews` holds this round's verdicts.
+</ResponseField>
+<ResponseField name="runs" type="array">
+  Every agent and gate run: id, step, round, agent, model, session, status,
+  start and end times, per-model token usage and cost, turns, permission
+  denials, error, verdict and log path.
+</ResponseField>
+<ResponseField name="error" type="string | null">
+  Set when a step failed. **Resume** clears it and reruns the step.
+</ResponseField>
+<ResponseField name="activity" type="array">
+  A timestamped log of what happened, shown in the UI's **Activity** tab (last 200 entries).
+</ResponseField>
+
+## The worktree
+
+`.worktrees/<job>/` is a git worktree of your repository on branch
+`factory/<job>`, created from `origin/<base>` at intake. The spec writer,
+builder, gate, reviewers and approver all work there, so jobs never share a
+working tree and your own checkout is never touched. When a job is merged or
+rejected, the worktree and local branch are removed, and so is the remote
+branch after a merge.

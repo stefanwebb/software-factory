@@ -1,0 +1,167 @@
+---
+title: "The pipeline"
+description: "Every stage a job passes through, what happens in it, and the legal moves between stages."
+icon: "route"
+---
+
+A job is created for one issue and moves through **stages**. The orchestrator
+is the only thing that changes a job's stage, and every change goes through
+one function, `store.move`, which refuses any move that isn't in the
+`TRANSITIONS` table.
+
+## The state machine
+
+```mermaid title="Stages and legal transitions"
+stateDiagram-v2
+    direction TB
+    state "needs-info" as needs_info
+    state "needs-human" as needs_human
+
+    [*] --> intake
+    intake --> spec: ACCEPT
+    intake --> needs_info: NEEDS-INFO
+    intake --> rejected: REJECT
+    needs_info --> intake: author replied / you answered
+    needs_info --> rejected: you reject
+
+    spec --> build
+    build --> gate: committed, pushed
+    build --> needs_human: BLOCKED
+    gate --> review: PASS
+    gate --> build: FAIL (rounds left)
+    gate --> needs_human: FAIL (last round)
+    review --> approve: all PASS
+    review --> build: CHANGES (rounds left)
+    review --> needs_human: CHANGES (last round)
+    approve --> approved: APPROVE
+    approve --> merging: APPROVE + auto_merge
+    approve --> needs_human: ESCALATE
+
+    approved --> merging: you press Merge
+    approved --> build: your feedback
+    approved --> rejected: you reject
+    needs_human --> build: your feedback
+    needs_human --> rejected: you reject
+    merging --> merged: synced, gate PASS, merged
+    merging --> needs_human: conflict or gate FAIL
+
+    merged --> [*]
+    rejected --> [*]
+```
+
+Two more moves aren't drawn, to keep the diagram readable:
+
+- **Cancel.** Any running stage can be cancelled. The job parks in
+  `cancelled` and remembers its stage. **Resume** moves it back there, and
+  **Reject** ends it.
+- **Merged on GitHub.** If a job's PR is merged on GitHub by any route, the
+  next queue refresh moves the job to `merged` from whatever stage it was in.
+
+## Stage groups
+
+<CardGroup cols={3}>
+  <Card title="Running" icon="play">
+    `intake` `spec` `build` `gate` `review` `approve` `merging`
+
+    The factory is working. Each running job holds one of the `concurrency` slots.
+  </Card>
+  <Card title="Waiting" icon="hourglass-half">
+    `needs-info` `needs-human` `approved` `cancelled`
+
+    Waiting on the issue's author or on you. These don't hold a slot.
+  </Card>
+  <Card title="Terminal" icon="flag-checkered">
+    `merged` `rejected`
+
+    Done. The worktree and local branch are removed.
+  </Card>
+</CardGroup>
+
+## What happens in each stage
+
+<AccordionGroup>
+  <Accordion title="intake: should we build this?" icon="door-open">
+    The intake agent runs read-only in the main checkout and reads
+    `issue.md`. That file holds the issue body plus comments from the issue's author and from you,
+    quoted as data. It decides:
+
+    - **ACCEPT**, possibly as a smaller first slice (`rescoped: true`). It writes the `scope` the spec writer will follow. The orchestrator comments on the issue, creates the worktree on branch `factory/<job>`, and picks reviewers from the risk and surfaces.
+    - **NEEDS-INFO**: asks the author the fewest questions that unblock the work, posts them on the issue and labels it `factory:needs-info`.
+    - **REJECT**: explains why on the issue and removes the `factory` label.
+
+    For every decision it rates `risk` (`low` / `medium` / `high`) and flags `surfaces` (`ui`, `security`).
+  </Accordion>
+  <Accordion title="spec: what exactly are we building?" icon="file-lines">
+    The spec writer turns intake's scope into `spec.md`, with sections
+    Goal, Requirements, Acceptance criteria, Design, Out of scope and
+    Assumptions, plus a PR title under 70 characters. Then round 1 starts.
+  </Accordion>
+  <Accordion title="build: implement and commit" icon="hammer">
+    The builder works in the job's worktree: it implements the spec, runs
+    `bash factory/checks.sh`, verifies each acceptance criterion and commits.
+    Then the orchestrator checks the branch is right, the tree is clean, there's
+    at least one commit, and no commit contains the agents' login token. It
+    pushes the branch and opens a draft PR (or updates the existing one).
+
+    If the builder leaves problems (wrong branch, uncommitted work, no
+    commits), it gets exactly one *fix-up* turn. A builder that reports
+    `BLOCKED` sends the job to `needs-human`.
+  </Accordion>
+  <Accordion title="gate: does it pass your checks?" icon="traffic-light">
+    The orchestrator runs the **main checkout's** `factory/checks.sh` with the
+    job's worktree as the working directory, inside the sandbox. It also
+    fails any branch that modifies or deletes a file under `protected_paths`.
+    The result goes to `round-<N>/checks.md` and `checks.log`.
+  </Accordion>
+  <Accordion title="review: is it right?" icon="magnifying-glass">
+    The reviewers run in parallel, read-only, in the worktree. The code
+    reviewer always runs. UX and UI reviewers join when intake flagged `ui`,
+    and a security reviewer when it flagged `security`. Each writes
+    `round-<N>/review-<name>.md` with PASS or CHANGES and `path:line` findings.
+    If the job is resumed, only reviewers whose file is missing run again.
+  </Accordion>
+  <Accordion title="approve: can this merge without a human?" icon="stamp">
+    The approver reads everything: intake, spec, build log, feedback, every
+    round's gate and reviews, and the diff. It spot-checks at least one
+    acceptance criterion itself. It **ESCALATEs** anything touching money,
+    auth or permissions, CI or deployment, data migrations, email,
+    production data or new dependencies, or anything resting on a product
+    decision. Otherwise it **APPROVEs**.
+
+    With `auto_merge = false` (the default), APPROVE marks the PR ready,
+    labels the issue `factory:approved` and leaves the merge to you.
+  </Accordion>
+  <Accordion title="merging: land it safely" icon="code-merge">
+    Reached by pressing **Merge** in the UI, or automatically with
+    `auto_merge = true`. The orchestrator merges the latest base branch into the
+    job branch. A conflict sends the job to `needs-human`. Otherwise it runs the gate
+    again (`merge-checks.md`), and if that passes it pushes, marks the PR
+    ready and merges it with your `merge_method`. Then it removes the labels,
+    deletes the remote branch and cleans up the worktree.
+  </Accordion>
+</AccordionGroup>
+
+## Concurrency and the queue
+
+**Run queue** drains the queue. It refreshes the list of open `factory`
+issues, restarts any running jobs that aren't active, and starts new jobs
+until `concurrency` jobs are running. Each time a job stops, it refills. It
+also notices when an issue's author has replied to a `needs-info` question,
+and sends that job back to intake. A job that stopped with an error isn't
+retried during the same drain.
+
+To start one issue on its own, press **Run** next to it in the queue, or
+`POST /api/issues/<n>/run`.
+
+## Restarts and failures
+
+<Columns cols={2}>
+  <Card title="The server stops" icon="power-off">
+    Jobs in a running stage are marked *interrupted*: their running runs get
+    status `interrupted` and the job gets an error. **Resume** reruns the step.
+  </Card>
+  <Card title="A step fails" icon="triangle-exclamation">
+    An agent error, budget cap, sandbox or git refusal leaves the job in its
+    stage with `error` set. Fix the cause, then **Resume**.
+  </Card>
+</Columns>

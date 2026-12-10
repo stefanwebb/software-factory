@@ -1,0 +1,96 @@
+---
+title: "Permissions"
+description: "Headless agents can't answer a permission prompt, so every action is decided up front or by a classifier."
+icon: "key"
+---
+
+Nobody is watching a headless run, so nothing can wait on a prompt. Every
+action an agent attempts is decided by three layers inside Claude Code, before
+the OS sandbox even sees it.
+
+```mermaid title="How an action is decided"
+flowchart TD
+    a["Agent attempts an action"] --> t{"In the role's<br/>tool set?"}
+    t -->|no| x1(["Unavailable"])
+    t -->|yes| d{"Matches a<br/>deny rule?"}
+    d -->|yes| x2(["Refused:<br/>git push, gh, [permissions] deny"])
+    d -->|no| p{"Pre-approved?"}
+    p -->|yes| ok(["Allowed"])
+    p -->|no| m{"permission mode"}
+    m -->|auto| c{"Classifier"}
+    c -->|approve| ok
+    c -->|deny| x3(["Refused, shown on the run"])
+    m -->|dontAsk| x4(["Refused, shown on the run"])
+    ok --> os["…then the OS sandbox<br/>enforces its own limits"]
+```
+
+## 1. Tool sets per role
+
+| Role | Tools |
+|---|---|
+| intake | Read, Grep, Glob |
+| builder | Read, Grep, Glob, Edit, Write, Bash |
+| everyone else | Read, Grep, Glob, Bash |
+
+Every role also gets `StructuredOutput`, which is how it answers, and any
+MCP tools you give it in `[mcp.tools]`. A tool that isn't in the set doesn't
+exist for that agent.
+
+## 2. Deny rules that always win
+
+`git push` and `gh` are denied for every agent in every mode:
+
+```text
+Bash(git push)  Bash(git push *)  Bash(gh)  Bash(gh *)
+```
+
+Add your own with `[permissions] deny`. Deny rules match command patterns,
+which is why the sandbox backs them up: it blocks GitHub at the network,
+however a command is spelled.
+
+## 3. Pre-approved rules
+
+| Who | Pre-approved |
+|---|---|
+| Everyone | Read, Grep, Glob, plus `[permissions] extra_tools` |
+| Every role with Bash | `git diff`, `git log`, `git show`, `git status`, `git branch --show-current`, `git rev-parse` |
+| Builder | `Edit` and `Write` scoped to its worktree, `git add` / `commit` / `restore` / `rm` / `mv`, `bash factory/checks.sh`, plus `[permissions] builder_bash` |
+| Roles given MCP tools | those tools |
+
+## 4. The mode for everything else
+
+<Tabs>
+  <Tab title="auto (default)">
+    Claude Code's auto mode: a classifier approves or denies each action that
+    isn't pre-approved. It keeps agents moving without a hand-written
+    allowlist, and refuses actions that look like they undermine
+    oversight. In a live run, it refused a builder's attempt to bypass
+    Claude Code's own sandbox, and the builder reported the problem instead.
+  </Tab>
+  <Tab title="dontAsk">
+    A strict allowlist: anything not pre-approved is denied. More
+    predictable, but agents spend turns on refusals. They try a shell one-liner,
+    get refused, and fall back to file tools. Add the commands your builder needs to
+    `builder_bash`.
+  </Tab>
+</Tabs>
+
+```toml factory/config.toml
+[permissions]
+mode = "auto"                                # or "dontAsk"
+builder_bash = ["uv sync *", "uv run *"]     # extra Bash patterns for the builder
+extra_tools = ["Bash(make *)"]               # extra rules for every agent's existing tools
+deny = []                                    # extra rules denied for every agent
+```
+
+<Note>
+  `extra_tools` only pre-approves tools an agent already has. It can't add
+  a tool to a role. To give a role MCP tools, use [`[mcp.tools]`](/guides/mcp).
+</Note>
+
+## Seeing denials
+
+Every refused action is reported in the run's `permission_denials`. It shows on
+the run in the UI, in the final line of its console, and in `job.json`. A
+role that keeps hitting the same denial is a sign to pre-approve something,
+or a sign the agent is trying something it shouldn't.

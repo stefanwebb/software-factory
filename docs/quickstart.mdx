@@ -1,0 +1,176 @@
+---
+title: "Quickstart"
+description: "Install the factory in a GitHub repository and turn your first issue into a pull request."
+icon: "rocket"
+---
+
+## Prerequisites
+
+| You need | Check with |
+|---|---|
+| Python 3.11+ and [uv](https://docs.astral.sh/uv/) | `uv --version` |
+| [Claude Code](https://code.claude.com) | `claude --version` |
+| [GitHub CLI](https://cli.github.com/), authenticated, able to push to the repo and manage labels | `gh auth status` |
+| A repository whose default branch exists on `origin` | `git ls-remote origin` |
+| Node.js, for Anthropic's sandbox runtime | `node --version` |
+
+<Info>
+  On Linux the sandbox runtime also needs `bubblewrap`, `socat` and `ripgrep`
+  from your package manager. macOS needs nothing extra: it uses the built-in
+  Seatbelt sandbox.
+</Info>
+
+## Install
+
+<Steps>
+  <Step title="Install the factory">
+    ```bash
+    uv tool install git+https://github.com/stefanwebb/software-factory
+    ```
+    This puts a `factory` command on your `PATH`. To pin it to one project,
+    use `uv add --dev git+https://github.com/stefanwebb/software-factory`
+    and run it with `uv run factory` instead.
+  </Step>
+
+  <Step title="Set up your repository">
+    From the root of the repository the factory should work on:
+
+    ```bash
+    factory init
+    ```
+
+    This writes:
+
+    - `factory/config.toml`, the configuration, with your default branch detected.
+    - `factory/checks.sh`, your checks, guessed from `pyproject.toml`, `package.json`, `Cargo.toml`, `go.mod` or a `Makefile`.
+    - `.gitignore` entries for `/factory/jobs/` and `/.worktrees/`, the runtime state.
+    - The GitHub labels `factory`, `factory:needs-info`, `factory:needs-human` and `factory:approved`.
+
+    Add `--agents` to also copy the agent prompts into `factory/agents/` for
+    editing ([Customizing agents](/guides/customizing-agents)).
+  </Step>
+
+  <Step title="Make your checks real">
+    Open `factory/checks.sh` and make sure it runs your real lint, typecheck,
+    test and build commands, and exits non-zero on any failure. It must
+    pass on your default branch:
+
+    ```bash
+    bash factory/checks.sh
+    ```
+
+    The gate trusts this script completely. See [Writing checks](/guides/writing-checks).
+  </Step>
+
+  <Step title="Commit and push">
+    ```bash
+    git add factory .gitignore
+    git commit -m "Add the software factory"
+    git push
+    ```
+  </Step>
+
+  <Step title="Install the sandbox runtime">
+    Agents and checks run inside Anthropic's sandbox runtime, `srt`. It's on by default:
+
+    ```bash
+    npm install -g @anthropic-ai/sandbox-runtime
+    ```
+
+    See [Sandbox](/security/sandbox) for what it allows, or how to turn it off.
+  </Step>
+
+  <Step title="Give agents a login">
+    Sandboxed agents never touch your own Claude config, so they need their
+    own long-lived login token. Create one in a normal terminal (it opens a
+    browser):
+
+    ```bash
+    claude setup-token
+    ```
+
+    Then save it, by pasting at the hidden prompt or piping it in:
+
+    ```bash
+    factory token              # paste, then Enter
+    pbpaste | factory token    # or from the clipboard
+    ```
+
+    The token is saved to `~/.software-factory/oauth-token`, readable only by
+    you and never by a sandboxed process.
+
+    <Warning>
+      Don't pass the token as an argument (`factory token sk-ant-…`). It
+      would end up in your shell history. The command refuses it and explains why.
+    </Warning>
+  </Step>
+
+  <Step title="Check everything">
+    ```bash
+    factory doctor
+    ```
+
+    Every line should say `ok`. Besides the prerequisites, it runs a free
+    self-test of the sandbox: it can run commands and read the repo, but it
+    can't list your home folder, write the main checkout or reach github.com.
+
+    ```text
+    ok    claude CLI: 2.1.341 (Claude Code)
+    ok    gh authenticated
+    ok    origin/main exists
+    ok    sandbox runtime: 0.0.83
+    ok    agents' Claude login: CLAUDE_CODE_OAUTH_TOKEN
+    ok    sandbox can't list your home folder
+    ok    sandbox refuses github.com
+    ```
+  </Step>
+</Steps>
+
+## Ship your first issue
+
+<Steps>
+  <Step title="Label an issue">
+    Pick a small, clear issue, or file one, and add the `factory` label.
+
+    ```bash
+    gh issue create --label factory --title "Add a power operation" \
+      --body "calc power 2 3 prints 8. Add tests."
+    ```
+  </Step>
+
+  <Step title="Start the orchestrator">
+    ```bash
+    factory serve --open
+    ```
+
+    The web UI opens at `http://localhost:8765`.
+  </Step>
+
+  <Step title="Run the queue">
+    Press **Run queue**. The factory starts up to `concurrency` jobs (2 by
+    default) and keeps starting jobs until the queue is empty. Click a job to
+    watch its agents work live.
+  </Step>
+
+  <Step title="Merge">
+    When the approver approves, the PR is marked ready and the issue is
+    labelled `factory:approved`. Review it and merge it on GitHub, or press
+    **Merge PR** in the UI: the factory syncs the branch with your base
+    branch, runs the checks again, then merges.
+  </Step>
+</Steps>
+
+<Tip>
+  A typical small job on cheap models costs a few cents. The quickstart example
+  above went from issue to approved PR for $0.18, with haiku for intake, spec
+  and review, and sonnet for the builder. See [Costs](/guides/costs) and the
+  `[models]` table in [Configuration](/reference/configuration).
+</Tip>
+
+## Next steps
+
+<CardGroup cols={3}>
+  <Card title="How it works" icon="diagram-project" href="/concepts/how-it-works" />
+  <Card title="Web UI" icon="window-maximize" href="/guides/web-ui" />
+  <Card title="Configuration" icon="sliders" href="/reference/configuration" />
+</CardGroup>

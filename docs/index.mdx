@@ -1,0 +1,97 @@
+---
+title: "Software Factory"
+sidebarTitle: "Introduction"
+description: "Label a GitHub issue. Get a reviewed, tested pull request, built by sandboxed Claude Code agents."
+icon: "industry"
+---
+
+Software Factory turns your GitHub issues into pull requests. Label an issue
+`factory`, press **Run queue**, and a pipeline of headless Claude Code agents
+takes it from there. They decide whether the issue is worth building, write a
+spec, build it on its own branch, run your checks, review the change and
+approve it. You get one pull request per issue. Its description carries a
+summary and a live table of what the job cost.
+
+```mermaid title="From issue to pull request"
+flowchart LR
+    issue(["GitHub issue<br/>labelled factory"]) --> intake[Intake]
+    intake --> spec[Spec writer]
+    spec --> build[Builder]
+    build --> gate{{"Gate:<br/>your checks"}}
+    gate -->|pass| review[Reviewers]
+    gate -.->|fail| build
+    review -->|all pass| approve[Approver]
+    review -.->|changes| build
+    approve --> pr(["Pull request<br/>ready to merge"])
+```
+
+The orchestrator is plain Python, not another agent. It's a FastAPI server
+that runs the pipeline as a state machine, starts one `claude -p` process per
+agent step, and does every git push and GitHub call itself. Agents only read,
+write code and judge. You watch every session stream live in your browser.
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Install the factory in a repository and ship your first issue in about ten minutes.
+  </Card>
+  <Card title="How it works" icon="diagram-project" href="/concepts/how-it-works">
+    The orchestrator, the agents, the gate and the pull request, and how they fit together.
+  </Card>
+  <Card title="The pipeline" icon="route" href="/concepts/pipeline">
+    Every stage a job passes through, and every legal move between them.
+  </Card>
+  <Card title="Security model" icon="shield-halved" href="/security/overview">
+    OS sandboxing, permission layers and the guardrails that keep agents in their lane.
+  </Card>
+</CardGroup>
+
+## Why use it
+
+<Columns cols={2}>
+  <Card title="Deterministic orchestration" icon="gears">
+    A Python state machine decides every transition. It costs no tokens, can't improvise, and survives restarts because every fact lives in `job.json`.
+  </Card>
+  <Card title="Your checks are the judge" icon="list-check">
+    No reviewer starts until your own `factory/checks.sh` passes. The gate runs the main checkout's copy, so a branch can't weaken its own checks.
+  </Card>
+  <Card title="Sandboxed by default" icon="lock">
+    Every agent and every gate run is wrapped in Anthropic's sandbox runtime. Agents can't read your home folder or reach GitHub, and they never push.
+  </Card>
+  <Card title="Humans decide what matters" icon="user-check">
+    The approver escalates anything touching money, auth, CI, migrations or new dependencies. By default you merge, not the factory.
+  </Card>
+  <Card title="Transparent cost" icon="receipt">
+    Every run's tokens and API-equivalent spend are recorded. The PR description keeps an up-to-date usage table.
+  </Card>
+  <Card title="Live and resumable" icon="tower-broadcast">
+    Watch each agent's tool calls as they happen. Cancel, resume, answer questions or give feedback from the web UI.
+  </Card>
+</Columns>
+
+## What a job looks like
+
+<Steps>
+  <Step title="Intake" icon="door-open">
+    Reads the issue and the code, then accepts it (possibly as a smaller first slice), asks the author a question, or rejects it. It rates risk and flags UI or security surfaces, and that choice picks the reviewers.
+  </Step>
+  <Step title="Spec" icon="file-lines">
+    Writes `spec.md`: goal, requirements, acceptance criteria, design, out of scope, assumptions.
+  </Step>
+  <Step title="Build" icon="hammer">
+    Implements the spec in its own git worktree, runs the checks and commits. The orchestrator pushes the branch and opens a draft PR.
+  </Step>
+  <Step title="Gate" icon="traffic-light">
+    Runs your `factory/checks.sh` against the branch and fails any branch that modifies a protected path.
+  </Step>
+  <Step title="Review" icon="magnifying-glass">
+    A code reviewer, plus UX, UI and security reviewers when intake flagged those surfaces, review the branch in parallel. Any CHANGES verdict sends the builder another round.
+  </Step>
+  <Step title="Approve" icon="stamp">
+    Decides whether the PR can merge without a human, or escalates with a specific question. Approved PRs are marked ready for you to merge.
+  </Step>
+</Steps>
+
+<Note>
+  Software Factory is MIT-licensed and builds itself: issues on its own
+  repository go through the same pipeline you're reading about.
+</Note>

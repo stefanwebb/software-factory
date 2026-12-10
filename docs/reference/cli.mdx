@@ -1,0 +1,121 @@
+---
+title: "CLI"
+description: "The factory command: init, serve, status, doctor and token."
+icon: "terminal"
+---
+
+Every command works on the git repository containing the current directory.
+Pass `--repo <path>` to `serve`, `status`, `doctor` or `token` to work on
+another one.
+
+## factory init
+
+Set up the factory in the current repository.
+
+```bash
+factory init [--agents] [--force] [--no-labels]
+```
+
+Writes `factory/config.toml` (with `base_branch` detected from `origin/HEAD`,
+GitHub, or the current branch) and `factory/checks.sh` (guessed from the
+repo, see [Writing checks](/guides/writing-checks)). It adds `/factory/jobs/`
+and `/.worktrees/` to `.gitignore` and creates the four GitHub labels.
+Existing files are kept. Running it again is safe.
+
+<ParamField path="--agents" type="flag">
+  Also copy every agent prompt into `factory/agents/` to customize ([Customizing agents](/guides/customizing-agents)).
+</ParamField>
+<ParamField path="--force" type="flag">
+  Overwrite existing factory files.
+</ParamField>
+<ParamField path="--no-labels" type="flag">
+  Don't create the GitHub labels.
+</ParamField>
+
+## factory serve
+
+Start the orchestrator and its web UI.
+
+```bash
+factory serve [--repo PATH] [--host HOST] [--port N] [--open]
+```
+
+Refuses to start if the sandbox is enabled but `srt` or the agents' login is
+missing, and explains how to fix it.
+
+<ParamField path="--host" type="string" default="127.0.0.1">
+  Interface to bind. A non-loopback host also disables the `Host`-header check, so only use one on a trusted network.
+</ParamField>
+<ParamField path="--port" type="number" default="8765">
+  Port to listen on.
+</ParamField>
+<ParamField path="--open" type="flag">
+  Open the UI in your browser.
+</ParamField>
+
+## factory status
+
+Print every job, its stage, round, PR, tokens and cost.
+
+```bash
+factory status [--repo PATH]
+```
+
+```text
+job                        issue  stage     round  pr  tokens   cost
+001-add-a-power-operation  #5     approved  2      #6  510,952  $0.18
+total $0.18 API-equivalent
+```
+
+## factory doctor
+
+Check the prerequisites, and test the sandbox.
+
+```bash
+factory doctor [--repo PATH] [--checks]
+```
+
+| Check | Passes when |
+|---|---|
+| `factory/config.toml` | it exists and parses |
+| claude CLI | `claude --version` runs |
+| gh authenticated | `gh auth status` succeeds |
+| git origin | an `origin` remote exists |
+| `origin/<base>` exists | the base branch is on the remote |
+| `factory/checks.sh` | it exists |
+| runtime state gitignored | `factory/jobs/` and `.worktrees/` are ignored |
+| `[mcp] config` | (when configured) the MCP table is valid |
+| sandbox runtime | `srt` is installed |
+| agents' Claude login | a token or API key is available |
+| sandbox self-test | runs a command, reads the repo; can't list your home folder, can't write the main checkout; github.com refused |
+
+Exits 1 if anything fails.
+
+<ParamField path="--checks" type="flag">
+  Also run `factory/checks.sh` in the main checkout. It must pass there.
+</ParamField>
+
+## factory token
+
+Save the sandboxed agents' Claude login token.
+
+```bash
+claude setup-token        # once, in a normal terminal: prints a long-lived token
+factory token             # paste it at the hidden prompt
+pbpaste | factory token   # or pipe it in
+```
+
+Saves the token to `[sandbox] token_file` (default
+`~/.software-factory/oauth-token`), in a folder with mode `0700` and a file with
+mode `0600`. Sandboxed processes can't read it. Passing the token as an
+argument is refused, because it would land in your shell history.
+
+## Environment variables
+
+| Variable | Effect |
+|---|---|
+| `CLAUDE_CODE_OAUTH_TOKEN` | The agents' login, instead of the token file. |
+| `ANTHROPIC_API_KEY` | Used for agents when no OAuth token is available. |
+| `FACTORY_CLAUDE` | The `claude` executable, instead of `[claude] binary`. |
+| `FACTORY_GH` | The `gh` executable. |
+| `FACTORY_SRT` | The `srt` executable, instead of `[sandbox] binary`. |

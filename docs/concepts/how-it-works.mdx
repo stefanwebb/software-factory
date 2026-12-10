@@ -1,0 +1,164 @@
+---
+title: "How it works"
+description: "The orchestrator, the agents, the gate, the state on disk and the pull request: the whole system on one page."
+icon: "diagram-project"
+---
+
+Software Factory has one rule that shapes everything else: **Python
+orchestrates, Claude judges.** The orchestrator is a deterministic state
+machine. Each judgement (is this worth building, what's the spec, does this
+code pass review) is a separate headless Claude Code process that returns a
+typed verdict. Everything with side effects, such as pushing, opening PRs,
+labelling issues and merging, is done by the orchestrator itself.
+
+## The pieces
+
+```mermaid title="Architecture"
+flowchart TB
+    subgraph gh["GitHub"]
+        issues[("Issues labelled<br/>factory")]
+        prs[("Pull requests")]
+    end
+
+    subgraph host["Your machine"]
+        subgraph orch["Orchestrator: factory serve"]
+            sm["State machine<br/>factory.py"]
+            gitops["git push · gh<br/>gitops.py · github.py"]
+            server["FastAPI + SSE<br/>server.py"]
+        end
+
+        subgraph sandbox["OS sandbox: srt"]
+            agents["claude -p<br/>one process per agent step"]
+            checks["factory/checks.sh<br/>the gate"]
+        end
+
+        disk[("factory/jobs/#lt;job#gt;/<br/>job.json, Markdown, run logs")]
+        wt[(".worktrees/#lt;job#gt;/<br/>one git worktree per job")]
+    end
+
+    browser["Browser UI"]
+
+    issues -->|read queue| sm
+    sm -->|start + stream| agents
+    sm -->|run| checks
+    agents -->|edit + commit| wt
+    checks -->|test| wt
+    sm <--> disk
+    sm --> gitops
+    gitops -->|push branch, open PR,<br/>label, comment, merge| prs
+    gitops -->|comment, label| issues
+    server <-->|JSON API + live events| browser
+    sm --- server
+```
+
+| Piece | Where | What it does |
+|---|---|---|
+| Queue | GitHub issues labelled `factory` | What to build. The label is the trust boundary. |
+| Orchestrator | `factory.py`, served by `server.py` | Runs the pipeline as a state machine. Does every git and GitHub side effect. |
+| Agents | `prompts/*.md` + `roles.py` | One headless `claude -p` per step, each returning a typed verdict. |
+| Runner | `claude.py` | Builds the command, streams events to disk and the browser, extracts usage. |
+| Gate | `gate.py` | Runs the main checkout's `factory/checks.sh` in the job's worktree, and checks protected paths. |
+| Sandbox | `sandbox.py` | A per-run `srt` profile and clean environment for every agent and gate run. |
+| State | `factory/jobs/<job>/` | `job.json`, every step's Markdown file, every run's raw log. |
+| UI | `static/` | Board, live console per run, files, usage, human actions. |
+| Exit | The pull request | One per issue. Its description carries a summary and the usage table. |
+
+## One job, end to end
+
+```mermaid title="The life of a job"
+sequenceDiagram
+    autonumber
+    actor You
+    participant GH as GitHub
+    participant O as Orchestrator
+    participant A as Agents (sandboxed)
+    participant G as Gate (sandboxed)
+
+    You->>GH: Label issue "factory"
+    You->>O: Run queue
+    O->>GH: Read issue
+    O->>A: intake
+    A-->>O: ACCEPT, risk, surfaces
+    O->>GH: Comment on issue
+    O->>O: Create worktree + branch factory/#lt;job#gt;
+    O->>A: spec-writer
+    A-->>O: title + spec
+    loop Up to max_rounds
+        O->>A: builder (same session every round)
+        A-->>O: READY + commits in the worktree
+        O->>GH: Push branch, open or update draft PR
+        O->>G: checks.sh
+        G-->>O: PASS / FAIL
+        O->>A: reviewers, in parallel
+        A-->>O: PASS / CHANGES
+    end
+    O->>A: approver
+    A-->>O: APPROVE / ESCALATE
+    O->>GH: Mark PR ready, label, comment
+    You->>GH: Merge (or press Merge in the UI)
+```
+
+## Each agent step is one process
+
+Every agent run is a single command, with the prompt on stdin:
+
+```text
+srt --settings factory/jobs/<job>/sandbox/<run>.json -c '<the command below>'
+
+claude -p --output-format stream-json --verbose
+       --agents '{"<role>": {prompt, tools, model}}' --agent <role> --model <model>
+       --permission-mode auto                       # or dontAsk
+       --disallowedTools 'Bash(git push *)' 'Bash(gh *)' …
+       --json-schema <the role's verdict schema>
+       --strict-mcp-config                          # plus --mcp-config for roles given MCP tools
+       --session-id <uuid>  |  --resume <builder session>
+       --add-dir factory/jobs/<job>
+       --allowedTools <the role's pre-approved rules…>
+```
+
+- **Typed verdicts.** Each role answers with structured output matching its
+  JSON schema. The orchestrator reads `structured_output` from the final
+  `result` event and writes the step's Markdown file (`intake.md`,
+  `review-code.md`, …) from it. No agent but the builder writes anything, and
+  nothing parses free text for a verdict.
+- **One builder session per job.** The builder's first round starts a session
+  with a known id. Every later round (gate failure, review changes, human
+  feedback) resumes it, so it remembers what it did. See [Build rounds](/concepts/rounds).
+- **Live output.** Every stream-json line is appended to
+  `runs/<run>.jsonl` and published to the browser over server-sent events.
+
+## State lives on disk
+
+Everything the orchestrator knows about a job is in `factory/jobs/<job>/job.json`,
+written atomically after every change. Stop the server at any time. Jobs
+that were mid-step are marked *interrupted*, and **Resume** reruns that step.
+See [The job folder](/concepts/job-folder).
+
+## Design choices
+
+<AccordionGroup>
+  <Accordion title="Why not let an agent orchestrate?" icon="robot">
+    An orchestrating agent costs tokens on every transition, can improvise a
+    transition that shouldn't exist, and loses its place when its session
+    ends. A Python state machine with an explicit `TRANSITIONS` table has none
+    of those problems, and every legal move is tested.
+  </Accordion>
+  <Accordion title="Why one process per step?" icon="layer-group">
+    Fresh context for every judgement. Each process gets exactly the
+    tools, permissions, model, budget and sandbox profile its role needs,
+    and nothing more. A reviewer can't edit code because its tool list has
+    no Edit or Write, and its sandbox can't write files at all.
+  </Accordion>
+  <Accordion title="Why do agents never push?" icon="code-branch">
+    Pushing and talking to GitHub are side effects the orchestrator can check
+    first. Before pushing, it verifies the branch, a clean tree, at least one
+    commit, and that no commit contains the agents' login token. Agents are
+    denied `git push` and `gh` in every permission mode, and the sandbox
+    can't reach GitHub at all.
+  </Accordion>
+  <Accordion title="Why does the gate run before review?" icon="traffic-light">
+    Reviews are expensive, and reviewing code that fails its tests wastes them.
+    The gate is deterministic, cheap, and uses the main checkout's
+    `checks.sh`, so the branch being judged can't change how it's judged.
+  </Accordion>
+</AccordionGroup>
