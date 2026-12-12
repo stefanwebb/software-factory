@@ -55,13 +55,15 @@ async def changed_files(worktree: Path, base: str, *, renames: bool = True) -> l
 
     With renames=False a rename shows as a deletion of the old path plus an addition of the new one.
     """
-    out = await git(worktree, "diff", "--name-status", *([] if renames else ["--no-renames"]),
+    # -z: paths come raw and NUL-separated, never quoted or escaped (core.quotePath), so patterns match them.
+    out = await git(worktree, "diff", "--name-status", "-z", *([] if renames else ["--no-renames"]),
                     f"origin/{base}...HEAD")
-    rows = []
-    for line in out.splitlines():
-        status, *paths = line.split("\t")
-        if paths:
-            rows.append((status[0], paths[0]))
+    fields = out.split("\0")
+    rows, i = [], 0
+    while i + 1 < len(fields) and fields[i]:
+        status = fields[i]
+        rows.append((status[0], fields[i + 1]))
+        i += 3 if status[0] in "RC" else 2
     return rows
 
 

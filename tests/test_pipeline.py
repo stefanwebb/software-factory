@@ -259,6 +259,31 @@ async def test_escalate_paths_keep_the_approvers_escalation(sandbox):
     assert "Is this schema change wanted?" in for_human
 
 
+async def test_escalate_paths_match_non_ascii_names(sandbox):
+    # git quotes such names in --name-status output unless -z is used; a quoted name wouldn't match `.github/*`.
+    sandbox.add_issue(45, "Workflow with an accented name")
+    sandbox.scenario(builder=[{"_files": {".github/workflows/cé.yml": "on: push\n"}}])
+    f = sandbox.factory(auto_merge=True)
+    job = await f.run_issue(45)
+    await settle(f)
+    assert job["stage"] == "needs-human", job.get("error")
+    assert ".github/workflows/cé.yml" in (f.job_dir(job) / "decision.md").read_text()
+
+
+async def test_escalate_paths_see_both_sides_of_a_rename(sandbox):
+    from software_factory.gate import escalated_paths
+
+    sandbox.add_issue(46, "Rename into a matching path")
+    f = sandbox.factory()
+    job = await f.run_issue(46)
+    await settle(f)
+    wt = Path(job["worktree"])
+    sh(wt, "git", "mv", "README.md", "Dockerfile")
+    sh(wt, "git", "commit", "-qm", "rename")
+    # With rename detection this would be one R row for the old path, README.md, which matches nothing.
+    assert await escalated_paths(f.config, wt, "main") == [("A", "Dockerfile", "Dockerfile*")]
+
+
 async def test_escalate_paths_no_match_behaves_as_before(sandbox):
     sandbox.add_issue(42, "Only feature.txt")
     f = sandbox.factory()
