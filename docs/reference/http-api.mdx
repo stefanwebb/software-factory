@@ -30,6 +30,28 @@ curl -s http://localhost:8765/api/jobs/001-add-a-power-operation | jq '.stage, .
 | `GET` | `/api/state` | Every job (with `active` and `totals`), the queue, config summary (including `watch`, the watch interval in seconds or `0`), whether the queue is draining, total spend |
 | `GET` | `/api/jobs/{id}` | One job, plus `files`, the Markdown and log files it wrote |
 | `GET` | `/api/jobs/{id}/files/{path}` | One of those files, as plain text |
+| `GET` | `/api/denials` | Every job's refused tool calls, grouped: `{"mode", "patterns": [...]}` (below) |
+
+`GET /api/denials` returns the configured permission `mode` and one entry per
+`(kind, pattern)`, most frequent first. It reads `job.json` files only and
+calls nothing on GitHub.
+
+```json
+{
+  "mode": "auto",
+  "patterns": [
+    {"pattern": "Bash: uv run", "kind": "classifier", "count": 4, "jobs": 2, "roles": ["builder"],
+     "example": "{\"command\": \"uv run pytest -q\"}", "example_job": "004-add-x",
+     "last": "2026-12-01T10:02:11+00:00",
+     "suggestion": "add \"uv run *\" to [permissions] builder_bash"}
+  ]
+}
+```
+
+`kind` is `deny-rule`, `allowlist`, `classifier` or `unknown`; `example` is the
+latest denial's input, with the agents' token redacted; `suggestion` is a
+config line you could add, or `null`. See
+[Seeing denials](/security/permissions#seeing-denials).
 
 ## Act
 

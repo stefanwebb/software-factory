@@ -21,6 +21,7 @@ factory serve --repo ../other   # serve another repository
 flowchart LR
     subgraph top["Top bar"]
         stats["Slots · waiting · tokens · spend"]
+        den["Denials"]
         rq["Refresh queue"]
         run["Run queue"]
     end
@@ -53,6 +54,7 @@ the logo and <kbd>Esc</kbd> all return to the board.
   rejects jobs whose PR was closed without merging, and starts a round for new feedback you left on a waiting job's PR.
   The page does this by itself each time you open or reload it; the button does it again on demand. A refresh never
   starts a queued issue.
+- **Denials**: opens the [Denials](#denials) page (`#/denials`).
 - **Run queue**: drains the queue, keeping `concurrency` jobs running until nothing is left to start.
 
 ### Board
@@ -117,6 +119,20 @@ the actions for the job's current stage ([Human in the loop](/guides/human-in-th
   Large tool results are clipped in the console so the page stays fast. The
   full, raw stream of every run is in `factory/jobs/<job>/runs/<run>.jsonl`.
 </Tip>
+
+## Denials
+
+**Denials** in the top bar opens a page (`#/denials`) listing the tool calls
+agents were refused, across every job, grouped by kind and pattern, most
+frequent first. Each row shows the count, the kind (`deny-rule`, `allowlist`
+or `classifier`), the pattern (such as `Bash: uv run`), how many jobs and
+which roles hit it, the latest example (hover for the full input, with the
+agents' token redacted) and a link to its job, and a suggested config line
+where one would help. The page loads fresh each time you open it. The factory
+never changes your config: copy a suggestion into `factory/config.toml`
+yourself if you agree with it. See
+[Seeing denials](/security/permissions#seeing-denials) for what the kinds and
+suggestions mean. The logo returns to the board.
 
 ## Remote access
 
