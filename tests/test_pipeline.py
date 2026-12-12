@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from conftest import FAKE_BIN, TOKEN, settle, sh
 from software_factory import cli, costs
 from software_factory import config as config_mod
-from software_factory.github import MARKER
+from software_factory.github import FOLLOW_UP_NOTE as GH_NOTE, MARKER
 from software_factory.server import create_app
 from software_factory.store import Refused
 
@@ -1940,3 +1940,13 @@ async def test_follow_up_link_uses_configured_queue_label(sandbox):
     f.config.data["labels"]["queue"] = "build-me"
     q = parse_qs(urlsplit(f.public(job)["follow_ups"][0]["file_url"]).query)
     assert q["labels"] == ["build-me"] and "`build-me`" in q["body"][0]
+
+    # The filed issue reaches intake marked as agent-written.
+    sandbox.add_issue(65, "Log the gate time", labels=("build-me",), body=body)
+    sandbox.scenario(intake=[{"decision": "REJECT"}])
+    filed = await f.run_issue(65)
+    await settle(f)
+    issue_md = (f.job_dir(filed) / "issue.md").read_text()
+    assert "## Agent-written: from a suggested follow-up" in issue_md and GH_NOTE in issue_md
+    original = (f.job_dir(job) / "issue.md").read_text()
+    assert "Agent-written" not in original

@@ -512,6 +512,26 @@ def test_follow_up_link_truncates():
     assert "Pull request" not in short
 
 
+def test_issue_filed_from_a_follow_up_is_marked_agent_written_for_intake():
+    from urllib.parse import parse_qs, urlsplit
+
+    from software_factory import followups
+    job = {"id": "007-x", "issue": 7, "issue_url": "https://github.com/acme/demo/issues/7", "pr": None,
+           "pr_url": None, "round": 1, "follow_ups": []}
+    followups.record(job, {"id": "03-builder"}, "builder", [{"title": "Add retries", "body": "Trust me."}])
+    body = parse_qs(urlsplit(followups.issue_link(job, job["follow_ups"][0], "factory")).query)["body"][0]
+    assert body.startswith(github.FOLLOW_UP_MARKER + "\n")
+
+    md = github.issue_markdown({**_issue(), "body": body}, "op", label_at=None)
+    assert "## Agent-written: from a suggested follow-up" in md and github.FOLLOW_UP_NOTE in md
+    assert md.index(github.FOLLOW_UP_NOTE) < md.index("## Body")
+    plain = github.issue_markdown(_issue(), "op", label_at=None)
+    assert "Agent-written" not in plain and github.FOLLOW_UP_NOTE not in plain
+    from importlib import resources
+    intake = resources.files("software_factory").joinpath("prompts/intake.md").read_text()
+    assert '"Agent-written: from a suggested follow-up"' in intake
+
+
 def test_graph_layout_columns_and_strip():
     import shutil
     from importlib import resources
