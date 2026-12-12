@@ -64,7 +64,7 @@ and shows its count.
 
 | Column | Shows |
 |---|---|
-| **Queue** | Labelled issues without a job yet, each with a **Run** button to start just that one. |
+| **Queue** | Labelled issues without a job yet, in the order they will start, each with a **Run** button to start just that one. |
 | **Running** | Jobs an agent or the gate is working on. The caption shows slots in use. |
 | **Waiting on you** | `needs-info`, `needs-human`, `approved` and `cancelled` jobs, and jobs that stopped with an error and need **Resume**. |
 | **Done** | The last 30 merged or rejected jobs, newest first, with their total spend. |
@@ -77,6 +77,14 @@ A card in **Waiting on you** also says what it needs: the first line of the
 approver's question, that the PR is ready to merge, or the error it stopped
 with. A stopped job still holds a `concurrency` slot until you resume or
 cancel it.
+
+A queue card whose issue [depends on another](/concepts/pipeline#dependencies-between-issues)
+that isn't merged yet shows a chip for each one: `blocked by #N`, or
+`waiting for you to merge #N` when #N is approved and only needs your merge.
+Hover a chip to see why it blocks. **Run queue** skips these cards. Their
+**Run** button still works, but first asks you to confirm, naming the
+blockers (for example `#30 is blocked by #31 (waiting for #31 to be merged).
+Run it anyway?`).
 
 ## Job view
 
