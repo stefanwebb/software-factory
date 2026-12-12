@@ -16,6 +16,10 @@
         <div class="repo" id="repo"></div>
       </div>
     </a>
+    <nav class="view-toggle" aria-label="View">
+      <a href="#/" data-view="board">Board</a>
+      <a href="#/graph" data-view="graph">Graph</a>
+    </nav>
     <div class="stats" id="stats"></div>
     <div class="top-actions">
       <span class="conn" id="conn" title="Connection to the factory server"><i></i></span>
@@ -26,6 +30,7 @@
   </header>
 
   <main class="kanban" id="kanban" aria-label="Board"></main>
+  <main class="graph" id="graph" aria-label="Dependency graph"></main>
 
   <div class="layout">
     <aside class="board" id="board" aria-label="Jobs"></aside>
@@ -35,6 +40,7 @@
   <section class="denials" id="denials" aria-label="Denials" aria-live="polite"></section>
 
   <div class="toasts" id="toasts" role="status"></div>
+  <script src="/static/graph.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>
