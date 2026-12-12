@@ -23,7 +23,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable
 
-from . import costs, deps, denials, gitops, roles
+from . import costs, deps, denials, followups, gitops, roles
 from .bus import Bus
 from .claude import SETTING_SOURCES, AgentError, RunOutcome, run_agent, view
 from .config import Config, check_watch_interval
@@ -109,7 +109,10 @@ class Factory:
                 self.store.save(job)
 
     def public(self, job: dict) -> dict:
-        return {**job, "active": job["id"] in self.tasks, "totals": costs.totals(job)}
+        queue = self.config.labels["queue"]
+        return {**job, "active": job["id"] in self.tasks, "totals": costs.totals(job),
+                "follow_ups": [{**f, "file_url": followups.issue_link(job, f, queue)}
+                               for f in job.get("follow_ups") or []]}
 
     def snapshot(self) -> dict:
         jobs = sorted(self.store.jobs.values(), key=lambda j: j["id"])
@@ -534,6 +537,9 @@ class Factory:
                             launch=launch)
             output, leaked = redact_data(outcome.output or {}, self.sandbox.secrets())
             run["status"] = "ok"
+            if (role in ("builder", "approver") or role.startswith("reviewer-")) and isinstance(output, dict) \
+                    and isinstance(items := output.get("follow_ups") or [], list):
+                self._record_follow_ups(job, run, role, items)
         except asyncio.CancelledError:
             run["status"] = "cancelled"
             raise
@@ -553,6 +559,15 @@ class Factory:
                 self._token_leak(job, run)
             await self._update_pr(job)
         return output
+
+    def _record_follow_ups(self, job: dict, run: dict, role: str, items: list) -> None:
+        """Keep a run's suggested follow-ups on the job; `_agent` saves the job afterwards."""
+        if followups.record(job, run, role, items):
+            self._write_follow_ups(job)
+
+    def _write_follow_ups(self, job: dict) -> None:
+        if job.get("follow_ups"):
+            (self.job_dir(job) / "follow-ups.md").write_text(followups.markdown(job))
 
     async def _agent_launch(self, job: dict, run: dict, spec: roles.AgentSpec, cwd: Path) -> Launch | None:
         if not self.sandbox.enabled:
@@ -1110,6 +1125,14 @@ class Factory:
             raise Refused(f"{job_id} is {job['stage']}; nothing to resume")
         self.note(job, f"resumed at {job['stage']}")
         self._start(job)
+        return job
+
+    def set_follow_up(self, job_id: str, fid: str, status: str) -> dict:
+        """Mark a suggested follow-up open, filed or dismissed; allowed at any stage. Nothing goes to GitHub."""
+        job = self.store.get(job_id)
+        followups.set_status(job, fid, status)
+        self._write_follow_ups(job)
+        self.save(job)
         return job
 
     async def shutdown(self) -> None:

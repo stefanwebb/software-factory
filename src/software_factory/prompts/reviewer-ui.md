@@ -28,3 +28,11 @@ you're done.
 
 CHANGES for visible inconsistencies or broken layout; say where and the fix
 you want. Taste goes in `notes`. PASS when there's nothing blocking.
+
+## Follow-ups
+
+`follow_ups` lists work you noticed that is worth doing but is **not** part of
+this job, for a human to file as a new issue. It is not for problems that block
+this job (they are findings), and not for restating the job. Each item must make sense
+on its own: what to do, where (the files) and why. `title` is a short
+imperative issue title. Give at most three, and usually none.

@@ -7,6 +7,7 @@
     GET  /api/jobs/{id}/files/{path}        a file the job wrote
     POST /api/queue/refresh | /api/queue/run | /api/issues/{n}/run
     POST /api/jobs/{id}/{feedback|answer|reject|merge|cancel|resume}
+    POST /api/jobs/{id}/follow-ups/{fid}     set a suggested follow-up open, filed or dismissed
 
 The server binds to localhost. Requests that change anything must be JSON and
 come from the page itself, so another website can't drive the factory.
@@ -33,6 +34,10 @@ LOOPBACK = {"localhost", "127.0.0.1", "::1"}
 
 class Text(BaseModel):
     text: str = ""
+
+
+class FollowUpStatus(BaseModel):
+    status: str = ""
 
 
 def create_app(factory: Factory) -> FastAPI:
@@ -144,6 +149,10 @@ def create_app(factory: Factory) -> FastAPI:
     @app.post("/api/jobs/{job_id}/resume")
     async def resume(job_id: str):
         return factory.public(await factory.resume(job_id))
+
+    @app.post("/api/jobs/{job_id}/follow-ups/{follow_up_id}")
+    async def follow_up(job_id: str, follow_up_id: str, body: FollowUpStatus):
+        return factory.public(factory.set_follow_up(job_id, follow_up_id, body.status))
 
     return app
 

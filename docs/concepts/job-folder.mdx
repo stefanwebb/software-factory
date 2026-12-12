@@ -19,6 +19,7 @@ factory/jobs/001-add-a-power-operation/
 ├── decision.md           # approver's APPROVE/ESCALATE, or why the factory escalated
 ├── feedback-1.md         # your feedback (from the UI or the PR), one file per round it started
 ├── rejection.md          # if you rejected the job, or its PR was closed on GitHub
+├── follow-ups.md         # follow-ups agents suggested, with their status (only when there are any)
 ├── round-1/
 │   ├── checks.md         # gate verdict, protected paths, last 80 lines
 │   ├── checks.log        # full checks.sh output
@@ -111,6 +112,16 @@ change. The important fields:
   with the agents' token redacted, cut to 300 characters. `kind` and `pattern`
   are described in [Seeing denials](/security/permissions#seeing-denials).
   Runs from before these fields existed lack them; they're computed when read.
+</ResponseField>
+<ResponseField name="follow_ups" type="array">
+  Work the builder, reviewers and approver suggested doing next (see
+  [follow-ups](/reference/agent-outputs#follow-ups)), one record per item:
+  `{"id", "title", "body", "role", "run", "round", "at", "status"}`. The `id` is
+  `<run id>-<n>` (for example `05-builder-1`), and `status` is `open`, `filed`
+  or `dismissed`, set from the board. A title the job already has, in any
+  status and ignoring case and surrounding spaces, isn't recorded again.
+  `follow-ups.md` lists the same records, and is rewritten whenever they
+  change. Jobs from before this field existed lack it, and read as having none.
 </ResponseField>
 <ResponseField name="error" type="string | null">
   Set when a step failed. **Resume** clears it and reruns the step.

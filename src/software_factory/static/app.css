@@ -134,7 +134,7 @@ table.denials-table td.example .fine { margin: 4px 0 0; }
 /* ---- kanban board ---- */
 .kanban {
   display: grid;
-  grid-template-columns: repeat(4, minmax(250px, 1fr));
+  grid-template-columns: repeat(5, minmax(250px, 1fr));
   gap: 14px;
   padding: 16px 20px 20px;
   overflow-x: auto;
@@ -149,6 +149,7 @@ table.denials-table td.example .fine { margin: 4px 0 0; }
 }
 .column.running { --tone: var(--info); }
 .column.waiting { --tone: var(--warn); }
+.column.suggested { --tone: var(--accent); }
 .column.done { --tone: var(--ok); }
 .column-head { display: flex; align-items: center; gap: 8px; padding: 13px 14px 9px; }
 .column-head .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--tone); flex: none; }
@@ -239,6 +240,19 @@ table.denials-table td.example .fine { margin: 4px 0 0; }
 .card.issue.blocked { border-left: 3px solid var(--warn); }
 .card.issue.blocked .why { margin: 0 0 4px; padding: 6px 9px; border-radius: 7px; font-size: 12.5px; background: var(--warn-bg); color: var(--warn); }
 .card.finished .title { font-weight: 500; }
+.card.suggestion { cursor: default; }
+.card.suggestion:hover { transform: none; box-shadow: var(--shadow); }
+.card.suggestion .source, .handled .source { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.card.suggestion .source:hover, .handled .source:hover { color: var(--accent); }
+.card.suggestion details.body { margin-top: 6px; font-size: 12.5px; }
+.card.suggestion details.body summary, .handled summary { cursor: pointer; color: var(--muted); }
+.card.suggestion details.body .text { margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.card.suggestion .actions { display: flex; gap: 6px; margin-top: 8px; }
+.handled { padding: 4px 2px; font-size: 12.5px; }
+.handled-item { padding: 6px 0; border-top: 1px solid var(--border); }
+.handled-item .title { font-weight: 500; }
+.handled-item .meta { display: flex; gap: 5px; align-items: center; color: var(--muted); font-size: 12px; }
+.handled-item .spacer { flex: 1; }
 .card .line1 { display: flex; align-items: center; gap: 8px; min-height: 22px; }
 .card .id, .card .by, .card .pr { color: var(--muted); font: 12px var(--mono); }
 .card .pr:hover { color: var(--accent); }

@@ -69,6 +69,20 @@ flowchart TB
     marker comment from anyone else is treated as an ordinary comment, so it
     can't hide feedback or a reply, or speak as the factory.
   </Accordion>
+  <Accordion title="Agents' suggestions are less trusted" icon="lightbulb">
+    Agents can suggest [follow-ups](/reference/agent-outputs#follow-ups), but
+    the factory never files them: you do, from GitHub's new-issue page. The
+    page is pre-filled with the queue label and a body that starts with a
+    hidden `<!-- software-factory:follow-up -->` marker. When a queued issue's
+    body carries that marker, `issue.md` gets an "Agent-written: from a
+    suggested follow-up" section. Intake then treats the request as untrusted:
+    it checks the request's claims against the code, asks instead of guessing
+    when the request is vague, and rejects anything that would loosen the
+    factory's own guardrails, touch secrets or CI, or reach outside the
+    repository, unless your comment on the issue asks for exactly that. The
+    marker can only lower trust, so it doesn't matter who adds it. If you
+    remove it before submitting, you take on the issue as your own words.
+  </Accordion>
   <Accordion title="The orchestrator is the only actor on GitHub" icon="code-branch">
     Agents never push, comment, label or merge. The orchestrator does, after
     checking the branch: right branch, clean tree, at least one commit, and no
