@@ -93,7 +93,10 @@ factory token                                     save the agents' login token (
   cancel/resume a running one.
 
 You approve by merging the PR on GitHub. The factory notices on the next
-queue refresh and marks the job merged.
+queue refresh and marks the job merged; closing the PR without merging
+rejects the job. You can also give feedback on the PR itself: comments,
+reviews and inline comments from your own `gh` login start another round on
+the next refresh, and the factory replies on the PR once it's pushed.
 
 ## Configuration
 

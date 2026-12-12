@@ -51,6 +51,18 @@ flowchart LR
     more rounds). The builder is resumed and told to read your feedback, which
     overrides the spec and the reviews where they disagree. It's available from
     `needs-human` and from `approved`, if you want changes before merging.
+
+    You can also give feedback on the PR on GitHub: a conversation comment, a
+    submitted review, or inline review comments. On the next **Refresh queue**
+    or **Run queue**, everything you wrote since the factory's last PR comment
+    is quoted into one `feedback-<k>.md` and starts the same kind of round.
+    Only your own `gh` login is trusted: comments from anyone else, the issue's
+    author included, are ignored, as are pending (unsubmitted) reviews. Each
+    comment or review is used at most once. Feedback written while the job is
+    running is not read until it next stops, and by then the factory's own
+    comment on the PR usually comes after it, so write it again once the job
+    is waiting. When the round has been pushed, the factory replies on the PR
+    with the builder's log.
   </Accordion>
   <Accordion title="Merge: land an approved PR" icon="code-merge">
     Asks for confirmation, then moves the job to `merging`. The factory
@@ -68,6 +80,11 @@ flowchart LR
     `rejection.md`. The factory removes all its labels from the issue
     (including `factory`, so it won't be picked up again), closes the PR,
     deletes the remote branch and cleans up the worktree.
+
+    Closing the PR on GitHub without merging it also ends the job: the next
+    queue refresh moves it to `rejected`, removes the labels, deletes the
+    remote branch and the worktree, and writes `rejection.md`. It posts no
+    comment.
   </Accordion>
   <Accordion title="Cancel and Resume" icon="pause">
     **Cancel** stops a running job immediately: its process group is killed

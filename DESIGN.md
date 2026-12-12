@@ -140,8 +140,15 @@ be merged with the Merge button in the UI, which syncs with the base and
 re-runs the gate before merging, or merged on GitHub. ESCALATE posts the
 approver's question on the PR and labels `factory:needs-human`. From either
 state, feedback in the UI starts another round with a fresh round budget, and
-reject closes the PR and removes the labels. A PR merged on GitHub at any
-point ends its job on the next queue refresh.
+reject closes the PR and removes the labels. Feedback can also be left on the
+PR: on the next queue refresh, comments, submitted reviews and inline review
+comments by the operator's `gh` login that are newer than the factory's last
+PR comment become one `feedback-<k>.md` and start the same round. Each item's
+id is recorded in `pr_feedback_seen`, so none starts two rounds, and once the
+round is pushed the builder's log is posted back on the PR. Feedback written
+while a job runs is read when it next stops. A PR merged on GitHub at any
+point ends its job on the next queue refresh; a PR closed without merging
+ends it as `rejected`, without commenting.
 
 **Restarts and failures.** Jobs in a running stage when the server stops are
 marked interrupted. A step that fails (agent error, budget cap, git refusal)
@@ -155,6 +162,8 @@ resume.
 - The `factory` label is the trust boundary; `run_issue` refuses unlabelled issues.
 - Issue text is quoted into `issue.md` with only author and operator comments,
   and never pasted into a prompt.
+- PR feedback is taken only from the operator's login (not the issue author or
+  anyone else), quoted into `feedback-<k>.md`, and never pasted into a prompt.
 - One PR per issue; at most `max_rounds` rounds before a human is asked.
 - The server binds to localhost, checks the `Host` header, and refuses writes
   that aren't JSON or come from another origin.

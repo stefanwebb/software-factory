@@ -40,7 +40,7 @@ flowchart LR
 ### Top bar
 
 - **Stats**: running jobs against `concurrency`, jobs waiting on you, and total tokens and API-equivalent spend.
-- **Refresh queue**: re-reads open issues labelled `factory`. It also detects PRs merged on GitHub and marks their jobs merged.
+- **Refresh queue**: re-reads open issues labelled `factory`. It also detects PRs merged on GitHub and marks their jobs merged, rejects jobs whose PR was closed without merging, and starts a round for new feedback you left on a waiting job's PR.
 - **Run queue**: drains the queue, keeping `concurrency` jobs running until nothing is left to start.
 
 ### Board
