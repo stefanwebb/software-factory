@@ -35,7 +35,7 @@ if "--disallowedTools" in args:
 with (root / "calls.jsonl").open("a") as f:
     f.write(json.dumps({"role": role, "session": session, "resume": bool(resume), "model": model,
                         "cwd": os.getcwd(), "prompt": prompt, "allowed": allowed, "disallowed": disallowed,
-                        "mode": opt("--permission-mode"),
+                        "mode": opt("--permission-mode"), "setting_sources": opt("--setting-sources"),
                         "env": {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_TMPDIR", "TMPDIR", "GIT_CONFIG_GLOBAL",
                                                                "FAKE_GH_STATE")},
                         "has_token": bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")),

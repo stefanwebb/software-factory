@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from conftest import settle
 from software_factory import cli, costs, denials, github, roles
 from software_factory.claude import AgentSpec, build_command, view
+from software_factory.config import ConfigError, check_claude_extra_args
 from software_factory.server import create_app
 from software_factory.store import TRANSITIONS, Refused, move
 
@@ -195,8 +196,30 @@ def test_build_command_puts_variadic_allowlist_last_and_prompt_on_stdin():
     assert cmd[cmd.index("--max-budget-usd") + 1] == "2.5"
     assert json.loads(cmd[cmd.index("--agents") + 1])["reviewer-code"]["prompt"] == "be careful"
     assert "--effort" in cmd
+    # Never project or local settings from the working directory, whatever extra_args says.
+    assert cmd[cmd.index("--setting-sources") + 1] == "user"
+    assert cmd.index("--setting-sources") < cmd.index("--effort") < cmd.index("--disallowedTools")
     # --json-schema needs the StructuredOutput tool, which `tools` would otherwise filter out.
     assert json.loads(cmd[cmd.index("--agents") + 1])["reviewer-code"]["tools"] == ["Read", "StructuredOutput"]
+
+
+def test_extra_args_may_not_set_setting_sources():
+    for bad in (["--setting-sources", "project"], ["--setting-sources=project"]):
+        with pytest.raises(ConfigError, match="always passes --setting-sources user"):
+            check_claude_extra_args(bad)
+    with pytest.raises(ConfigError, match="list of strings"):
+        check_claude_extra_args("--effort low")
+    assert check_claude_extra_args(["--effort", "low"]) == ["--effort", "low"]
+
+
+async def test_extra_args_setting_sources_stops_the_job_before_claude_runs(sandbox):
+    sandbox.add_issue(1, "Bad extra_args")
+    f = sandbox.factory()
+    f.config.data["claude"]["extra_args"] = ["--setting-sources=project"]
+    job = await f.run_issue(1)
+    await settle(f)
+    assert job["stage"] == "intake" and "--setting-sources" in job["error"]
+    assert sandbox.calls() == []
 
 
 def test_view_compacts_events():
