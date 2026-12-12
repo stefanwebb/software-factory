@@ -47,13 +47,14 @@ flowchart LR
     subgraph sub["Under it"]
         repos["Repositories"]
         toggle["Board · Graph"]
+        showdone["Show done (N)"]
     end
     subgraph board["Board (front page)"]
         queue["Queue · label factory"]
         running["Running"]
         waiting["Waiting on you"]
         suggested["Suggested next steps"]
-        done["Done"]
+        done["Done (when shown)"]
         queue --- running --- waiting --- suggested --- done
     end
     subgraph graphview["Graph (…/graph)"]
@@ -98,12 +99,14 @@ Back button all return there. The logo always goes to the board.
 
 The bar under the top bar holds the
 [repositories](#repositories) on the left and, on the right, **Board | Graph**, which switches the front page
-between the board and the [dependency graph](#graph).
+between the board and the [dependency graph](#graph). Next to it, on the board only, **Show done (N)** shows or
+hides the Done column; N is the number of merged and rejected jobs in the repository. The browser remembers
+the choice (`localStorage`) for every repository.
 
 ### Board
 
-Five columns, left to right in the order work moves. Each scrolls separately
-and shows its count. In a narrow window the board scrolls sideways.
+Four columns, left to right in the order work moves. Each scrolls separately
+and shows its count. Done is hidden until you press **Show done**, which adds it as a fifth column on the right. In a narrow window the board scrolls sideways.
 
 | Column | Shows |
 |---|---|
@@ -111,7 +114,7 @@ and shows its count. In a narrow window the board scrolls sideways.
 | **Running** | Jobs an agent or the gate is working on. The caption shows slots in use. |
 | **Waiting on you** | `needs-info`, `needs-human`, `approved` and `cancelled` jobs, and jobs that stopped with an error and need **Resume**. |
 | **Suggested next steps** | Open follow-ups that agents suggested, across all jobs, newest first. |
-| **Done** | The last 30 merged or rejected jobs, newest first, with their total spend. |
+| **Done** | Only when shown: the last 30 merged or rejected jobs, newest first, with their total spend. |
 
 A job's card shows its issue number, a link to its PR, the stage, the title,
 round, risk, gate and review verdicts, cost and elapsed time. The strip under
