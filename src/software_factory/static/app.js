@@ -302,12 +302,18 @@ function renderBoard() {
 
 // ---- detail ----------------------------------------------------------------------
 
-// The address says which view is showing: #/ is the board, #/job/<id> is one job.
+// The address says which view is showing: #/ is the board, #/job/<id> is one job,
+// #/denials is every job's refused tool calls.
 function selectJob(id) {
   location.hash = id ? `#/job/${encodeURIComponent(id)}` : "#/";
 }
 
 function route() {
+  if (location.hash === "#/denials") {
+    document.body.dataset.view = "denials";
+    renderDenials();
+    return;
+  }
   const m = location.hash.match(/^#\/job\/([^/]+)$/);
   let id = null;
   try {
@@ -641,6 +647,42 @@ function renderActivity(job) {
     h("ul", { class: "activity" }, items.map((a) =>
       h("li", {}, h("time", { title: a.at }, new Date(a.at).toLocaleTimeString()), h("span", {}, a.text)))),
     items.length ? null : h("div", { class: "fine" }, "Nothing yet.")));
+}
+
+// ---- denials ---------------------------------------------------------------------------
+
+const DENIAL_TONE = { "deny-rule": "bad", allowlist: "warn", classifier: "info" };
+
+// Every job's refused tool calls, grouped by pattern; fetched each time the view opens.
+async function renderDenials() {
+  const el = $("denials");
+  fill(el, h("div", { class: "empty" }, "Loading…"));
+  let data;
+  try {
+    data = await api("GET", "/api/denials");
+  } catch (e) {
+    fill(el, h("div", { class: "empty" }, `Couldn't load the denials: ${e.message}`));
+    return;
+  }
+  if (document.body.dataset.view !== "denials") return;
+  const short = (s) => (s.length > 200 ? `${s.slice(0, 200)}…` : s);
+  fill(el, h("div", { class: "pane" },
+    h("h2", {}, "Denials"),
+    h("p", { class: "fine" }, `Tool calls the agents were refused, across all jobs, grouped by pattern. `
+      + `Permission mode: ${data.mode}. Suggestions are lines you could add to factory/config.toml; `
+      + "the factory never changes it."),
+    data.patterns.length ? h("table", { class: "usage denials-table" },
+      h("thead", {}, h("tr", {}, ["count", "kind", "pattern", "jobs", "roles", "example", "suggestion"].map((c) =>
+        h("th", { class: c === "count" || c === "jobs" ? "n" : null }, c)))),
+      h("tbody", {}, data.patterns.map((g) => h("tr", {},
+        h("td", { class: "n" }, fmtN(g.count)),
+        h("td", {}, h("span", { class: `pill ${DENIAL_TONE[g.kind] || ""}` }, g.kind)),
+        h("td", {}, h("code", {}, g.pattern)),
+        h("td", { class: "n" }, fmtN(g.jobs)),
+        h("td", {}, g.roles.join(", ")),
+        h("td", { class: "example" }, h("code", { title: g.example }, short(g.example)),
+          g.example_job ? h("div", { class: "fine" }, h("a", { href: `#/job/${encodeURIComponent(g.example_job)}` }, g.example_job)) : null),
+        h("td", { class: "suggestion" }, g.suggestion || "—"))))) : h("div", { class: "empty" }, "No denials recorded.")));
 }
 
 // ---- live updates ------------------------------------------------------------------------
