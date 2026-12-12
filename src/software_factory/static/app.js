@@ -5,6 +5,10 @@
 const RUNNING = ["intake", "spec", "build", "gate", "review", "approve", "merging"];
 const WAITING = ["needs-info", "needs-human", "approved", "cancelled"];
 const STEPS = ["intake", "spec", "build", "gate", "review", "approve", "merge"];
+// The front views, one tab each: #/r/<repo> is the first, #/r/<repo>/<view> the others.
+const FRONT_VIEWS = ["board", "graph", "pipeline"];
+const viewRest = (view) => (view === FRONT_VIEWS[0] ? "" : `/${view}`);
+const viewName = (view) => view[0].toUpperCase() + view.slice(1);
 
 const S = {
   repos: {},     // name → { name, path, error, state, jobs, issues, deps, queueLoad }, for every repository on the list
@@ -25,8 +29,8 @@ const S = {
   actionKey: null,
   queueLoad: "idle",  // idle | loading | failed | ok: the last queue refresh from GitHub
   deps: { edges: [], cycles: [] },  // `requires` edges between issues, and the cycles left out of them
-  view: "board",  // board | graph | job | denials | blank (no repository to show)
-  front: "board",  // board | graph: the front view last shown, where the job view's back link goes
+  view: "board",  // one of FRONT_VIEWS | job | denials | blank (no repository to show)
+  front: "board",  // one of FRONT_VIEWS: the front view last shown, where the job view's back link goes
   openSuggestions: new Set(),  // `jobId/id` of suggestion Details left open, and "handled" for the disclosure
 };
 
@@ -197,7 +201,7 @@ function renderRepos() {
   $("home").href = here();
   $("denials-link").href = here("/denials");
   document.querySelectorAll(".view-toggle a").forEach((a) => {
-    a.href = here(a.dataset.view === "graph" ? "/graph" : "");
+    a.href = here(viewRest(a.dataset.view));
     if (a.dataset.view === S.front) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   });
@@ -535,7 +539,7 @@ function renderRail(groups) {
   };
   const board = $("board");
   const scroll = board.scrollTop;
-  fill(board, h("a", { class: "back", href: frontHash() }, S.front === "graph" ? "← Graph" : "← Board"),
+  fill(board, h("a", { class: "back", href: frontHash() }, `← ${viewName(S.front)}`),
     group("running"), group("waiting"), group("queue"), groups.done.length ? group("done") : null);
   board.scrollTop = scroll;
 }
@@ -694,24 +698,33 @@ function renderGraph() {
 // ---- detail ----------------------------------------------------------------------
 
 // The address says what is showing: #/r/<repo> is that repository's board, #/r/<repo>/graph its
-// dependency graph, #/r/<repo>/job/<id> one of its jobs, and #/r/<repo>/denials every refused tool call in it.
+// dependency graph, #/r/<repo>/pipeline its pipeline, #/r/<repo>/job/<id> one of its jobs, and
+// #/r/<repo>/denials every refused tool call in it.
 function selectJob(id) {
   location.hash = id ? here(`/job/${encodeURIComponent(id)}`) : frontHash();
 }
 
-// The front view last shown, board or graph: where a job's back link goes, and what a repository's tab opens.
-const frontRest = () => (S.front === "graph" ? "/graph" : "");
+// The front view last shown: where a job's back link goes, and what a repository's tab opens.
+const frontRest = () => viewRest(S.front);
 const frontHash = () => here(frontRest());
 
 // The front view last chosen, so an address that names no view opens it again.
-const savedView = () => (recall("factory.view") === "graph" ? "graph" : "board");
+const savedView = () => {
+  const view = recall("factory.view");
+  return FRONT_VIEWS.includes(view) ? view : "board";
+};
+
+// The views an address names after the repository: every front view but the first, and the denials.
+const NAMED_VIEWS = [...FRONT_VIEWS.slice(1), "denials"].join("|");
+const ADDRESS = new RegExp(`^#\\/r\\/([^/]+)(?:\\/(job)\\/([^/]+)|\\/(${NAMED_VIEWS}))?$`);
+const OLD_ADDRESS = new RegExp(`^#\\/(?:job\\/([^/]+)|(${NAMED_VIEWS}))$`);  // from before there were repositories
 
 function route() {
   let name = null;
   let id = null;
   let view = null;
-  const m = location.hash.match(/^#\/r\/([^/]+)(?:\/(job)\/([^/]+)|\/(graph|denials))?$/);
-  const old = location.hash.match(/^#\/(?:job\/([^/]+)|(graph|denials))$/);  // an address from before there were repositories
+  const m = location.hash.match(ADDRESS);
+  const old = location.hash.match(OLD_ADDRESS);
   try {
     if (m) {
       name = decodeURIComponent(m[1]);
@@ -735,11 +748,14 @@ function route() {
   if (S.booted) {
     const r = S.repos[name];
     if (!r || !r.state) [id, view] = [null, "blank"];
-    const rest = view === "job" ? `/job/${encodeURIComponent(id)}` : view === "graph" || view === "denials" ? `/${view}` : "";
+    let rest = "";
+    if (view === "job") rest = `/job/${encodeURIComponent(id)}`;
+    else if (view === "denials") rest = "/denials";
+    else if (FRONT_VIEWS.includes(view)) rest = viewRest(view);
     if (name && location.hash !== here(rest)) history.replaceState(null, "", here(rest));
   }
   S.view = document.body.dataset.view = view;
-  if (view === "board" || view === "graph") {
+  if (FRONT_VIEWS.includes(view)) {
     S.front = view;
     remember("factory.view", view);
   }
@@ -751,6 +767,11 @@ function route() {
   }
   if (view === "denials") {
     renderDenials();
+    return;
+  }
+  if (view === "pipeline") {
+    renderStats();
+    renderPipeline();
     return;
   }
   if (S.selected !== id) {
@@ -770,7 +791,7 @@ function buildDetail() {
   const detail = $("detail");
   if (!job) {
     fill(detail, h("div", { class: "empty" }, S.state ? "There is no job with that id. " : "Loading… ",
-      h("a", { href: frontHash() }, S.front === "graph" ? "Back to the graph" : "Back to the board")));
+      h("a", { href: frontHash() }, `Back to the ${S.front}`)));
     return;
   }
   const tabs = ["live", "files", "usage", "activity"];
@@ -1124,6 +1145,57 @@ async function renderDenials() {
         h("td", { class: "example" }, h("code", { title: g.example }, short(g.example)),
           g.example_job ? h("div", { class: "fine" }, h("a", { href: here(`/job/${encodeURIComponent(g.example_job)}`) }, g.example_job)) : null),
         h("td", { class: "suggestion" }, g.suggestion || "—"))))) : h("div", { class: "empty" }, "No denials recorded.")));
+}
+
+// ---- pipeline --------------------------------------------------------------------------
+
+// A step's box: its title, its settings, and an empty footer kept for future controls.
+function pipelineBox(step, pos) {
+  return h("div", {
+      class: `pnode ${step.kind}${step.off ? " off" : ""}`,
+      style: `left:${pos.x}px;top:${pos.y}px;width:${pos.w}px;height:${pos.h}px`,
+    },
+    h("div", { class: "pnode-title", title: step.label }, step.label),
+    pipelineLines(step).map((line) => h("div", { class: "pnode-line", title: line }, line)),
+    h("div", { class: "pnode-controls" }));
+}
+
+let pipelineFetches = 0;
+
+// The repository's pipeline as its config sets it up; fetched each time the view opens.
+async function renderPipeline() {
+  const el = $("pipeline");
+  const ticket = ++pipelineFetches;
+  const current = () => ticket === pipelineFetches && document.body.dataset.view === "pipeline";
+  fill(el, h("div", { class: "empty" }, "Loading…"));
+  let data;
+  try {
+    data = await api("GET", repoPath("/pipeline"));
+  } catch (e) {
+    if (current()) fill(el, h("div", { class: "empty" }, `Couldn't load the pipeline: ${e.message}`));
+    return;
+  }
+  if (!current()) return;
+  const layout = pipelineLayout(data.steps, data.groups, data.edges);
+  const frames = data.groups.filter((g) => layout.units[g.id]).map((g) => {
+    const pos = layout.units[g.id];
+    return h("div", { class: "pgroup", style: `left:${pos.x}px;top:${pos.y}px;width:${pos.w}px;height:${pos.h}px` },
+      h("div", { class: "pgroup-title" }, g.label));
+  });
+  const boxes = data.steps.map((s) => pipelineBox(s, layout.members[s.id] || layout.units[s.id]));
+  const edges = data.edges.map((e, i) => {
+    const p = layout.paths[i];
+    return svg("g", { class: `pedge ${e.kind}` },
+      svg("title", {}, e.label),
+      svg("path", { class: "line", d: p.d, "marker-end": `url(#pipe-arrow-${e.kind})` }),
+      svg("text", { x: p.lx, y: p.ly, "text-anchor": p.anchor }, e.label));
+  });
+  const arrow = (kind) => svg("marker", { id: `pipe-arrow-${kind}`, class: kind, viewBox: "0 0 10 10", refX: "9", refY: "5",
+    markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" }, svg("path", { d: "M0 0L10 5L0 10z" }));
+  fill(el, h("div", { class: "pipeline-canvas", style: `width:${layout.width}px;height:${layout.height}px` },
+    frames, boxes,
+    svg("svg", { width: layout.width, height: layout.height },
+      svg("defs", {}, ["next", "loop", "exit"].map(arrow)), edges)));
 }
 
 // ---- live updates ------------------------------------------------------------------------

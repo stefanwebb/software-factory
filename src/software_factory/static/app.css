@@ -155,12 +155,11 @@ textarea {
 .conn.live { color: var(--ok); }
 .conn.live::after { content: "live"; }
 
-/* ---- the views: board, graph, job, denials, blank ---- */
-.kanban, .graph, .layout, .denials, .blank { flex: 1; min-height: 0; }
-body[data-view="board"] .layout, body[data-view="job"] .kanban { display: none; }
-body:not([data-view="denials"]) .denials, body[data-view="denials"] .kanban, body[data-view="denials"] .layout { display: none; }
-body:not([data-view="graph"]) .graph, body[data-view="graph"] .kanban, body[data-view="graph"] .layout { display: none; }
-body:not([data-view="blank"]) .blank, body[data-view="blank"] .kanban, body[data-view="blank"] .layout { display: none; }
+/* ---- the views: board, graph, pipeline, job, denials, blank; each shows only its own element ---- */
+.kanban, .graph, .pipeline, .layout, .denials, .blank { flex: 1; min-height: 0; }
+body:not([data-view="board"]) .kanban, body:not([data-view="job"]) .layout { display: none; }
+body:not([data-view="graph"]) .graph, body:not([data-view="pipeline"]) .pipeline { display: none; }
+body:not([data-view="denials"]) .denials, body:not([data-view="blank"]) .blank { display: none; }
 body[data-view="job"] .view-toggle, body[data-view="denials"] .view-toggle, body[data-view="blank"] .view-toggle { display: none; }
 .view-toggle { flex: none; display: flex; padding: 2px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel-2); }
 .view-toggle a { padding: 4px 12px; border-radius: 7px; color: var(--muted); font-weight: 550; text-decoration: none; }
@@ -275,6 +274,42 @@ table.denials-table td.example .fine { margin: 4px 0 0; }
 .graph-strip { margin-top: 18px; }
 .graph-strip h2 { margin: 0 2px 8px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
 .strip-nodes { display: grid; grid-template-columns: repeat(auto-fill, 230px); gap: 10px; }
+
+/* ---- pipeline: boxes placed by pipelineLayout() in pipeline.js, edges on an SVG on top ---- */
+.pipeline { overflow: auto; padding: 16px 20px 20px; }
+.pipeline-canvas { position: relative; flex: none; background: var(--tray); border-radius: 14px; }
+.pipeline-canvas svg { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
+.pgroup { position: absolute; border: 1px dashed var(--border); border-radius: 12px; background: var(--panel-2); }
+.pgroup-title { padding: 5px 10px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+/* heights are fixed: PIPE_HEAD_H, PIPE_LINE_H and PIPE_CONTROLS_H in pipeline.js size each box to fit its lines */
+.pnode {
+  --tone: var(--info);
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0 11px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--tone);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.pnode.start { --tone: var(--accent); }
+.pnode.gate { --tone: var(--muted); }
+.pnode.wait { --tone: var(--warn); }
+.pnode.end { --tone: var(--ok); }
+.pnode.off { opacity: .5; border-style: dashed; border-left-style: solid; --tone: var(--border); }
+.pnode-title { flex: none; height: 30px; line-height: 30px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
+.pnode-line { flex: none; height: 18px; line-height: 18px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font: 12px var(--mono); }
+.pnode-controls { flex: none; height: 26px; margin-top: auto; }
+.pedge .line { fill: none; stroke: var(--muted); stroke-width: 1.5px; pointer-events: stroke; }
+.pedge.loop .line { stroke-dasharray: 5 4; }
+.pedge.exit .line { stroke: var(--warn); }
+.pedge text { fill: var(--muted); font-size: 11px; paint-order: stroke; stroke: var(--tray); stroke-width: 4px; pointer-events: auto; }
+.pedge.exit text { fill: var(--warn); }
+#pipe-arrow-next path, #pipe-arrow-loop path { fill: var(--muted); }
+#pipe-arrow-exit path { fill: var(--warn); }
 
 /* ---- cards (board columns and the job view's side list) ---- */
 .card {
