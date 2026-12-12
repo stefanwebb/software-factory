@@ -175,6 +175,21 @@ anything else is refused at startup rather than adjusted. A tick that fails
 (no network, `gh` logged out) becomes a notice in the UI, and the next tick
 runs as usual.
 
+**Replay measures a change against a past job.** Every job records the
+commit its worktree started from (`base_sha`). `factory replay <job>` re-runs
+that job's `issue.md` from `base_sha` with today's prompts and config, then
+writes a report comparing the two runs. A replay must never push, merge or
+touch GitHub, but it should exercise the same pipeline code as a real job. So
+isolation comes from stand-ins, not `if replay` checks in the steps:
+`ReplayFactory` (`replay.py`) overrides small `Factory` hooks (the job folder,
+`base_ref`, worktree creation, push, remote-branch deletion, merge), and a
+`RecordingGitHub` writes every would-be GitHub write to `skipped.jsonl`. Its
+low-level `_gh` raises, so a call nobody thought of fails loudly instead of
+reaching GitHub. Comparisons that real jobs make against `origin/<base>`
+(commits ahead, protected paths, the leak scan, the agents' base line) go
+through `base_ref`, which for a replay is `base_sha`, because `origin/<base>`
+has moved on since the original ran.
+
 ## Guardrails
 
 - The `factory` label is the trust boundary; `run_issue` refuses unlabelled issues.

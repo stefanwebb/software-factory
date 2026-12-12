@@ -75,6 +75,10 @@ class Paths:
         return self.factory / "jobs"
 
     @property
+    def replays(self) -> Path:
+        return self.factory / "replays"
+
+    @property
     def worktrees(self) -> Path:
         return self.repo / ".worktrees"
 

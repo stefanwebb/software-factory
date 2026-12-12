@@ -19,6 +19,18 @@ async def create_worktree(repo: Path, worktree: Path, branch: str, base: str) ->
     await git(repo, "worktree", "add", "-b", branch, str(worktree), f"origin/{base}")
 
 
+async def add_worktree_at(repo: Path, worktree: Path, branch: str, commit: str) -> None:
+    """A new worktree on a new branch at `commit`, with no fetch. Never reuses an existing path or branch."""
+    if worktree.exists():
+        raise FileExistsError(f"worktree {worktree} already exists")
+    worktree.parent.mkdir(parents=True, exist_ok=True)
+    await git(repo, "worktree", "add", "-b", branch, str(worktree), commit)
+
+
+async def has_commit(repo: Path, sha: str) -> bool:
+    return (await run(["git", "cat-file", "-e", f"{sha}^{{commit}}"], repo, check=False)).code == 0
+
+
 async def remove_worktree(repo: Path, worktree: Path, branch: str) -> None:
     if worktree.exists():
         await git(repo, "worktree", "remove", "--force", str(worktree), check=False)
@@ -38,8 +50,8 @@ async def dirty(worktree: Path) -> list[str]:
     return [line for line in (await git(worktree, "status", "--porcelain")).splitlines() if line.strip()]
 
 
-async def commits_ahead(worktree: Path, base: str) -> int:
-    return int((await git(worktree, "rev-list", "--count", f"origin/{base}..HEAD")).strip())
+async def commits_ahead(worktree: Path, base_ref: str) -> int:
+    return int((await git(worktree, "rev-list", "--count", f"{base_ref}..HEAD")).strip())
 
 
 async def push(worktree: Path, branch: str) -> None:
@@ -50,14 +62,14 @@ async def delete_remote_branch(repo: Path, branch: str) -> None:
     await git(repo, "push", "origin", "--delete", branch, check=False)
 
 
-async def changed_files(worktree: Path, base: str, *, renames: bool = True) -> list[tuple[str, str]]:
-    """(status letter, original path) for each file the branch changes vs. the base.
+async def changed_files(worktree: Path, base_ref: str, *, renames: bool = True) -> list[tuple[str, str]]:
+    """(status letter, original path) for each file the branch changes vs. `base_ref`.
 
     With renames=False a rename shows as a deletion of the old path plus an addition of the new one.
     """
     # -z: paths come raw and NUL-separated, never quoted or escaped (core.quotePath), so patterns match them.
     out = await git(worktree, "diff", "--name-status", "-z", *([] if renames else ["--no-renames"]),
-                    f"origin/{base}...HEAD")
+                    f"{base_ref}...HEAD")
     fields = out.split("\0")
     rows, i = [], 0
     while i + 1 < len(fields) and fields[i]:
@@ -85,9 +97,9 @@ async def git_dirs(worktree: Path) -> tuple[Path, Path]:
     return Path(git_dir).resolve(), Path(common).resolve()
 
 
-async def commits_containing(worktree: Path, base: str, secrets: list[str]) -> list[str]:
-    """The branch's commits (vs. origin/<base>) whose message or files contain any of `secrets`."""
-    revs = (await git(worktree, "rev-list", f"origin/{base}..HEAD")).split()
+async def commits_containing(worktree: Path, base_ref: str, secrets: list[str]) -> list[str]:
+    """The branch's commits (vs. `base_ref`) whose message or files contain any of `secrets`."""
+    revs = (await git(worktree, "rev-list", f"{base_ref}..HEAD")).split()
     if not revs or not secrets:
         return []
     hits = set()

@@ -3,6 +3,7 @@
 
 const RUNNING = ["intake", "spec", "build", "gate", "review", "approve", "merging"];
 const WAITING = ["needs-info", "needs-human", "approved", "cancelled"];
+const STEPS = ["intake", "spec", "build", "gate", "review", "approve", "merge"];
 
 const S = {
   state: null,
@@ -16,6 +17,7 @@ const S = {
   lastSeq: -1,
   file: null,
   actionKey: null,
+  queueLoad: "idle",  // idle | loading | failed | ok: the last queue refresh from GitHub
 };
 
 // ---- helpers -----------------------------------------------------------------
@@ -106,18 +108,84 @@ function verdictPill(name, verdict) {
 
 // ---- board ---------------------------------------------------------------------
 
+const COLUMNS = [
+  { key: "queue", title: "Queue", empty: "No new issues." },
+  { key: "running", title: "Running", empty: "Nothing running." },
+  { key: "waiting", title: "Waiting on you", empty: "Nothing needs you." },
+  { key: "done", title: "Done", empty: "Nothing finished yet." },
+];
+
+// A job that stopped with an error stays in its stage until someone resumes it.
+const stopped = (job) => !!job.error && RUNNING.includes(job.stage);
+
+function bucket(job) {
+  if (job.stage === "merged" || job.stage === "rejected") return "done";
+  return WAITING.includes(job.stage) || stopped(job) ? "waiting" : "running";
+}
+
+function grouped() {
+  const out = { queue: S.issues.filter((i) => !i.job), running: [], waiting: [], done: [] };
+  for (const job of Object.values(S.jobs).sort((a, b) => a.id.localeCompare(b.id))) out[bucket(job)].push(job);
+  out.done.sort((a, b) => (b.ended || "").localeCompare(a.ended || ""));
+  return out;
+}
+
+// Where a job is in the pipeline: how many steps are behind it, and the tone of the step it is on.
+function progress(job) {
+  const stage = job.stage;
+  if (stage === "merged") return { at: STEPS.length, tone: "ok" };
+  let step = stage;
+  let tone = "idle";
+  if (RUNNING.includes(stage)) {
+    tone = stopped(job) ? "bad" : job.active ? "info live" : "info";
+  } else if (stage === "approved") {
+    step = "merging";
+    tone = "ok";
+  } else if (stage === "needs-info") {
+    step = "intake";
+    tone = "warn";
+  } else {
+    const last = job.runs[job.runs.length - 1];
+    step = (stage === "cancelled" && job.resume_stage) || (last ? last.step : "intake");
+    if (stage === "needs-human") tone = "warn";
+  }
+  if (step === "merging" || step === "merge-gate") step = "merge";
+  return { at: Math.max(0, STEPS.indexOf(step)), tone };
+}
+
+function track(job, labelled) {
+  const { at, tone } = progress(job);
+  const where = at < STEPS.length ? `Step ${at + 1} of ${STEPS.length}: ${STEPS[at]}` : "Every step is done";
+  return h("div", { class: `track${labelled ? " labelled" : ""}${at === STEPS.length ? " all" : ""}`, role: "img", "aria-label": where, title: where },
+    STEPS.map((s, i) => h("div", { class: `step${i < at ? " done" : i === at ? ` now ${tone}` : ""}` },
+      h("i", {}), labelled ? h("span", {}, s) : null)));
+}
+
+// What a waiting job needs from a person.
+function callToAction(job) {
+  if (stopped(job)) return { tone: "bad", text: "Stopped · resume to continue", why: job.error };
+  if (job.stage === "needs-info") return { tone: "warn", text: "Intake asked the author a question" };
+  if (job.stage === "needs-human") {
+    const note = (job.activity || []).findLast((a) => a.text.startsWith("needs a human: "));
+    return { tone: "warn", text: "Needs your decision", why: note ? note.text.slice("needs a human: ".length) : null };
+  }
+  if (job.stage === "approved") return { tone: "ok", text: `Approved · PR #${job.pr} is ready to merge` };
+  if (job.stage === "cancelled") return { tone: "idle", text: `Cancelled during ${job.resume_stage || "a step"}` };
+  return null;
+}
+
 function renderStats() {
   const st = S.state;
   if (!st) return;
   $("repo").textContent = st.repo;
   const jobs = Object.values(S.jobs);
-  const running = jobs.filter((j) => RUNNING.includes(j.stage)).length;
-  const waiting = jobs.filter((j) => ["needs-info", "needs-human", "approved"].includes(j.stage)).length;
+  const slots = jobs.filter((j) => RUNNING.includes(j.stage)).length;
+  const waiting = jobs.filter((j) => bucket(j) === "waiting").length;
   const total = jobs.reduce((a, j) => a + j.totals.cost_usd, 0);
   const tok = jobs.reduce((a, j) => a + tokens(j.totals), 0);
-  fill($("stats"), 
-    h("div", { class: "stat" }, h("b", {}, `${running}/${st.config.concurrency}`), h("span", {}, "running")),
-    h("div", { class: "stat" }, h("b", {}, waiting), h("span", {}, "waiting on you")),
+  fill($("stats"),
+    h("div", { class: "stat" }, h("b", {}, `${slots}/${st.config.concurrency}`), h("span", {}, "slots in use")),
+    h("div", { class: `stat${waiting ? " attention" : ""}` }, h("b", {}, waiting), h("span", {}, "waiting on you")),
     h("div", { class: "stat" }, h("b", {}, fmtN(tok)), h("span", {}, "tokens")),
     h("div", { class: "stat" }, h("b", {}, fmtUSD(total)), h("span", {}, "API-equivalent")),
     st.config.watch > 0
@@ -130,67 +198,124 @@ function renderStats() {
 }
 
 function jobCard(job) {
+  const finished = bucket(job) === "done";
+  const need = callToAction(job);
   const reviews = Object.entries(job.reviews || {});
   return h("div", {
-      class: `card${S.selected === job.id ? " selected" : ""}`,
+      class: `card${S.selected === job.id ? " selected" : ""}${finished ? " finished" : ""}`,
+      role: "button",
+      tabindex: "0",
       onclick: () => selectJob(job.id),
+      onkeydown: (e) => { if (e.key === "Enter" && e.target === e.currentTarget) selectJob(job.id); },
     },
-    h("div", { class: "line1" }, h("span", { class: "id" }, `#${job.issue} · ${job.id}`), h("span", { style: "flex:1" }), stagePill(job)),
+    h("div", { class: "line1" },
+      h("span", { class: "id", title: job.id }, `#${job.issue}`),
+      job.pr_url ? h("a", { class: "pr", href: job.pr_url, target: "_blank", rel: "noopener",
+        onclick: (e) => e.stopPropagation() }, `PR #${job.pr} ↗`) : null,
+      h("span", { class: "spacer" }),
+      stagePill(job)),
     h("div", { class: "title", title: job.title }, job.title),
+    finished ? null : track(job),
+    need ? h("div", { class: `cta ${need.tone}`, title: need.why || null }, need.text,
+      need.why ? h("span", { class: "why" }, need.why) : null) : null,
     h("div", { class: "meta" },
       job.round ? h("span", {}, `round ${job.round}/${job.round_limit}`) : null,
-      job.intake && job.intake.risk ? h("span", { class: "pill" }, `${job.intake.risk} risk`) : null,
-      job.gate ? verdictPill("gate", job.gate) : null,
-      reviews.map(([r, v]) => verdictPill(r, v)),
+      job.intake && job.intake.risk && !finished ? h("span", { class: "pill" }, `${job.intake.risk} risk`) : null,
+      job.gate && !finished ? verdictPill("gate", job.gate) : null,
+      finished ? null : reviews.map(([r, v]) => verdictPill(r, v)),
       h("span", { class: "spacer" }),
       h("span", {}, fmtUSD(job.totals.cost_usd)),
       h("span", {}, "·"),
-      since(job.started, job.ended),
-    ),
-    job.error && RUNNING.includes(job.stage) ? h("div", { class: "err", title: job.error }, job.error) : null,
+      since(job.started, job.ended)),
   );
+}
+
+function issueCard(issue) {
+  return h("div", { class: "card issue" },
+    h("div", { class: "line1" },
+      h("span", { class: "id" }, `#${issue.number}`),
+      issue.author ? h("span", { class: "by" }, `@${issue.author}`) : null,
+      h("span", { class: "spacer" }),
+      h("button", {
+        class: "small",
+        onclick: (e) => act(e.currentTarget, async () => {
+          const job = await api("POST", `/api/issues/${issue.number}/run`);
+          if (S.selected) selectJob(job.id);  // on the board, the new card just appears under Running
+        }),
+      }, "Run")),
+    h("a", { class: "title", href: issue.url, target: "_blank", rel: "noopener", title: issue.title }, issue.title));
+}
+
+// What an empty Queue says: it depends on whether the issues have been read from GitHub yet.
+function queueEmpty() {
+  if (S.state && S.state.issues_at) return "No new issues.";
+  return S.queueLoad === "failed" ? "Couldn't load issues. Press Refresh queue to try again." : "Loading issues from GitHub…";
+}
+
+const cardsFor = (key, items) => (key === "queue" ? items.map(issueCard) : items.slice(0, key === "done" ? 30 : undefined).map(jobCard));
+
+// The front page: one column per bucket. Columns are built once so each keeps its scroll position.
+function renderKanban(groups) {
+  const root = $("kanban");
+  if (!root.children.length) {
+    fill(root, COLUMNS.map((c) => h("section", { class: `column ${c.key}`, dataset: { col: c.key } },
+      h("header", { class: "column-head" },
+        h("i", { class: "dot" }), h("h2", {}, c.title), h("span", { class: "count" }), h("span", { class: "caption" })),
+      h("div", { class: "column-body" }))));
+  }
+  const st = S.state;
+  const captions = st ? {
+    queue: `label “${st.config.labels.queue}”`,
+    running: `${Object.values(S.jobs).filter((j) => RUNNING.includes(j.stage)).length}/${st.config.concurrency} slots`,
+    done: groups.done.length ? fmtUSD(groups.done.reduce((a, j) => a + j.totals.cost_usd, 0)) : "",
+  } : {};
+  for (const c of COLUMNS) {
+    const col = root.querySelector(`[data-col="${c.key}"]`);
+    const items = groups[c.key];
+    col.querySelector(".count").textContent = items.length;
+    col.querySelector(".caption").textContent = captions[c.key] || "";
+    const empty = c.key === "queue" ? queueEmpty() : c.empty;
+    fill(col.querySelector(".column-body"), items.length ? cardsFor(c.key, items) : h("div", { class: "none" }, empty));
+  }
+}
+
+// The job view's side list: the same buckets, stacked, most urgent first.
+function renderRail(groups) {
+  const group = (key) => {
+    const c = COLUMNS.find((col) => col.key === key);
+    const items = groups[key];
+    return h("section", { class: "group" }, h("h2", {}, h("span", {}, c.title), h("span", {}, items.length)),
+      items.length ? cardsFor(key, items) : h("div", { class: "fine" }, key === "queue" ? queueEmpty() : c.empty));
+  };
+  const board = $("board");
+  const scroll = board.scrollTop;
+  fill(board, h("a", { class: "back", href: "#/" }, "← Board"),
+    group("running"), group("waiting"), group("queue"), groups.done.length ? group("done") : null);
+  board.scrollTop = scroll;
 }
 
 function renderBoard() {
   renderStats();
-  const jobs = Object.values(S.jobs).sort((a, b) => a.id.localeCompare(b.id));
-  const running = jobs.filter((j) => RUNNING.includes(j.stage));
-  const waiting = jobs.filter((j) => WAITING.includes(j.stage));
-  const done = jobs.filter((j) => j.stage === "merged" || j.stage === "rejected").reverse();
-  const queued = S.issues.filter((i) => !i.job);
-
-  const group = (title, items, extra) =>
-    h("section", { class: "group" }, h("h2", {}, h("span", {}, title), h("span", {}, items.length)), extra || items);
-
-  const issueRow = (i) =>
-    h("div", { class: "issue-row" },
-      h("span", { class: "num" }, `#${i.number}`),
-      h("a", { class: "title", href: i.url, target: "_blank", rel: "noopener", title: i.title }, i.title),
-      h("button", {
-        class: "small",
-        onclick: (e) => act(e.currentTarget, async () => {
-          const job = await api("POST", `/api/issues/${i.number}/run`);
-          selectJob(job.id);
-        }),
-      }, "Run"),
-    );
-
-  const board = $("board");
-  const scroll = board.scrollTop;
-  fill(board, [
-    group("Running", running, running.length ? running.map(jobCard) : h("div", { class: "fine" }, "Nothing running.")),
-    group("Waiting on you", waiting, waiting.length ? waiting.map(jobCard) : h("div", { class: "fine" }, "Nothing waiting.")),
-    group(`Queue · label “${S.state ? S.state.config.labels.queue : "factory"}”`, queued,
-      queued.length ? queued.map(issueRow)
-        : h("div", { class: "fine" }, S.state && S.state.issues_at ? "No new issues." : "Press Refresh queue to load issues.")),
-    done.length ? group("Done", done, done.slice(0, 30).map(jobCard)) : null,
-  ].filter(Boolean));
-  board.scrollTop = scroll;
+  if (S.selected) renderRail(grouped());
+  else renderKanban(grouped());
 }
 
 // ---- detail ----------------------------------------------------------------------
 
+// The address says which view is showing: #/ is the board, #/job/<id> is one job.
 function selectJob(id) {
+  location.hash = id ? `#/job/${encodeURIComponent(id)}` : "#/";
+}
+
+function route() {
+  const m = location.hash.match(/^#\/job\/([^/]+)$/);
+  let id = null;
+  try {
+    id = m ? decodeURIComponent(m[1]) : null;
+  } catch {
+    id = null;
+  }
+  document.body.dataset.view = id ? "job" : "board";
   if (S.selected !== id) {
     S.selected = id;
     S.run = null;
@@ -206,13 +331,14 @@ function buildDetail() {
   const job = S.jobs[S.selected];
   const detail = $("detail");
   if (!job) {
-    fill(detail, h("div", { class: "empty" }, "Select a job to watch its agents work, or press ", h("b", {}, "Run queue"), "."));
+    fill(detail, h("div", { class: "empty" }, S.state ? "There is no job with that id. " : "Loading… ",
+      h("a", { href: "#/" }, "Back to the board")));
     return;
   }
   const tabs = ["live", "files", "usage", "activity"];
-  fill(detail, 
+  fill(detail,
     h("div", { class: "detail-head" },
-      h("div", { id: "d-title" }), h("div", { id: "d-kpis", class: "kpis" }),
+      h("div", { id: "d-title" }), h("div", { id: "d-track" }), h("div", { id: "d-kpis", class: "kpis" }),
       h("div", { id: "d-banner" }), h("div", { id: "d-actions", class: "actions" })),
     h("nav", { class: "tabs" }, tabs.map((t) =>
       h("button", { class: `tab${S.tab === t ? " active" : ""}`, dataset: { tab: t }, onclick: () => setTab(t) },
@@ -240,6 +366,7 @@ function renderDetail(full) {
       job.pr_url ? h("a", { href: job.pr_url, target: "_blank", rel: "noopener" }, `PR #${job.pr} ↗`) : null,
       h("span", {}, job.branch)),
   );
+  fill($("d-track"), track(job, true));
   const t = job.totals;
   const agentRuns = job.runs.filter((r) => r.kind === "agent").length;
   fill($("d-kpis"), 
@@ -524,7 +651,8 @@ function onEvent(evt) {
     S.jobs = Object.fromEntries(evt.state.jobs.map((j) => [j.id, j]));
     S.issues = evt.state.issues;
     renderBoard();
-    if (S.selected && S.jobs[S.selected]) renderDetail(false);
+    if (S.selected && !$("d-title")) buildDetail();  // opened on a job's address before the state arrived
+    else if (S.selected && S.jobs[S.selected]) renderDetail(false);
   } else if (evt.type === "job") {
     const prev = S.jobs[evt.job.id];
     S.jobs[evt.job.id] = evt.job;
@@ -572,9 +700,20 @@ $("run-queue").addEventListener("click", (e) => act(e.currentTarget, async () =>
   await api("POST", "/api/queue/run");  // the event stream carries the new state
   toast("Draining the queue.", "info");
 }));
-$("refresh").addEventListener("click", (e) => act(e.currentTarget, async () => {
-  await api("POST", "/api/queue/refresh");
-}));
+async function refreshQueue() {
+  S.queueLoad = "loading";
+  renderBoard();
+  try {
+    await api("POST", "/api/queue/refresh");  // the event stream carries the new issues
+    S.queueLoad = "ok";
+  } catch (e) {
+    S.queueLoad = "failed";
+    renderBoard();
+    throw e;
+  }
+}
+
+$("refresh").addEventListener("click", (e) => act(e.currentTarget, refreshQueue));
 
 setInterval(() => {
   document.querySelectorAll(".elapsed").forEach((el) => {
@@ -582,4 +721,12 @@ setInterval(() => {
   });
 }, 1000);
 
+window.addEventListener("hashchange", route);
+document.addEventListener("keydown", (e) => {
+  const typing = /^(TEXTAREA|INPUT|SELECT)$/.test(document.activeElement.tagName);
+  if (e.key === "Escape" && S.selected && !typing) selectJob(null);
+});
+
+route();
 connect();
+act($("refresh"), refreshQueue);  // load the queue from GitHub on every page load (not on reconnects)

@@ -137,6 +137,44 @@ def test_server_refuses_cross_origin_and_non_json(sandbox):
         assert client.get("/static/app.js").status_code == 200
 
 
+def test_page_load_refresh_reads_queue_without_starting_jobs(sandbox):
+    sandbox.add_issue(1, "Add a feature file")
+    app = create_app(sandbox.factory())
+    with TestClient(app, base_url="http://localhost:8765") as client:
+        assert client.get("/").status_code == 200
+        state = client.get("/api/state").json()
+        assert state["issues_at"] is None and state["issues"] == []
+        r = client.post("/api/queue/refresh", json={})
+        assert r.status_code == 200
+        state = r.json()
+        assert [i["number"] for i in state["issues"]] == [1] and state["issues_at"]
+        assert state["jobs"] == [] and state["draining"] is False
+
+
+def test_page_load_refresh_failure_keeps_cached_queue(sandbox):
+    sandbox.add_issue(1, "Add a feature file")
+    app = create_app(sandbox.factory())
+    with TestClient(app, base_url="http://localhost:8765", raise_server_exceptions=False) as client:
+        issues_at = client.post("/api/queue/refresh", json={}).json()["issues_at"]
+        sandbox.set_offline(True)
+        r = client.post("/api/queue/refresh", json={})
+        assert r.status_code == 500 and "offline" in r.json()["error"]
+        state = client.get("/api/state").json()
+        assert [i["number"] for i in state["issues"]] == [1] and state["issues_at"] == issues_at
+
+
+def test_app_js_refreshes_queue_on_load():
+    from importlib import resources
+    js = resources.files("software_factory").joinpath("static/app.js").read_text()
+    assert "Press Refresh queue to load issues." not in js
+    assert "Loading issues from GitHub" in js
+    lines = js.splitlines()
+    start = lines.index("connect();")
+    assert any(line.startswith('act($("refresh"), refreshQueue)') for line in lines[start + 1:])
+    onopen = [line for line in lines if "es.onopen" in line or "es.onerror" in line]
+    assert onopen and not any("refresh" in line.lower() for line in onopen)
+
+
 async def test_server_serves_job_files_and_run_logs(sandbox):
     sandbox.add_issue(1, "Add a feature file")
     f = sandbox.factory()
@@ -182,6 +220,7 @@ def test_init_scaffolds_a_python_repo(tmp_path, monkeypatch):
     assert cli.main(["init", "--no-labels"]) == 0
     assert (repo / "factory" / "checks.sh").read_text() == "custom"
     assert (repo / ".gitignore").read_text().count("/factory/jobs/") == 1
+    assert (repo / ".gitignore").read_text().count("/factory/replays/") == 1
 
 
 def test_permission_mode_is_configurable(sandbox):

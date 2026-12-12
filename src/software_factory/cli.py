@@ -1,4 +1,4 @@
-"""`factory` command line: init, serve, status, doctor, token."""
+"""`factory` command line: init, serve, status, replay, doctor, token."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from .config import (MIN_WATCH_INTERVAL, Config, ConfigError, Paths, check_escal
 from .roles import ROLES
 from .sandbox import Sandbox
 
-GITIGNORE = ("/factory/jobs/", "/.worktrees/")
+GITIGNORE = ("/factory/jobs/", "/factory/replays/", "/.worktrees/")
 LABELS = {
     "queue": ("5319E7", "Build this with the software factory"),
     "needs_info": ("FBCA04", "The software factory asked the author a question"),
@@ -213,6 +213,33 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_replay(args: argparse.Namespace) -> int:
+    import asyncio
+    import logging
+
+    from .replay import run_replay
+    from .store import Refused
+
+    config = load(find_repo(Path(args.repo) if args.repo else None))
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    log = logging.getLogger("software_factory")
+    log.addHandler(handler)
+    log.setLevel(logging.INFO)
+    try:
+        result = asyncio.run(run_replay(config, args.job_id))
+    except Refused as e:
+        print(f"factory: {e}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("factory: replay cancelled; its report.md is in factory/replays/", file=sys.stderr)
+        return 130
+    finally:
+        log.removeHandler(handler)
+    print(result.report, end="")
+    return result.exit_code
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     repo = find_repo(Path(args.repo) if args.repo else None)
     ok = True
@@ -241,8 +268,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     check(f"origin/{config.base} exists",
           _out(["git", "ls-remote", "--exit-code", "--heads", "origin", config.base], repo) is not None)
     check("factory/checks.sh", config.paths.checks.exists())
-    ignored = _out(["git", "check-ignore", "factory/jobs/x", ".worktrees/x"], repo)
-    check("runtime state gitignored", bool(ignored) and len(ignored.splitlines()) == 2)
+    ignored = _out(["git", "check-ignore", "factory/jobs/x", "factory/replays/x", ".worktrees/x"], repo)
+    check("runtime state gitignored", bool(ignored) and len(ignored.splitlines()) == 3)
     mcp = config.data.get("mcp", {})
     if mcp.get("config") or mcp.get("tools"):
         try:
@@ -322,6 +349,16 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("status", help="print jobs, stages and cost")
     p.add_argument("--repo")
     p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("replay", help="re-run a past job's issue from its starting commit and compare the two runs",
+                       description="Re-runs a past job's issue.md through intake → approve, starting from the "
+                                   "commit the job started from (its base_sha), with the current prompts and config. "
+                                   "It writes nothing to GitHub and pushes nothing: would-be GitHub writes go to "
+                                   "factory/replays/<job-id>-<n>/skipped.jsonl. Prints, and saves as report.md, "
+                                   "a table comparing the replay with the original.")
+    p.add_argument("job_id", help="the job to replay, e.g. 004-add-a-feature")
+    p.add_argument("--repo", help="repository path (default: the current one)")
+    p.set_defaults(func=cmd_replay)
 
     p = sub.add_parser("doctor", help="check the prerequisites")
     p.add_argument("--repo")

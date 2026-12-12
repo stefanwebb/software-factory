@@ -6,4 +6,5 @@ dist/
 
 # software factory runtime state
 /factory/jobs/
+/factory/replays/
 /.worktrees/

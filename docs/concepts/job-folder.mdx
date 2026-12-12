@@ -60,6 +60,11 @@ change. The important fields:
 <ResponseField name="stage" type="string">
   The current stage. See [The pipeline](/concepts/pipeline).
 </ResponseField>
+<ResponseField name="base_sha" type="string | null">
+  The full SHA of the commit the job's worktree was created from (`origin/<base>` at intake), set when intake
+  accepts. [`factory replay`](/reference/cli#factory-replay) starts from it. Jobs from before it was recorded don't
+  have it, and can't be replayed.
+</ResponseField>
 <ResponseField name="round / round_limit" type="number">
   The current round and the last allowed round. Feedback raises the limit.
 </ResponseField>
