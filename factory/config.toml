@@ -18,7 +18,7 @@ merge_method = "squash"
 # When true, an APPROVE from the approver syncs the branch with the base,
 # re-runs the gate and merges the PR. When false, the PR is marked ready and
 # labelled for you to merge.
-auto_merge = false
+auto_merge = true
 
 # Files no job may modify or delete (fnmatch patterns; `*` also matches `/`).
 # The gate fails a branch that touches one. Adding new files is fine.
