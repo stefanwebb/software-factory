@@ -72,6 +72,15 @@ flowchart TB
     checking the branch: right branch, clean tree, at least one commit, and no
     commit containing the agents' login token. Every GitHub call goes through
     `gh` with bodies on stdin, so PR and issue text never reaches a command line.
+
+    An agent's answer can't carry the token out either. Every exact copy of it
+    in a run's structured output or error is replaced with `[redacted]` before
+    it reaches the job folder, `job.json`, GitHub or the UI. Every comment, PR
+    title and PR description is checked again just before it's sent. When a run's
+    output held the token, the job's activity log names the run, a notice pops
+    up, and the job view shows a banner telling you to revoke the token
+    (`claude setup-token`, then `factory token`). The job isn't escalated: it
+    carries on with the redacted text.
   </Accordion>
   <Accordion title="The judge can't be edited by the judged" icon="scale-balanced">
     The gate runs the main checkout's `factory/checks.sh`, not the branch's.
@@ -105,7 +114,14 @@ Be clear-eyed about what isn't covered:
   through `gh`. It runs only its own code and git, never agent-written code.
 - **Agents see their own login token**, and could send it to an allowed host.
   The token only works against Anthropic's API. The orchestrator refuses
-  to push commits containing it verbatim, but an encoded copy wouldn't be caught.
+  to push commits containing it verbatim, and redacts it from agent output and
+  everything sent to GitHub. Matching is exact only: an encoded, split or
+  truncated copy wouldn't be caught. Only the agents' login (or API key) is
+  looked for, not other kinds of secret. The raw run logs (`runs/*.jsonl`) keep
+  the token as the agent wrote it, on your local disk. The UI hides it when it
+  shows a run's log, but the job's file route (`/api/jobs/<id>/files/runs/…`)
+  serves the raw file, token included. Keep that in mind before serving on a
+  non-local `--host`.
 - **The builder can rewrite local git refs** other than its branch's, since it
   writes the shared git object and ref store. Only the job branch is ever pushed.
 - **A sandbox isn't a VM.** It shares the kernel, and reads outside your home

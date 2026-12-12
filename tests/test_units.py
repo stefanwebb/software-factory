@@ -352,6 +352,44 @@ def test_app_js_issue_card_shows_blocked_reason_as_text():
     assert "innerHTML" not in body
 
 
+def test_redact_data():
+    from software_factory.sandbox import redact, redact_data
+    secret = "s3cret-token-value"
+    assert redact(f"a {secret} b {secret}", [secret]) == "a [redacted] b [redacted]"
+    clean = {"summary": ["fine"], "n": 3, "nested": [{"x": "ok"}]}
+    assert redact_data(clean, [secret]) == (clean, False) and redact_data(clean, [secret])[0] is clean
+    dirty = {"summary": ["fine", f"saw {secret}"], "acceptance": [{"evidence": secret, "met": True}], secret: 1}
+    assert redact_data(dirty, []) == (dirty, False) and redact_data(dirty, [])[0] is dirty
+    out, changed = redact_data(dirty, [secret])
+    assert changed and out == {"summary": ["fine", "saw [redacted]"], "acceptance": [{"evidence": "[redacted]",
+                                                                                     "met": True}], secret: 1}
+    assert dirty["summary"][1] == f"saw {secret}"  # the input is left alone
+    assert redact_data(f"x{secret}", [secret]) == ("x[redacted]", True)
+
+
+async def test_github_redacts_writes(sandbox):
+    from conftest import FAKE_BIN
+    secret = "s3cret-token-value"
+    gh = github.GitHub(sandbox.repo, str(FAKE_BIN / "gh"))
+    gh.secrets = lambda: [secret]
+    sandbox.add_issue(1, "An issue")
+    clean = "Line one\n\n  `code` — ünïcode\n"
+    await gh.comment_issue(1, clean)
+    await gh.comment_issue(1, f"held {secret}", marker=False)
+    pr = await gh.create_pr("main", "some-branch", f"Title {secret}", clean)
+    await gh.comment_pr(pr["number"], f"see {secret}")
+    state = sandbox.gh()
+    comments = state["issues"]["1"]["comments"]
+    assert comments[0]["body"] == f"{github.MARKER}\n{clean}"
+    assert comments[1]["body"] == "held [redacted]"
+    created = state["prs"][str(pr["number"])]
+    assert created["title"] == "Title [redacted]" and created["body"] == clean
+    assert created["comments"][0]["body"] == f"{github.MARKER}\nsee [redacted]"
+    await gh.edit_pr_body(pr["number"], f"body {secret}")
+    assert sandbox.gh()["prs"][str(pr["number"])]["body"] == "body [redacted]"
+    assert secret not in sandbox.gh_state.read_text()
+
+
 async def test_server_serves_job_files_and_run_logs(sandbox):
     sandbox.add_issue(1, "Add a feature file")
     f = sandbox.factory()
