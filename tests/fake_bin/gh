@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
-"""A stand-in for the `gh` commands the factory uses, backed by $FAKE_GH_STATE (JSON)."""
-import json, os, sys
+"""A stand-in for the `gh` commands the factory uses, backed by $FAKE_GH_STATE (JSON).
+
+`pr merge` also fast-forwards the base branch on `origin` to the PR's pushed head.
+"""
+import json, os, subprocess, sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 path = Path(os.environ["FAKE_GH_STATE"])
 state = json.loads(path.read_text())
 args = sys.argv[1:]
+state.setdefault("calls", []).append(args)
+path.write_text(json.dumps(state, indent=1))
+if state.get("offline"):
+    print("fake gh: offline", file=sys.stderr)
+    sys.exit(1)
 
 def opt(name, default=None):
     return args[args.index(name) + 1] if name in args else default
@@ -113,6 +121,9 @@ elif group == "pr":
                                    "createdAt": stamp()})
         elif cmd == "merge":
             pr["state"], pr["merge_method"] = "MERGED", [a for a in args[3:] if a.startswith("--")][0]
+            # Land the pushed head on the base (a fast-forward stands in for GitHub's merge).
+            subprocess.run(["git", "push", "-q", "origin", f"refs/remotes/origin/{pr['head']}:refs/heads/{pr['base']}"],
+                           capture_output=True)
             for issue in state["issues"].values():
                 if f"Closes #{issue['number']}" in pr["body"]:
                     issue["state"] = "CLOSED"

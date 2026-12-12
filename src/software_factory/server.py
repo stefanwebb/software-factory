@@ -40,6 +40,7 @@ def create_app(factory: Factory) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         factory.startup()
+        factory.start_watch()
         yield
         await factory.shutdown()
 

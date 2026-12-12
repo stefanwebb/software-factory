@@ -16,7 +16,9 @@
 
 Stages: `intake → spec → build → gate → review → approve → (merging) → merged`,
 plus the waiting stages `needs-info`, `needs-human`, `approved`, `cancelled`
-and the terminal `rejected`. The legal moves are `TRANSITIONS` in `store.py`.
+and the terminal `rejected`. A merge conflict with the base sends `merging`
+back to `build` once, for the builder to resolve it. The legal moves are
+`TRANSITIONS` in `store.py`.
 
 ## Decisions
 
@@ -66,7 +68,7 @@ action is decided up front or by a classifier. Three layers:
    classifier approve or deny each action that isn't pre-approved; `dontAsk`
    denies it. Pre-approved in both: read-only tools, and for the builder,
    `Edit`/`Write` scoped to its worktree (`Edit(//abs/worktree/**)`), git
-   add/commit/restore/rm/mv, `checks.sh` and `builder_bash`.
+   add/commit/restore/rm/mv/merge, `checks.sh` and `builder_bash`.
 
 Denials are reported in `permission_denials` and shown on the run in the UI.
 Strict allowlists turned out to cost turns: agents tried shell one-liners,
@@ -150,12 +152,60 @@ while a job runs is read when it next stops. A PR merged on GitHub at any
 point ends its job on the next queue refresh; a PR closed without merging
 ends it as `rejected`, without commenting.
 
+When the sync with the base hits a merge conflict, the job doesn't go
+straight to a human: the builder gets one `conflict` round to merge
+`origin/<base>` and resolve it, and that round goes through gate, review and
+approve like any other. It runs even if the rounds are used up, but grants no
+more. A second conflict, a BLOCKED builder, or a failure with no rounds left
+goes to `needs-human`. Feedback or the Merge button give the job a fresh
+conflict round.
+
+**Some paths always need a human.** `escalate_paths` lists files (CI config,
+lockfiles, Dockerfiles, migrations by default) whose change the orchestrator
+sends to `needs-human` at the approve step, whatever the approver decides and
+even with `auto_merge`. Whether a branch touches such a file is a fact, so
+Python checks it after the approver runs, with rename detection off so a file
+moved in or out still counts; the approver's judgement covers what a path
+can't express. The forced `decision.md` lists the matching files under
+`## For the human` and keeps the approver's own decision under
+`## Approver's view`. Unlike `protected_paths`, these files may change: the
+gate passes them and only the merge waits for a person.
+
 **Restarts and failures.** Jobs in a running stage when the server stops are
 marked interrupted. A step that fails (agent error, budget cap, git refusal)
 leaves the job in its stage with `error` set, and **Resume** reruns that
 step. Review resumes only the reviewers whose file is missing. Cancel kills
 the job's process group and parks it as `cancelled`, remembering where to
 resume.
+
+**Watch mode.** Off by default. With `[watch] interval` or `factory serve
+--watch [SECONDS]`, one background task runs a tick at startup and then every
+interval after the last tick finished. A tick is Run queue's `_fill` under the
+same lock, so it refreshes the queue, notices PRs merged on GitHub, reopens
+`needs-info` jobs whose author replied and starts new jobs up to
+`concurrency`. Unlike Run queue, a tick never restarts a job with `error` set,
+including jobs marked interrupted at startup: a timer that retried failures
+would keep paying for a broken job, so only a human's Resume or Run queue
+retries one. Ticks don't touch `draining` or `drain_failed`. The interval is a
+whole number of seconds, at least 30, so the factory doesn't hammer GitHub;
+anything else is refused at startup rather than adjusted. A tick that fails
+(no network, `gh` logged out) becomes a notice in the UI, and the next tick
+runs as usual.
+
+**Replay measures a change against a past job.** Every job records the
+commit its worktree started from (`base_sha`). `factory replay <job>` re-runs
+that job's `issue.md` from `base_sha` with today's prompts and config, then
+writes a report comparing the two runs. A replay must never push, merge or
+touch GitHub, but it should exercise the same pipeline code as a real job. So
+isolation comes from stand-ins, not `if replay` checks in the steps:
+`ReplayFactory` (`replay.py`) overrides small `Factory` hooks (the job folder,
+`base_ref`, worktree creation, push, remote-branch deletion, merge), and a
+`RecordingGitHub` writes every would-be GitHub write to `skipped.jsonl`. Its
+low-level `_gh` raises, so a call nobody thought of fails loudly instead of
+reaching GitHub. Comparisons that real jobs make against `origin/<base>`
+(commits ahead, protected paths, the leak scan, the agents' base line) go
+through `base_ref`, which for a replay is `base_sha`, because `origin/<base>`
+has moved on since the original ran.
 
 ## Guardrails
 

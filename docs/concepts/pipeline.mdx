@@ -36,6 +36,7 @@ stateDiagram-v2
     approve --> approved: APPROVE
     approve --> merging: APPROVE + auto_merge
     approve --> needs_human: ESCALATE
+    approve --> needs_human: branch touches escalate_paths
 
     approved --> merging: you press Merge
     approved --> build: your feedback
@@ -43,7 +44,8 @@ stateDiagram-v2
     needs_human --> build: your feedback
     needs_human --> rejected: you reject
     merging --> merged: synced, gate PASS, merged
-    merging --> needs_human: conflict or gate FAIL
+    merging --> build: conflict (once)
+    merging --> needs_human: second conflict or gate FAIL
 
     merged --> [*]
     rejected --> [*]
@@ -135,11 +137,21 @@ A few more moves aren't drawn, to keep the diagram readable:
 
     With `auto_merge = false` (the default), APPROVE marks the PR ready,
     labels the issue `factory:approved` and leaves the merge to you.
+
+    After the approver runs, the orchestrator checks the branch's changed
+    files against `escalate_paths` (CI config, lockfiles, Dockerfiles and
+    migrations by default). If any match, the job goes to `needs-human`
+    whatever the approver decided, even with `auto_merge = true`.
+    `decision.md` says the escalation was forced by configuration, lists the
+    files and keeps the approver's own assessment under "Approver's view".
   </Accordion>
   <Accordion title="merging: land it safely" icon="code-merge">
     Reached by pressing **Merge** in the UI, or automatically with
     `auto_merge = true`. The orchestrator merges the latest base branch into the
-    job branch. A conflict sends the job to `needs-human`. Otherwise it runs the gate
+    job branch. The first merge conflict sends the job back to `build` for one
+    `conflict` round, in which the builder merges `origin/<base>` and resolves
+    it; that round then goes through gate, review and approve as usual. A
+    second conflict sends the job to `needs-human`. Otherwise it runs the gate
     again (`merge-checks.md`), and if that passes it pushes, marks the PR
     ready and merges it with your `merge_method`. Then it removes the labels,
     deletes the remote branch and cleans up the worktree.
@@ -156,6 +168,11 @@ and sends that job back to intake. Like **Refresh queue**, it checks each
 `needs-human` or `approved` job's PR for new feedback from you and starts a
 round for it, and ends jobs whose PR was merged or closed on GitHub. A job
 that stopped with an error isn't retried during the same drain.
+
+**Watch mode** (`[watch] interval` or `factory serve --watch`) does the same
+on a timer, so labelling an issue `factory` is enough to start it. A watch
+check never restarts a job that stopped with an error or was interrupted by a
+restart; those wait for **Resume**.
 
 To start one issue on its own, press **Run** next to it in the queue, or
 `POST /api/issues/<n>/run`.

@@ -89,3 +89,14 @@ def test_doctor_reports_the_mcp_config(sandbox, capsys, monkeypatch):
     cfg.write_text(cfg.read_text().replace('builder = ["mcp__docs"]', 'builder = ["mcp__gone"]'))
     cli.main(["doctor", "--repo", str(sandbox.repo)])
     assert "FAIL  [mcp] config: [mcp.tools] names servers that aren't in mcp.json: gone" in capsys.readouterr().out
+
+
+def test_doctor_validates_escalate_paths(sandbox, capsys, monkeypatch):
+    monkeypatch.setenv("FACTORY_SRT", "/nonexistent/srt")  # keep the sandbox self-test out of this
+    cfg = sandbox.repo / "factory" / "config.toml"
+    cli.main(["doctor", "--repo", str(sandbox.repo)])
+    assert "ok    escalate_paths: " in capsys.readouterr().out
+    # A top-level key has to come before the config's first [table].
+    cfg.write_text('escalate_paths = "uv.lock"\n' + cfg.read_text())
+    assert cli.main(["doctor", "--repo", str(sandbox.repo)]) != 0
+    assert "FAIL  escalate_paths: escalate_paths must be a list of strings" in capsys.readouterr().out

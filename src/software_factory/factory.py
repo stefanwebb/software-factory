@@ -1,8 +1,8 @@
 """The orchestrator: drives every job through the pipeline.
 
     intake → spec → build → gate → review → approve → (merging) → merged
-                     ▲        │FAIL     │CHANGES
-                     └────────┴─────────┘   at most `max_rounds` rounds
+                     ▲        │FAIL     │CHANGES           │conflict (once)
+                     └────────┴─────────┴──────────────────┘   at most `max_rounds` rounds
 
 Each agent step is one headless `claude -p` run (see claude.py), inside the
 sandbox runtime when [sandbox] is on (see sandbox.py). The gate, pushing, the
@@ -13,6 +13,7 @@ factory/jobs/<job-id>/, so the server can stop and resume.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -25,7 +26,8 @@ from typing import Any, Callable
 from . import costs, gitops, roles
 from .bus import Bus
 from .claude import AgentError, RunOutcome, run_agent, view
-from .config import Config
+from .config import Config, check_watch_interval
+from .gate import escalated_paths
 from .gate import gate as run_gate
 from .github import GitHub, issue_markdown, pr_feedback, pr_feedback_markdown, replied_since_question
 from .sandbox import Launch, Sandbox
@@ -36,6 +38,20 @@ log = logging.getLogger("software_factory")
 PORT_OFFSETS = {"builder": 0, "reviewer-ux": 1, "reviewer-ui": 2}
 
 
+def _conflict_reason(reason: dict) -> dict | None:
+    """The merge-conflict build reason behind `reason` (itself, or a fixup's previous), if any."""
+    if reason.get("kind") == "conflict":
+        return reason
+    previous = reason.get("previous") or {}
+    return previous if previous.get("kind") == "conflict" else None
+
+
+def _conflict_md(c: dict) -> str:
+    """A conflict's paths as bullets, then git's output fenced."""
+    paths = "".join(f"- {p}\n" for p in c["paths"])
+    return (f"Conflicting paths:\n\n{paths}\n" if paths else "") + f"```\n{c['output']}\n```"
+
+
 def verdict_of(path: Path) -> str | None:
     if not path.exists():
         return None
@@ -44,8 +60,11 @@ def verdict_of(path: Path) -> str | None:
 
 
 class Factory:
-    def __init__(self, config: Config, gh: GitHub | None = None):
+    def __init__(self, config: Config, gh: GitHub | None = None, watch: int | None = None):
         self.config = config
+        self.watch_interval = config.watch_interval if watch is None else check_watch_interval(watch)
+        self.watcher: asyncio.Task | None = None
+        self.watch_sleep = asyncio.sleep
         self.paths = config.paths
         self.store = Store(config)
         self.gh = gh or GitHub(self.paths.repo)
@@ -85,7 +104,7 @@ class Factory:
         return {
             "repo": str(self.paths.repo),
             "config": {k: self.config[k] for k in ("concurrency", "max_rounds", "base_branch", "auto_merge")}
-                      | {"labels": self.config.labels, "sandbox": self.sandbox.enabled},
+                      | {"labels": self.config.labels, "sandbox": self.sandbox.enabled, "watch": self.watch_interval},
             "jobs": [self.public(j) for j in jobs],
             "issues": self.issues,
             "issues_at": self.issues_at,
@@ -108,7 +127,14 @@ class Factory:
         self.bus.publish({"type": "notice", "level": level, "text": text})
 
     def job_dir(self, job: dict) -> Path:
-        return self.paths.job_dir(job["id"])
+        return self.store.dir(job["id"])
+
+    def base_ref(self, job: dict) -> str:
+        """What the job's branch is compared with: commits ahead, changed files, the leak scan."""
+        return f"origin/{job['base']}"
+
+    def base_line(self, job: dict) -> str:
+        return f"Base branch: origin/{job['base']}"
 
     def round_dir(self, job: dict, n: int | None = None) -> Path:
         return self.job_dir(job) / f"round-{n or job['round']}"
@@ -148,17 +174,22 @@ class Factory:
         self._set_draining(True)
         await self._fill()
 
-    async def _fill(self) -> None:
+    async def _fill(self, watch: bool = False) -> None:
+        """Start what the queue allows. A watch tick (`watch`) never restarts a job that stopped with an
+        error, and leaves `draining` alone if the queue can't be read: retrying on a timer would spend
+        money on a broken job forever, so only a human's Resume or Run queue does that."""
         async with self.lock:
             try:
                 await self.refresh_issues()
                 operator = await self.gh.login()
             except Exception as e:  # noqa: BLE001 - surfaced to the UI
-                self._set_draining(False)
+                if not watch:
+                    self._set_draining(False)
                 self.notice(f"Couldn't read the queue: {e}")
                 return
             for job in self.store.running():
-                if job["id"] not in self.tasks and job["id"] not in self.drain_failed:
+                if (job["id"] not in self.tasks and job["id"] not in self.drain_failed
+                        and not (watch and job.get("error"))):
                     self._start(job)
             free = self.config.concurrency - len(self.store.running())
             for issue in self.issues:
@@ -184,6 +215,23 @@ class Factory:
     def _set_draining(self, value: bool) -> None:
         self.draining = value
         self.bus.publish({"type": "draining", "draining": value})
+
+    def start_watch(self) -> None:
+        """Start the watch loop, if watch mode is on and it isn't running yet."""
+        if not self.watch_interval or (self.watcher and not self.watcher.done()):
+            return
+        self.watcher = asyncio.create_task(self._watch(), name="watcher")
+
+    async def _watch(self) -> None:
+        while True:
+            await self.watch_tick()
+            await self.watch_sleep(self.watch_interval)
+
+    async def watch_tick(self) -> None:
+        try:
+            await self._fill(watch=True)
+        except Exception as e:  # noqa: BLE001 - surfaced to the UI; the loop goes on
+            self.notice(f"Watch: couldn't check the queue: {e}")
 
     async def run_issue(self, number: int) -> dict:
         async with self.lock:
@@ -253,7 +301,7 @@ class Factory:
             f"Job folder: {self.job_dir(job)}/",
             f"Working directory: {cwd}"
             + (f" (git worktree on branch {job['branch']})" if str(cwd) == job["worktree"] else " (read only)"),
-            f"Base branch: origin/{job['base']}",
+            self.base_line(job),
         ]
         if job["round"]:
             lines.append(f"Round: {job['round']} of {job['round_limit']}")
@@ -351,7 +399,7 @@ class Factory:
                 self.sandbox.check()
                 launch = self.sandbox.gate(self.job_dir(job), run["id"], Path(job["worktree"]))
                 emit({"type": "note", "text": f"$ srt --settings sandbox/{launch.settings.name} bash factory/checks.sh"})
-            verdict = await run_gate(self.config, job, self.round_dir(job), merge=merge,
+            verdict = await run_gate(self.config, job, self.round_dir(job), merge=merge, base_ref=self.base_ref(job),
                                      emit=lambda line: emit({"type": "stdout", "text": line}),
                                      procs=self.procs[job["id"]], launch=launch)
             run["status"], run["verdict"] = "ok", verdict
@@ -392,7 +440,7 @@ class Factory:
             job["reviewers"] = self.config.reviewers_for(out["risk"], out["surfaces"])
             await self.gh.comment_issue(n, f"### Factory intake: ACCEPT (risk {out['risk']}, surfaces: "
                                            f"{', '.join(out['surfaces']) or 'none'})\n\n{roles.issue_comment(out)}")
-            await gitops.create_worktree(self.paths.repo, Path(job["worktree"]), job["branch"], job["base"])
+            await self._create_worktree(job)
             move(job, "spec")
             self.note(job, f"intake ACCEPT, risk {out['risk']}; reviewers: "
                            + ", ".join(f"{r} ({m})" for r, m in job["reviewers"].items()))
@@ -433,9 +481,20 @@ class Factory:
         if kind == "feedback":
             return (f"Build round {n}: a human gave feedback after the job stopped. Read {reason['file']} in the "
                     "job folder, and decision.md for context. Address the feedback, run the checks, commit.")
+        if kind == "conflict":
+            base, paths = reason["base"], "\n".join(f"- {p}" for p in reason["paths"])
+            return (f"Build round {n}: merge conflict. The job branch conflicts with origin/{base} in:\n{paths}\n"
+                    f"Run `git merge origin/{base}` (the ref is already fetched; you can't reach GitHub). Resolve "
+                    "every conflict so that both this job's change and the base's changes survive, run "
+                    "`bash factory/checks.sh`, then commit the merge (e.g. `git commit --no-edit`) and leave a "
+                    "clean tree. If the two sides can't both be kept without a human decision, report BLOCKED.")
         if kind == "fixup":
             problems = "\n".join(f"- {p}" for p in reason["problems"])
-            return (f"Build round {n}: the factory can't take your last turn yet:\n{problems}\n"
+            merge = ""
+            if c := _conflict_reason(reason):
+                merge = (f"This round merges origin/{c['base']} (conflicts in {', '.join(c['paths'])}). If that "
+                         "merge is unfinished, complete it: resolve the conflicts, `git add` them, commit.\n")
+            return (f"Build round {n}: the factory can't take your last turn yet:\n{problems}\n{merge}"
                     "Fix exactly this (commit your work on the job branch, leave a clean tree), then report again.")
         return (f"Build round {n}: you're resuming after the factory was interrupted. Check `git status` and "
                 "`git log` to see how far you got, then finish this round's work and commit.")
@@ -458,8 +517,9 @@ class Factory:
                 # The session couldn't be resumed (e.g. its transcript is gone): start a fresh builder.
                 session = job["builder_session"] = str(uuid.uuid4())
                 self.note(job, f"couldn't resume the builder session ({e}); starting a new one")
+                fresh = _conflict_reason(reason) or {"kind": "resume"}
                 out = await self._agent(job, "build", "builder", self.config.model("builder"),
-                                        self._build_task(job, {"kind": "resume"}), worktree, session)
+                                        self._build_task(job, fresh), worktree, session)
 
         entries = job.setdefault("build_log", {})
         entries[str(job["round"])] = out["log"].strip()
@@ -468,7 +528,10 @@ class Factory:
         job["build_summary"] = out["summary"]
 
         if out["status"] == "BLOCKED":
-            self._escalate(job, "The builder is blocked:\n\n" + (out["blocked"].strip() or "(no reason given)"))
+            why = "The builder is blocked:\n\n" + (out["blocked"].strip() or "(no reason given)")
+            if c := _conflict_reason(reason):
+                why += f"\n\nThis was the round to resolve a merge conflict with {c['base']}.\n\n" + _conflict_md(c)
+            self._escalate(job, why)
             await self._to_needs_human(job)
             return
 
@@ -477,8 +540,8 @@ class Factory:
             problems.append(f"the worktree is on {branch!r}, not {job['branch']}")
         if dirty := await gitops.dirty(worktree):
             problems.append("uncommitted changes: " + ", ".join(line[3:] for line in dirty[:10]))
-        if await gitops.commits_ahead(worktree, job["base"]) == 0:
-            problems.append(f"no commits on top of origin/{job['base']}")
+        if await gitops.commits_ahead(worktree, self.base_ref(job)) == 0:
+            problems.append(f"no commits on top of {self.base_ref(job)}")
         if problems:
             if reason["kind"] == "fixup":
                 raise Refused("the builder's work still can't be pushed: " + "; ".join(problems))
@@ -486,10 +549,10 @@ class Factory:
             self.note(job, "builder left problems: " + "; ".join(problems))
             return
 
-        if leaks := await gitops.commits_containing(worktree, job["base"], self.sandbox.secrets()):
+        if leaks := await gitops.commits_containing(worktree, self.base_ref(job), self.sandbox.secrets()):
             raise Refused(f"not pushing: commit {', '.join(c[:7] for c in leaks)} contains the agents' Claude "
                           "login token. Rewrite the branch to remove it, and revoke the token.")
-        await gitops.push(worktree, job["branch"])
+        await self._push(job)
         if not job["pr"]:
             existing = await self.gh.find_pr(job["branch"])
             pr = existing or await self.gh.create_pr(job["base"], job["branch"], job["pr_title"] or job["title"],
@@ -563,6 +626,13 @@ class Factory:
     async def _approve(self, job: dict) -> None:
         out = await self._agent(job, "approve", "approver", self.config.model("approver"),
                                 f"Task: decide on PR #{job['pr']} after round {job['round']}.", Path(job["worktree"]))
+        hits = await escalated_paths(self.config, Path(job["worktree"]), self.base_ref(job))
+        if hits:
+            (self.job_dir(job) / "decision.md").write_text(roles.forced_decision_md(out, hits))
+            self.note(job, f"escalation forced by escalate_paths ({len(hits)} file{'s' if len(hits) != 1 else ''}); "
+                           f"approver said {out['decision']}")
+            await self._to_needs_human(job)
+            return
         (self.job_dir(job) / "decision.md").write_text(roles.decision_md(out))
         if out["decision"] == "ESCALATE":
             self.note(job, "approver ESCALATE")
@@ -586,8 +656,21 @@ class Factory:
             await self._mark_merged(job, "the PR was already merged")
             return
         conflict = await gitops.sync_with_base(worktree, job["base"])
+        if conflict and conflict.paths and not job.get("conflict_round_used"):
+            job["conflict_round_used"] = True
+            next_round(job)
+            job["round_limit"] = max(job["round_limit"], job["round"])
+            job["build_reason"] = {"kind": "conflict", "base": job["base"], "paths": conflict.paths,
+                                   "output": conflict.output.strip()[-3000:]}
+            move(job, "build")
+            shown = ", ".join(conflict.paths[:10]) + (", …" if len(conflict.paths) > 10 else "")
+            self.note(job, f"merge conflicts with {job['base']} in {shown}; "
+                           f"round {job['round']} for the builder to resolve it")
+            return
         if conflict:
-            self._escalate(job, f"The branch conflicts with {job['base']}:\n\n```\n{conflict.strip()[-3000:]}\n```")
+            again = "; the builder already had its conflict round" if conflict.paths else ""
+            self._escalate(job, f"The branch conflicts with {job['base']}{again}:\n\n"
+                                + _conflict_md({"paths": conflict.paths, "output": conflict.output.strip()[-3000:]}))
             await self._to_needs_human(job)
             return
         if await self._gate(job, merge=True) != "PASS":
@@ -595,7 +678,7 @@ class Factory:
                                 f"See round-{job['round']}/merge-checks.md.")
             await self._to_needs_human(job)
             return
-        await gitops.push(worktree, job["branch"])
+        await self._push(job)
         await self.gh.ready_pr(job["pr"])
         await self.gh.merge_pr(job["pr"], self.config["merge_method"])
         await self._mark_merged(job, f"merged PR #{job['pr']}")
@@ -634,7 +717,7 @@ class Factory:
         job["error"] = None
         self.note(job, why)
         await self._update_pr(job)
-        await gitops.delete_remote_branch(self.paths.repo, job["branch"])
+        await self._delete_remote_branch(job)
         await self._cleanup(job)
 
     async def _mark_closed(self, job: dict) -> None:
@@ -655,8 +738,22 @@ class Factory:
         move(job, "rejected")
         job["error"] = None
         self.note(job, f"PR #{job['pr']} was closed on GitHub without merging")
-        await gitops.delete_remote_branch(self.paths.repo, job["branch"])
+        await self._delete_remote_branch(job)
         await self._cleanup(job)
+
+    # ---- git side effects (a replay overrides these) ---------------------------------
+
+    async def _create_worktree(self, job: dict) -> None:
+        await gitops.create_worktree(self.paths.repo, Path(job["worktree"]), job["branch"], job["base"])
+        if not job.get("base_sha"):
+            job["base_sha"] = await gitops.head(Path(job["worktree"]))
+            self.save(job)
+
+    async def _push(self, job: dict) -> None:
+        await gitops.push(Path(job["worktree"]), job["branch"])
+
+    async def _delete_remote_branch(self, job: dict) -> None:
+        await gitops.delete_remote_branch(self.paths.repo, job["branch"])
 
     async def _cleanup(self, job: dict) -> None:
         await gitops.remove_worktree(self.paths.repo, Path(job["worktree"]), job["branch"])
@@ -706,6 +803,7 @@ class Factory:
         k = len(list(d.glob("feedback-*.md"))) + 1
         (d / f"feedback-{k}.md").write_text(render(k))
         job["round_limit"] = job["round"] + self.config.max_rounds
+        job["conflict_round_used"] = False
         next_round(job)
         if from_pr is not None:
             job.setdefault("pr_feedback_seen", []).extend(from_pr)
@@ -723,6 +821,7 @@ class Factory:
             raise Refused(f"{job_id} has no PR to merge")
         login = await self.gh.login()
         await self.gh.label_issue(job["issue"], remove=[self.config.labels["approved"]])
+        job["conflict_round_used"] = False
         move(job, "merging")
         self.note(job, f"merge of PR #{job['pr']} requested by @{login}")
         self._start(job)
@@ -761,7 +860,7 @@ class Factory:
                                                         labels["needs_human"], labels["approved"]])
         if job["pr"]:
             await self.gh.close_pr(job["pr"])
-            await gitops.delete_remote_branch(self.paths.repo, job["branch"])
+            await self._delete_remote_branch(job)
         move(job, "rejected")
         self.note(job, f"rejected by @{login}")
         await self._cleanup(job)
@@ -791,6 +890,11 @@ class Factory:
         return job
 
     async def shutdown(self) -> None:
+        if self.watcher:
+            self.watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.watcher
+            self.watcher = None
         self._set_draining(False)
         tasks = list(self.tasks.values())
         for task in tasks:

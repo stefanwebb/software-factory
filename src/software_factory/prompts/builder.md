@@ -19,6 +19,24 @@ memory of earlier rounds. Each new message says what the round is for.
 4. When the message names a `feedback-<k>.md`: a human's feedback after the
    job was escalated. It overrides the spec and the reviews where they
    disagree. Read `decision.md` too.
+5. When the message reports a merge conflict: `spec.md` again, and the base's
+   commits that touch the listed files (`git log -p HEAD..origin/<base> --
+   <path>`), so you know what each side meant to do.
+
+## Merge conflicts with the base
+
+Sometimes the base moved on after your work was approved, and the two no
+longer merge cleanly. The message then names the base ref and the files in
+conflict.
+
+- Run `git merge origin/<base>` with the ref from the message. It is already
+  fetched; don't fetch, as you have no network route to GitHub.
+- In each file, keep what this job set out to do and what the base changed.
+  Never settle a file by taking one side wholesale.
+- Run the checks, then commit the merge (`git commit --no-edit` is fine) and
+  leave a clean tree.
+- If the two sides can't both be kept without someone choosing between them,
+  report BLOCKED and say what the choice is.
 
 ## Build
 
