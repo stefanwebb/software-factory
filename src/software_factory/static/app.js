@@ -21,6 +21,7 @@ const S = {
   deps: { edges: [], cycles: [] },  // `requires` edges between issues, and the cycles left out of them
   view: "board",  // board | graph | job | denials
   front: "board",  // board | graph: the front view last shown, where the job view's back link goes
+  openSuggestions: new Set(),  // `jobId/id` of suggestion Details left open, and "handled" for the disclosure
 };
 
 // ---- helpers -----------------------------------------------------------------
@@ -130,6 +131,7 @@ const COLUMNS = [
   { key: "queue", title: "Queue", empty: "No new issues." },
   { key: "running", title: "Running", empty: "Nothing running." },
   { key: "waiting", title: "Waiting on you", empty: "Nothing needs you." },
+  { key: "suggested", title: "Suggested next steps", empty: "No suggestions." },
   { key: "done", title: "Done", empty: "Nothing finished yet." },
 ];
 
@@ -142,9 +144,16 @@ function bucket(job) {
 }
 
 function grouped() {
-  const out = { queue: S.issues.filter((i) => !i.job), running: [], waiting: [], done: [] };
-  for (const job of Object.values(S.jobs).sort((a, b) => a.id.localeCompare(b.id))) out[bucket(job)].push(job);
+  const out = { queue: S.issues.filter((i) => !i.job), running: [], waiting: [], done: [], suggested: [], handled: [] };
+  for (const job of Object.values(S.jobs).sort((a, b) => a.id.localeCompare(b.id))) {
+    out[bucket(job)].push(job);
+    for (const f of job.follow_ups || []) out[f.status === "open" ? "suggested" : "handled"].push({ job, f });
+  }
   out.done.sort((a, b) => (b.ended || "").localeCompare(a.ended || ""));
+  const newest = (a, b) => (b.f.at || "").localeCompare(a.f.at || "") || a.job.id.localeCompare(b.job.id)
+    || a.f.id.localeCompare(b.f.id);
+  out.suggested.sort(newest);
+  out.handled.sort(newest);
   return out;
 }
 
@@ -285,7 +294,51 @@ function queueEmpty() {
   return S.queueLoad === "failed" ? "Couldn't load issues. Press Refresh queue to try again." : "Loading issues from GitHub…";
 }
 
-const cardsFor = (key, items) => (key === "queue" ? items.map(issueCard) : items.slice(0, key === "done" ? 30 : undefined).map(jobCard));
+// ---- suggested next steps ----
+
+// A <details> whose open state survives re-rendering the board.
+function keptDetails(key, attrs, ...children) {
+  return h("details", { ...attrs, open: S.openSuggestions.has(key),
+    ontoggle: (e) => { if (e.currentTarget.open) S.openSuggestions.add(key); else S.openSuggestions.delete(key); } },
+  ...children);
+}
+
+const setFollowUp = (job, f, status) =>
+  api("POST", `/api/jobs/${encodeURIComponent(job.id)}/follow-ups/${encodeURIComponent(f.id)}`, { status });
+
+const jobLink = (job) => h("a", { class: "source", href: `#/job/${encodeURIComponent(job.id)}`, title: job.title },
+  `#${job.issue} · ${job.title}`);
+
+// One open follow-up an agent suggested: file it as a pre-filled GitHub issue, or dismiss it.
+function suggestionCard({ job, f }) {
+  const fileIssue = (e) => {
+    const button = e.currentTarget;
+    window.open(f.file_url, "_blank", "noopener");  // inside the click, so popup blockers allow it
+    act(button, () => setFollowUp(job, f, "filed"));
+  };
+  return h("div", { class: "card suggestion" },
+    h("div", { class: "title", title: f.title }, f.title),
+    h("div", { class: "meta" }, h("span", { class: "pill" }, f.role), jobLink(job)),
+    keptDetails(`${job.id}/${f.id}`, { class: "body" }, h("summary", {}, "Details"), h("div", { class: "text" }, f.body)),
+    h("div", { class: "actions" },
+      h("button", { class: "small primary", onclick: fileIssue }, "File issue"),
+      h("button", { class: "small", onclick: (e) => act(e.currentTarget, () => setFollowUp(job, f, "dismissed")) },
+        "Dismiss")));
+}
+
+// Filed and dismissed suggestions, each with Restore; shown only when there are any.
+function handledSuggestions(items) {
+  if (!items.length) return null;
+  return keptDetails("handled", { class: "handled" }, h("summary", {}, `Filed and dismissed (${items.length})`),
+    items.map(({ job, f }) => h("div", { class: "handled-item" },
+      h("div", { class: "title", title: f.title }, f.title),
+      h("div", { class: "meta" }, h("span", { class: "pill" }, f.status), jobLink(job), h("span", { class: "spacer" }),
+        h("button", { class: "small", onclick: (e) => act(e.currentTarget, () => setFollowUp(job, f, "open")) },
+          "Restore")))));
+}
+
+const cardsFor = (key, items) => (key === "queue" ? items.map(issueCard) : key === "suggested" ? items.map(suggestionCard)
+  : items.slice(0, key === "done" ? 30 : undefined).map(jobCard));
 
 // The front page: one column per bucket. Columns are built once so each keeps its scroll position.
 function renderKanban(groups) {
@@ -308,7 +361,8 @@ function renderKanban(groups) {
     col.querySelector(".count").textContent = items.length;
     col.querySelector(".caption").textContent = captions[c.key] || "";
     const empty = c.key === "queue" ? queueEmpty() : c.empty;
-    fill(col.querySelector(".column-body"), items.length ? cardsFor(c.key, items) : h("div", { class: "none" }, empty));
+    fill(col.querySelector(".column-body"), items.length ? cardsFor(c.key, items) : h("div", { class: "none" }, empty),
+      c.key === "suggested" ? handledSuggestions(groups.handled) : null);
   }
 }
 
