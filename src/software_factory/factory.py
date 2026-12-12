@@ -13,6 +13,7 @@ factory/jobs/<job-id>/, so the server can stop and resume.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -25,7 +26,7 @@ from typing import Any
 from . import costs, gitops, roles
 from .bus import Bus
 from .claude import AgentError, RunOutcome, run_agent, view
-from .config import Config
+from .config import Config, check_watch_interval
 from .gate import gate as run_gate
 from .github import GitHub, issue_markdown, replied_since_question
 from .sandbox import Launch, Sandbox
@@ -44,8 +45,11 @@ def verdict_of(path: Path) -> str | None:
 
 
 class Factory:
-    def __init__(self, config: Config, gh: GitHub | None = None):
+    def __init__(self, config: Config, gh: GitHub | None = None, watch: int | None = None):
         self.config = config
+        self.watch_interval = config.watch_interval if watch is None else check_watch_interval(watch)
+        self.watcher: asyncio.Task | None = None
+        self.watch_sleep = asyncio.sleep
         self.paths = config.paths
         self.store = Store(config)
         self.gh = gh or GitHub(self.paths.repo)
@@ -85,7 +89,7 @@ class Factory:
         return {
             "repo": str(self.paths.repo),
             "config": {k: self.config[k] for k in ("concurrency", "max_rounds", "base_branch", "auto_merge")}
-                      | {"labels": self.config.labels, "sandbox": self.sandbox.enabled},
+                      | {"labels": self.config.labels, "sandbox": self.sandbox.enabled, "watch": self.watch_interval},
             "jobs": [self.public(j) for j in jobs],
             "issues": self.issues,
             "issues_at": self.issues_at,
@@ -135,17 +139,22 @@ class Factory:
         self._set_draining(True)
         await self._fill()
 
-    async def _fill(self) -> None:
+    async def _fill(self, watch: bool = False) -> None:
+        """Start what the queue allows. A watch tick (`watch`) never restarts a job that stopped with an
+        error, and leaves `draining` alone if the queue can't be read: retrying on a timer would spend
+        money on a broken job forever, so only a human's Resume or Run queue does that."""
         async with self.lock:
             try:
                 await self.refresh_issues()
                 operator = await self.gh.login()
             except Exception as e:  # noqa: BLE001 - surfaced to the UI
-                self._set_draining(False)
+                if not watch:
+                    self._set_draining(False)
                 self.notice(f"Couldn't read the queue: {e}")
                 return
             for job in self.store.running():
-                if job["id"] not in self.tasks and job["id"] not in self.drain_failed:
+                if (job["id"] not in self.tasks and job["id"] not in self.drain_failed
+                        and not (watch and job.get("error"))):
                     self._start(job)
             free = self.config.concurrency - len(self.store.running())
             for issue in self.issues:
@@ -171,6 +180,23 @@ class Factory:
     def _set_draining(self, value: bool) -> None:
         self.draining = value
         self.bus.publish({"type": "draining", "draining": value})
+
+    def start_watch(self) -> None:
+        """Start the watch loop, if watch mode is on and it isn't running yet."""
+        if not self.watch_interval or (self.watcher and not self.watcher.done()):
+            return
+        self.watcher = asyncio.create_task(self._watch(), name="watcher")
+
+    async def _watch(self) -> None:
+        while True:
+            await self.watch_tick()
+            await self.watch_sleep(self.watch_interval)
+
+    async def watch_tick(self) -> None:
+        try:
+            await self._fill(watch=True)
+        except Exception as e:  # noqa: BLE001 - surfaced to the UI; the loop goes on
+            self.notice(f"Watch: couldn't check the queue: {e}")
 
     async def run_issue(self, number: int) -> dict:
         async with self.lock:
@@ -725,6 +751,11 @@ class Factory:
         return job
 
     async def shutdown(self) -> None:
+        if self.watcher:
+            self.watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.watcher
+            self.watcher = None
         self._set_draining(False)
         tasks = list(self.tasks.values())
         for task in tasks:

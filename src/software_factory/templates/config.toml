@@ -134,6 +134,14 @@ binary = "claude"
 # Extra arguments for every `claude -p` call.
 extra_args = []
 
+# Watch mode: while `factory serve` runs, check the queue every `interval`
+# seconds and do what Run queue does (refresh, start new jobs up to
+# `concurrency`, resume needs-info jobs whose author replied). 0 means off;
+# otherwise the minimum is 30. `factory serve --watch [SECONDS]` overrides it.
+# A watch tick never retries a job that stopped with an error: click Resume.
+[watch]
+interval = 0
+
 [server]
 host = "127.0.0.1"
 port = 8765

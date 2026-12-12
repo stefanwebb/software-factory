@@ -195,3 +195,26 @@ def test_permission_mode_is_configurable(sandbox):
     f.config.data["permissions"]["mode"] = "bypassPermissions"
     with pytest.raises(ConfigError):
         roles.agent_spec(f.config, "intake", "haiku", None)
+
+
+def test_watch_interval_below_minimum_is_refused(sandbox, capsys):
+    from software_factory.config import ConfigError, check_watch_interval
+    for bad in (10, -5, 29, 45.5, True, "60"):
+        with pytest.raises(ConfigError):
+            check_watch_interval(bad)
+    assert [check_watch_interval(v) for v in (0, 30, 600)] == [0, 30, 600]
+    with pytest.raises(ConfigError):
+        sandbox.factory(watch={"interval": 10})
+    assert cli.main(["serve", "--repo", str(sandbox.repo), "--watch", "10"]) == 1
+    assert "factory: [watch] interval must be 0 (off) or at least 30 seconds, got 10" in capsys.readouterr().err
+
+
+def test_resolve_watch(tmp_path):
+    from software_factory.config import Config, ConfigError, Paths
+    on, off = Config({"watch": {"interval": 120}}, Paths(tmp_path)), Config({"watch": {"interval": 0}}, Paths(tmp_path))
+    assert cli.resolve_watch(None, on) == 120 and cli.resolve_watch(None, off) == 0
+    assert cli.resolve_watch("", on) == 120 and cli.resolve_watch("", off) == 60
+    assert cli.resolve_watch("45", off) == 45 and cli.resolve_watch("0", on) == 0
+    for bad in ("10", "abc", "45.5"):
+        with pytest.raises(ConfigError):
+            cli.resolve_watch(bad, on)

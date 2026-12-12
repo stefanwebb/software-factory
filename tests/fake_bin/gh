@@ -7,6 +7,9 @@ from pathlib import Path
 path = Path(os.environ["FAKE_GH_STATE"])
 state = json.loads(path.read_text())
 args = sys.argv[1:]
+if state.get("offline"):
+    print("fake gh: offline", file=sys.stderr)
+    sys.exit(1)
 
 def opt(name, default=None):
     return args[args.index(name) + 1] if name in args else default

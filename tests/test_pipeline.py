@@ -372,3 +372,133 @@ async def test_restart_marks_interrupted_jobs(sandbox):
     again = g.store.get(job["id"])
     assert again["runs"][0]["status"] == "interrupted"
     assert "Interrupted" in again["error"]
+
+
+class Ticks:
+    """Stands in for `Factory.watch_sleep`: no real sleeping, and the test decides when the next tick runs."""
+
+    def __init__(self, factory):
+        self.slept: list[int] = []
+        self.ticked = asyncio.Event()
+        self.go = asyncio.Event()
+        factory.watch_sleep = self.sleep
+
+    async def sleep(self, seconds: int) -> None:
+        self.slept.append(seconds)
+        self.ticked.set()
+        await self.go.wait()
+        self.go.clear()
+
+    async def wait(self) -> None:
+        """Wait until the current tick has finished."""
+        await asyncio.wait_for(self.ticked.wait(), 60)
+        self.ticked.clear()
+
+    async def next(self) -> None:
+        """Let the loop run its next tick, and wait for it to finish."""
+        self.go.set()
+        await self.wait()
+
+
+async def test_watch_starts_a_newly_labelled_issue(sandbox):
+    f = sandbox.factory(watch={"interval": 30})
+    ticks = Ticks(f)
+    f.start_watch()
+    assert f.watcher is not None
+    await ticks.wait()
+    assert f.issues_at and not f.store.jobs
+
+    sandbox.add_issue(40, "Watched")
+    await ticks.next()
+    await settle(f)
+    job = f.store.by_issue(40)
+    assert job and job["stage"] == "approved", job and job.get("error")
+    assert ticks.slept == [30, 30]
+    await f.shutdown()
+
+
+async def test_watch_off_polls_nothing(sandbox):
+    sandbox.add_issue(41, "Not watched")
+    f = sandbox.factory(watch={"interval": 0})
+    f.start_watch()
+    assert f.watcher is None
+    await asyncio.sleep(0.2)
+    assert f.issues_at is None and not f.store.jobs
+    assert f.snapshot()["config"]["watch"] == 0
+    await f.shutdown()
+
+
+async def test_watch_does_not_restart_failed_or_interrupted_jobs(sandbox):
+    sandbox.add_issue(42, "Spec writer crashes")
+    sandbox.add_issue(43, "Interrupted")
+    sandbox.scenario(**{"spec-writer": [{"_fail": "boom"}, {}]})
+    f = sandbox.factory()
+    failed = await f.run_issue(42)
+    await settle(f)
+    assert failed["stage"] == "spec" and "boom" in failed["error"]
+    interrupted = f.store.create({"number": 43, "title": "Interrupted", "url": "u"})
+    interrupted["stage"] = "build"
+    f.store.save(interrupted)
+
+    g = sandbox.factory(watch={"interval": 30})  # a restart: drain_failed is empty
+    assert not g.drain_failed
+    calls = len(sandbox.calls())
+    ticks = Ticks(g)
+    g.start_watch()
+    await ticks.wait()
+    await settle(g)
+    for job_id, stage in ((failed["id"], "spec"), (interrupted["id"], "build")):
+        job = g.store.get(job_id)
+        assert job["stage"] == stage and job["error"] and job_id not in g.tasks
+    assert len(sandbox.calls()) == calls
+
+    await g.resume(failed["id"])
+    await settle(g)
+    assert g.store.get(failed["id"])["stage"] == "approved"
+    await g.shutdown()
+
+
+async def test_watch_tick_keeps_drain_failed(sandbox):
+    f = sandbox.factory(watch={"interval": 30})
+    f.drain_failed = {"001-something"}
+    events, unsubscribe = f.bus.subscribe(lambda e: e["type"] == "draining")
+    await f.watch_tick()
+    unsubscribe()
+    assert f.drain_failed == {"001-something"}
+    assert f.issues_at and not f.draining
+    while not events.empty():
+        assert events.get_nowait()["draining"] is False
+
+
+async def test_watch_poll_failure_shows_a_notice_and_continues(sandbox):
+    sandbox.set_offline(True)
+    sandbox.add_issue(44, "Waits for the network")
+    f = sandbox.factory(watch={"interval": 30})
+    notices, unsubscribe = f.bus.subscribe(lambda e: e["type"] == "notice")
+    ticks = Ticks(f)
+    f.start_watch()
+    await ticks.wait()
+    assert "offline" in notices.get_nowait()["text"]
+    assert f.issues_at is None and not f.store.jobs and not f.draining
+
+    sandbox.set_offline(False)
+    await ticks.next()
+    await settle(f)
+    unsubscribe()
+    assert f.issues_at
+    job = f.store.by_issue(44)
+    assert job and job["stage"] == "approved", job and job.get("error")
+    await f.shutdown()
+
+
+async def test_shutdown_cancels_the_watcher(sandbox):
+    f = sandbox.factory(watch={"interval": 30})
+    ticks = Ticks(f)
+    f.start_watch()
+    watcher = f.watcher
+    f.start_watch()  # already running: no second task
+    assert f.watcher is watcher
+    await ticks.wait()
+    await f.shutdown()
+    assert watcher.done() and watcher.cancelled()
+    assert f.watcher is None
