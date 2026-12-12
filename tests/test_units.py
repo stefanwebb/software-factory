@@ -137,6 +137,44 @@ def test_server_refuses_cross_origin_and_non_json(sandbox):
         assert client.get("/static/app.js").status_code == 200
 
 
+def test_page_load_refresh_reads_queue_without_starting_jobs(sandbox):
+    sandbox.add_issue(1, "Add a feature file")
+    app = create_app(sandbox.factory())
+    with TestClient(app, base_url="http://localhost:8765") as client:
+        assert client.get("/").status_code == 200
+        state = client.get("/api/state").json()
+        assert state["issues_at"] is None and state["issues"] == []
+        r = client.post("/api/queue/refresh", json={})
+        assert r.status_code == 200
+        state = r.json()
+        assert [i["number"] for i in state["issues"]] == [1] and state["issues_at"]
+        assert state["jobs"] == [] and state["draining"] is False
+
+
+def test_page_load_refresh_failure_keeps_cached_queue(sandbox):
+    sandbox.add_issue(1, "Add a feature file")
+    app = create_app(sandbox.factory())
+    with TestClient(app, base_url="http://localhost:8765", raise_server_exceptions=False) as client:
+        issues_at = client.post("/api/queue/refresh", json={}).json()["issues_at"]
+        sandbox.set_offline(True)
+        r = client.post("/api/queue/refresh", json={})
+        assert r.status_code == 500 and "offline" in r.json()["error"]
+        state = client.get("/api/state").json()
+        assert [i["number"] for i in state["issues"]] == [1] and state["issues_at"] == issues_at
+
+
+def test_app_js_refreshes_queue_on_load():
+    from importlib import resources
+    js = resources.files("software_factory").joinpath("static/app.js").read_text()
+    assert "Press Refresh queue to load issues." not in js
+    assert "Loading issues from GitHub" in js
+    lines = js.splitlines()
+    start = lines.index("connect();")
+    assert any(line.startswith('act($("refresh"), refreshQueue)') for line in lines[start + 1:])
+    onopen = [line for line in lines if "es.onopen" in line or "es.onerror" in line]
+    assert onopen and not any("refresh" in line.lower() for line in onopen)
+
+
 async def test_server_serves_job_files_and_run_logs(sandbox):
     sandbox.add_issue(1, "Add a feature file")
     f = sandbox.factory()
@@ -182,6 +220,7 @@ def test_init_scaffolds_a_python_repo(tmp_path, monkeypatch):
     assert cli.main(["init", "--no-labels"]) == 0
     assert (repo / "factory" / "checks.sh").read_text() == "custom"
     assert (repo / ".gitignore").read_text().count("/factory/jobs/") == 1
+    assert (repo / ".gitignore").read_text().count("/factory/replays/") == 1
 
 
 def test_permission_mode_is_configurable(sandbox):
@@ -221,3 +260,26 @@ def test_fixup_after_a_conflict_names_the_paths(sandbox):
     assert "origin/main" in task and "a.py, b.py" in task and "git add" in task
     task = f._build_task(make_job(round=2), conflict)
     assert "merge conflict" in task and "- a.py\n- b.py" in task and "git merge origin/main" in task
+
+
+def test_watch_interval_below_minimum_is_refused(sandbox, capsys):
+    from software_factory.config import ConfigError, check_watch_interval
+    for bad in (10, -5, 29, 45.5, True, "60"):
+        with pytest.raises(ConfigError):
+            check_watch_interval(bad)
+    assert [check_watch_interval(v) for v in (0, 30, 600)] == [0, 30, 600]
+    with pytest.raises(ConfigError):
+        sandbox.factory(watch={"interval": 10})
+    assert cli.main(["serve", "--repo", str(sandbox.repo), "--watch", "10"]) == 1
+    assert "factory: [watch] interval must be 0 (off) or at least 30 seconds, got 10" in capsys.readouterr().err
+
+
+def test_resolve_watch(tmp_path):
+    from software_factory.config import Config, ConfigError, Paths
+    on, off = Config({"watch": {"interval": 120}}, Paths(tmp_path)), Config({"watch": {"interval": 0}}, Paths(tmp_path))
+    assert cli.resolve_watch(None, on) == 120 and cli.resolve_watch(None, off) == 0
+    assert cli.resolve_watch("", on) == 120 and cli.resolve_watch("", off) == 60
+    assert cli.resolve_watch("45", off) == 45 and cli.resolve_watch("0", on) == 0
+    for bad in ("10", "abc", "45.5"):
+        with pytest.raises(ConfigError):
+            cli.resolve_watch(bad, on)

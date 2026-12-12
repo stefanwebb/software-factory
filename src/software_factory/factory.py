@@ -13,6 +13,7 @@ factory/jobs/<job-id>/, so the server can stop and resume.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -25,7 +26,8 @@ from typing import Any
 from . import costs, gitops, roles
 from .bus import Bus
 from .claude import AgentError, RunOutcome, run_agent, view
-from .config import Config
+from .config import Config, check_watch_interval
+from .gate import escalated_paths
 from .gate import gate as run_gate
 from .github import GitHub, issue_markdown, replied_since_question
 from .sandbox import Launch, Sandbox
@@ -58,8 +60,11 @@ def verdict_of(path: Path) -> str | None:
 
 
 class Factory:
-    def __init__(self, config: Config, gh: GitHub | None = None):
+    def __init__(self, config: Config, gh: GitHub | None = None, watch: int | None = None):
         self.config = config
+        self.watch_interval = config.watch_interval if watch is None else check_watch_interval(watch)
+        self.watcher: asyncio.Task | None = None
+        self.watch_sleep = asyncio.sleep
         self.paths = config.paths
         self.store = Store(config)
         self.gh = gh or GitHub(self.paths.repo)
@@ -99,7 +104,7 @@ class Factory:
         return {
             "repo": str(self.paths.repo),
             "config": {k: self.config[k] for k in ("concurrency", "max_rounds", "base_branch", "auto_merge")}
-                      | {"labels": self.config.labels, "sandbox": self.sandbox.enabled},
+                      | {"labels": self.config.labels, "sandbox": self.sandbox.enabled, "watch": self.watch_interval},
             "jobs": [self.public(j) for j in jobs],
             "issues": self.issues,
             "issues_at": self.issues_at,
@@ -122,7 +127,14 @@ class Factory:
         self.bus.publish({"type": "notice", "level": level, "text": text})
 
     def job_dir(self, job: dict) -> Path:
-        return self.paths.job_dir(job["id"])
+        return self.store.dir(job["id"])
+
+    def base_ref(self, job: dict) -> str:
+        """What the job's branch is compared with: commits ahead, changed files, the leak scan."""
+        return f"origin/{job['base']}"
+
+    def base_line(self, job: dict) -> str:
+        return f"Base branch: origin/{job['base']}"
 
     def round_dir(self, job: dict, n: int | None = None) -> Path:
         return self.job_dir(job) / f"round-{n or job['round']}"
@@ -149,17 +161,22 @@ class Factory:
         self._set_draining(True)
         await self._fill()
 
-    async def _fill(self) -> None:
+    async def _fill(self, watch: bool = False) -> None:
+        """Start what the queue allows. A watch tick (`watch`) never restarts a job that stopped with an
+        error, and leaves `draining` alone if the queue can't be read: retrying on a timer would spend
+        money on a broken job forever, so only a human's Resume or Run queue does that."""
         async with self.lock:
             try:
                 await self.refresh_issues()
                 operator = await self.gh.login()
             except Exception as e:  # noqa: BLE001 - surfaced to the UI
-                self._set_draining(False)
+                if not watch:
+                    self._set_draining(False)
                 self.notice(f"Couldn't read the queue: {e}")
                 return
             for job in self.store.running():
-                if job["id"] not in self.tasks and job["id"] not in self.drain_failed:
+                if (job["id"] not in self.tasks and job["id"] not in self.drain_failed
+                        and not (watch and job.get("error"))):
                     self._start(job)
             free = self.config.concurrency - len(self.store.running())
             for issue in self.issues:
@@ -185,6 +202,23 @@ class Factory:
     def _set_draining(self, value: bool) -> None:
         self.draining = value
         self.bus.publish({"type": "draining", "draining": value})
+
+    def start_watch(self) -> None:
+        """Start the watch loop, if watch mode is on and it isn't running yet."""
+        if not self.watch_interval or (self.watcher and not self.watcher.done()):
+            return
+        self.watcher = asyncio.create_task(self._watch(), name="watcher")
+
+    async def _watch(self) -> None:
+        while True:
+            await self.watch_tick()
+            await self.watch_sleep(self.watch_interval)
+
+    async def watch_tick(self) -> None:
+        try:
+            await self._fill(watch=True)
+        except Exception as e:  # noqa: BLE001 - surfaced to the UI; the loop goes on
+            self.notice(f"Watch: couldn't check the queue: {e}")
 
     async def run_issue(self, number: int) -> dict:
         async with self.lock:
@@ -254,7 +288,7 @@ class Factory:
             f"Job folder: {self.job_dir(job)}/",
             f"Working directory: {cwd}"
             + (f" (git worktree on branch {job['branch']})" if str(cwd) == job["worktree"] else " (read only)"),
-            f"Base branch: origin/{job['base']}",
+            self.base_line(job),
         ]
         if job["round"]:
             lines.append(f"Round: {job['round']} of {job['round_limit']}")
@@ -352,7 +386,7 @@ class Factory:
                 self.sandbox.check()
                 launch = self.sandbox.gate(self.job_dir(job), run["id"], Path(job["worktree"]))
                 emit({"type": "note", "text": f"$ srt --settings sandbox/{launch.settings.name} bash factory/checks.sh"})
-            verdict = await run_gate(self.config, job, self.round_dir(job), merge=merge,
+            verdict = await run_gate(self.config, job, self.round_dir(job), merge=merge, base_ref=self.base_ref(job),
                                      emit=lambda line: emit({"type": "stdout", "text": line}),
                                      procs=self.procs[job["id"]], launch=launch)
             run["status"], run["verdict"] = "ok", verdict
@@ -393,7 +427,7 @@ class Factory:
             job["reviewers"] = self.config.reviewers_for(out["risk"], out["surfaces"])
             await self.gh.comment_issue(n, f"### Factory intake: ACCEPT (risk {out['risk']}, surfaces: "
                                            f"{', '.join(out['surfaces']) or 'none'})\n\n{roles.issue_comment(out)}")
-            await gitops.create_worktree(self.paths.repo, Path(job["worktree"]), job["branch"], job["base"])
+            await self._create_worktree(job)
             move(job, "spec")
             self.note(job, f"intake ACCEPT, risk {out['risk']}; reviewers: "
                            + ", ".join(f"{r} ({m})" for r, m in job["reviewers"].items()))
@@ -493,8 +527,8 @@ class Factory:
             problems.append(f"the worktree is on {branch!r}, not {job['branch']}")
         if dirty := await gitops.dirty(worktree):
             problems.append("uncommitted changes: " + ", ".join(line[3:] for line in dirty[:10]))
-        if await gitops.commits_ahead(worktree, job["base"]) == 0:
-            problems.append(f"no commits on top of origin/{job['base']}")
+        if await gitops.commits_ahead(worktree, self.base_ref(job)) == 0:
+            problems.append(f"no commits on top of {self.base_ref(job)}")
         if problems:
             if reason["kind"] == "fixup":
                 raise Refused("the builder's work still can't be pushed: " + "; ".join(problems))
@@ -502,10 +536,10 @@ class Factory:
             self.note(job, "builder left problems: " + "; ".join(problems))
             return
 
-        if leaks := await gitops.commits_containing(worktree, job["base"], self.sandbox.secrets()):
+        if leaks := await gitops.commits_containing(worktree, self.base_ref(job), self.sandbox.secrets()):
             raise Refused(f"not pushing: commit {', '.join(c[:7] for c in leaks)} contains the agents' Claude "
                           "login token. Rewrite the branch to remove it, and revoke the token.")
-        await gitops.push(worktree, job["branch"])
+        await self._push(job)
         if not job["pr"]:
             existing = await self.gh.find_pr(job["branch"])
             pr = existing or await self.gh.create_pr(job["base"], job["branch"], job["pr_title"] or job["title"],
@@ -572,6 +606,13 @@ class Factory:
     async def _approve(self, job: dict) -> None:
         out = await self._agent(job, "approve", "approver", self.config.model("approver"),
                                 f"Task: decide on PR #{job['pr']} after round {job['round']}.", Path(job["worktree"]))
+        hits = await escalated_paths(self.config, Path(job["worktree"]), self.base_ref(job))
+        if hits:
+            (self.job_dir(job) / "decision.md").write_text(roles.forced_decision_md(out, hits))
+            self.note(job, f"escalation forced by escalate_paths ({len(hits)} file{'s' if len(hits) != 1 else ''}); "
+                           f"approver said {out['decision']}")
+            await self._to_needs_human(job)
+            return
         (self.job_dir(job) / "decision.md").write_text(roles.decision_md(out))
         if out["decision"] == "ESCALATE":
             self.note(job, "approver ESCALATE")
@@ -617,7 +658,7 @@ class Factory:
                                 f"See round-{job['round']}/merge-checks.md.")
             await self._to_needs_human(job)
             return
-        await gitops.push(worktree, job["branch"])
+        await self._push(job)
         await self.gh.ready_pr(job["pr"])
         await self.gh.merge_pr(job["pr"], self.config["merge_method"])
         await self._mark_merged(job, f"merged PR #{job['pr']}")
@@ -656,8 +697,22 @@ class Factory:
         job["error"] = None
         self.note(job, why)
         await self._update_pr(job)
-        await gitops.delete_remote_branch(self.paths.repo, job["branch"])
+        await self._delete_remote_branch(job)
         await self._cleanup(job)
+
+    # ---- git side effects (a replay overrides these) ---------------------------------
+
+    async def _create_worktree(self, job: dict) -> None:
+        await gitops.create_worktree(self.paths.repo, Path(job["worktree"]), job["branch"], job["base"])
+        if not job.get("base_sha"):
+            job["base_sha"] = await gitops.head(Path(job["worktree"]))
+            self.save(job)
+
+    async def _push(self, job: dict) -> None:
+        await gitops.push(Path(job["worktree"]), job["branch"])
+
+    async def _delete_remote_branch(self, job: dict) -> None:
+        await gitops.delete_remote_branch(self.paths.repo, job["branch"])
 
     async def _cleanup(self, job: dict) -> None:
         await gitops.remove_worktree(self.paths.repo, Path(job["worktree"]), job["branch"])
@@ -739,7 +794,7 @@ class Factory:
                                                         labels["needs_human"], labels["approved"]])
         if job["pr"]:
             await self.gh.close_pr(job["pr"])
-            await gitops.delete_remote_branch(self.paths.repo, job["branch"])
+            await self._delete_remote_branch(job)
         move(job, "rejected")
         self.note(job, f"rejected by @{login}")
         await self._cleanup(job)
@@ -769,6 +824,11 @@ class Factory:
         return job
 
     async def shutdown(self) -> None:
+        if self.watcher:
+            self.watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.watcher
+            self.watcher = None
         self._set_draining(False)
         tasks = list(self.tasks.values())
         for task in tasks:

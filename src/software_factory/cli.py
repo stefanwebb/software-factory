@@ -1,4 +1,4 @@
-"""`factory` command line: init, serve, status, doctor, token."""
+"""`factory` command line: init, serve, status, replay, doctor, token."""
 
 from __future__ import annotations
 
@@ -16,11 +16,12 @@ from importlib import resources
 from pathlib import Path
 
 from . import __version__, costs, roles
-from .config import ConfigError, Paths, find_repo, load
+from .config import (MIN_WATCH_INTERVAL, Config, ConfigError, Paths, check_escalate_paths, check_watch_interval,
+                     find_repo, load)
 from .roles import ROLES
 from .sandbox import Sandbox
 
-GITIGNORE = ("/factory/jobs/", "/.worktrees/")
+GITIGNORE = ("/factory/jobs/", "/factory/replays/", "/.worktrees/")
 LABELS = {
     "queue": ("5319E7", "Build this with the software factory"),
     "needs_info": ("FBCA04", "The software factory asked the author a question"),
@@ -152,6 +153,20 @@ def cmd_init(args: argparse.Namespace) -> int:
     return 0
 
 
+def resolve_watch(flag: str | None, config: Config) -> int:
+    """The watch interval: `--watch N` wins, a bare `--watch` uses the config's or 60, no flag uses the config's."""
+    if flag is None:
+        return config.watch_interval
+    if flag == "":
+        return config.watch_interval or 60
+    try:
+        value = int(flag)
+    except ValueError:
+        raise ConfigError(f"[watch] interval must be 0 (off) or at least {MIN_WATCH_INTERVAL} seconds, "
+                          f"got {flag}") from None
+    return check_watch_interval(value)
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
 
@@ -159,15 +174,18 @@ def cmd_serve(args: argparse.Namespace) -> int:
     from .server import create_app
 
     config = load(find_repo(Path(args.repo) if args.repo else None))
+    interval = resolve_watch(args.watch, config)
     if problems := Sandbox(config).problems():
         print("factory: agents run sandboxed, but:\n" + "\n".join(f"  - {p}" for p in problems), file=sys.stderr)
         return 1
     host = args.host or config["server"]["host"]
     port = args.port or config["server"]["port"]
-    app = create_app(Factory(config))
+    app = create_app(Factory(config, watch=interval))
     app.state.allow_remote = host not in ("127.0.0.1", "localhost", "::1")
     url = f"http://{'localhost' if not app.state.allow_remote else host}:{port}/"
     print(f"Software factory for {config.paths.repo}\n  {url}")
+    if interval:
+        print(f"  watching the queue every {interval}s")
     if args.open:
         webbrowser.open(url)
     uvicorn.run(app, host=host, port=port, log_level="info")
@@ -195,6 +213,33 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_replay(args: argparse.Namespace) -> int:
+    import asyncio
+    import logging
+
+    from .replay import run_replay
+    from .store import Refused
+
+    config = load(find_repo(Path(args.repo) if args.repo else None))
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    log = logging.getLogger("software_factory")
+    log.addHandler(handler)
+    log.setLevel(logging.INFO)
+    try:
+        result = asyncio.run(run_replay(config, args.job_id))
+    except Refused as e:
+        print(f"factory: {e}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("factory: replay cancelled; its report.md is in factory/replays/", file=sys.stderr)
+        return 130
+    finally:
+        log.removeHandler(handler)
+    print(result.report, end="")
+    return result.exit_code
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     repo = find_repo(Path(args.repo) if args.repo else None)
     ok = True
@@ -210,6 +255,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     except ConfigError as e:
         check("factory/config.toml", False, str(e))
         return 1
+    try:
+        patterns = check_escalate_paths(config.data.get("escalate_paths", []))
+        check("escalate_paths", True, f"{len(patterns)} pattern(s)" if patterns else "off (empty list)")
+    except ConfigError as e:
+        check("escalate_paths", False, str(e))
     claude = _out([config["claude"]["binary"], "--version"], repo)
     check("claude CLI", claude is not None, claude or "not found")
     check("gh authenticated", _out(["gh", "auth", "status"], repo) is not None)
@@ -218,8 +268,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     check(f"origin/{config.base} exists",
           _out(["git", "ls-remote", "--exit-code", "--heads", "origin", config.base], repo) is not None)
     check("factory/checks.sh", config.paths.checks.exists())
-    ignored = _out(["git", "check-ignore", "factory/jobs/x", ".worktrees/x"], repo)
-    check("runtime state gitignored", bool(ignored) and len(ignored.splitlines()) == 2)
+    ignored = _out(["git", "check-ignore", "factory/jobs/x", "factory/replays/x", ".worktrees/x"], repo)
+    check("runtime state gitignored", bool(ignored) and len(ignored.splitlines()) == 3)
     mcp = config.data.get("mcp", {})
     if mcp.get("config") or mcp.get("tools"):
         try:
@@ -292,11 +342,23 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--host")
     p.add_argument("--port", type=int)
     p.add_argument("--open", action="store_true", help="open the UI in a browser")
+    p.add_argument("--watch", nargs="?", const="", metavar="SECONDS",
+                   help="check the queue on a timer (default: [watch] interval, or 60); 0 turns it off")
     p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("status", help="print jobs, stages and cost")
     p.add_argument("--repo")
     p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("replay", help="re-run a past job's issue from its starting commit and compare the two runs",
+                       description="Re-runs a past job's issue.md through intake → approve, starting from the "
+                                   "commit the job started from (its base_sha), with the current prompts and config. "
+                                   "It writes nothing to GitHub and pushes nothing: would-be GitHub writes go to "
+                                   "factory/replays/<job-id>-<n>/skipped.jsonl. Prints, and saves as report.md, "
+                                   "a table comparing the replay with the original.")
+    p.add_argument("job_id", help="the job to replay, e.g. 004-add-a-feature")
+    p.add_argument("--repo", help="repository path (default: the current one)")
+    p.set_defaults(func=cmd_replay)
 
     p = sub.add_parser("doctor", help="check the prerequisites")
     p.add_argument("--repo")

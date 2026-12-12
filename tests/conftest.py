@@ -64,6 +64,9 @@ class Sandbox:
     def gh(self) -> dict:
         return json.loads(self.gh_state.read_text())
 
+    def gh_calls(self) -> list[list[str]]:
+        return self.gh().get("calls", [])
+
     def add_issue(self, number: int, title: str, labels=("factory",), author="alice", body="Please add it.") -> None:
         state = self.gh()
         state["issues"][str(number)] = {
@@ -71,6 +74,11 @@ class Sandbox:
             "labels": list(labels), "state": "OPEN", "url": f"https://github.com/acme/demo/issues/{number}",
             "comments": [],
         }
+        self.gh_state.write_text(json.dumps(state))
+
+    def set_offline(self, flag: bool) -> None:
+        state = self.gh()
+        state["offline"] = flag
         self.gh_state.write_text(json.dumps(state))
 
     def comment_as(self, number: int, login: str, body: str) -> None:
@@ -110,7 +118,7 @@ def sandbox(tmp_path: Path, monkeypatch) -> Sandbox:
     (repo / "factory" / "config.toml").write_text(CONFIG.format(auto_merge="false",
                                                                 token_file=tmp_path / "no-token-file"))
     (repo / "factory" / "checks.sh").write_text(CHECKS)
-    (repo / ".gitignore").write_text("/factory/jobs/\n/.worktrees/\n")
+    (repo / ".gitignore").write_text("/factory/jobs/\n/factory/replays/\n/.worktrees/\n")
     (repo / "README.md").write_text("demo\n")
     sh(repo, "git", "add", ".")
     sh(repo, "git", "commit", "-q", "-m", "init")

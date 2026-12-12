@@ -29,6 +29,24 @@ protected_paths = [
     "factory/mcp.json",
 ]
 
+# Files that always need a human (fnmatch patterns; `*` also matches `/`).
+# A job may add, change, delete or rename them, but if its branch touches one
+# the job goes to needs-human at the approve step, whatever the approver says
+# and even with auto_merge. `*/x` doesn't match a root-level `x`, hence the
+# pairs. `[]` turns this off.
+escalate_paths = [
+    ".github/*",
+    "uv.lock", "*/uv.lock",
+    "poetry.lock", "*/poetry.lock",
+    "package-lock.json", "*/package-lock.json",
+    "pnpm-lock.yaml", "*/pnpm-lock.yaml",
+    "yarn.lock", "*/yarn.lock",
+    "Cargo.lock", "*/Cargo.lock",
+    "go.sum", "*/go.sum",
+    "Dockerfile*", "*/Dockerfile*",
+    "migrations/*", "*/migrations/*",
+]
+
 # Seconds before factory/checks.sh is killed.
 checks_timeout = 1800
 
@@ -133,6 +151,14 @@ step = 10
 binary = "claude"
 # Extra arguments for every `claude -p` call.
 extra_args = []
+
+# Watch mode: while `factory serve` runs, check the queue every `interval`
+# seconds and do what Run queue does (refresh, start new jobs up to
+# `concurrency`, resume needs-info jobs whose author replied). 0 means off;
+# otherwise the minimum is 30. `factory serve --watch [SECONDS]` overrides it.
+# A watch tick never retries a job that stopped with an error: click Resume.
+[watch]
+interval = 0
 
 [server]
 host = "127.0.0.1"

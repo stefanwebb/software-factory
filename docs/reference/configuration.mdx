@@ -34,6 +34,34 @@ so jobs can't change it.
   The gate fails a branch that touches one. Adding new files is fine.
   Default: `["factory/checks.sh", "factory/config.toml", "factory/agents/*", "factory/mcp.json"]`.
 </ParamField>
+<ParamField path="escalate_paths" type="string[]">
+  Files that always need a human. `fnmatch` patterns, where `*` also matches `/`.
+  A job may add, change, delete or rename them (the gate doesn't mind), but if
+  its branch touches one, the job goes to `needs-human` at the approve step
+  whatever the approver decides, even with `auto_merge = true`. `decision.md`
+  and the PR comment list the matching files and keep the approver's own view.
+  `[]` turns this off; anything but a list of strings stops the job at the
+  approve step and fails `factory doctor`.
+
+  Default:
+  ```toml
+  escalate_paths = [
+      ".github/*",
+      "uv.lock", "*/uv.lock",
+      "poetry.lock", "*/poetry.lock",
+      "package-lock.json", "*/package-lock.json",
+      "pnpm-lock.yaml", "*/pnpm-lock.yaml",
+      "yarn.lock", "*/yarn.lock",
+      "Cargo.lock", "*/Cargo.lock",
+      "go.sum", "*/go.sum",
+      "Dockerfile*", "*/Dockerfile*",
+      "migrations/*", "*/migrations/*",
+  ]
+  ```
+  Each name comes as a root pattern and a `*/` pattern because `*/uv.lock`
+  doesn't match a `uv.lock` at the repo root. `.github/*` is root only, as
+  GitHub reads only the root `.github`.
+</ParamField>
 <ParamField path="checks_timeout" type="integer" default="1800">
   Seconds before `factory/checks.sh` is killed (the gate then fails with exit 124).
 </ParamField>
@@ -173,6 +201,26 @@ step = 10
 binary = "claude"     # or set FACTORY_CLAUDE
 extra_args = []       # appended to every claude -p call
 ```
+
+## [watch]
+
+```toml
+[watch]
+interval = 0          # seconds; 0 is off, otherwise at least 30
+```
+
+With a non-zero interval, `factory serve` checks the queue as soon as it
+starts and then `interval` seconds after each check finishes. Each check does
+what **Run queue** does: it refreshes the queue, marks jobs whose PR was merged
+on GitHub, sends `needs-info` jobs whose author replied back to intake, and
+starts new jobs up to `concurrency`. It never retries a job that stopped with
+an error, or one marked interrupted by a restart: press **Resume** (or Run
+queue) for that. A check that fails, for example with no network, shows a
+notice in the UI and the next one runs as usual.
+
+Any value other than `0` or a whole number of at least 30 seconds stops
+`factory serve` with an error. `factory serve --watch [SECONDS]` overrides this
+setting.
 
 ## [server]
 

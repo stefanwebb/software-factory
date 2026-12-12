@@ -27,7 +27,7 @@ curl -s http://localhost:8765/api/jobs/001-add-a-power-operation | jq '.stage, .
 
 | Method | Path | Returns |
 |---|---|---|
-| `GET` | `/api/state` | Every job (with `active` and `totals`), the queue, config summary, whether the queue is draining, total spend |
+| `GET` | `/api/state` | Every job (with `active` and `totals`), the queue, config summary (including `watch`, the watch interval in seconds or `0`), whether the queue is draining, total spend |
 | `GET` | `/api/jobs/{id}` | One job, plus `files`, the Markdown and log files it wrote |
 | `GET` | `/api/jobs/{id}/files/{path}` | One of those files, as plain text |
 

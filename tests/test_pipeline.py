@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
 
-from conftest import settle, sh
-from software_factory import costs
+from conftest import FAKE_BIN, settle, sh
+from software_factory import cli, costs
+from software_factory import config as config_mod
 
 
 def job_files(factory, job) -> set[str]:
@@ -17,12 +19,14 @@ def job_files(factory, job) -> set[str]:
 
 async def test_happy_path_ends_approved_with_cost_in_pr(sandbox):
     sandbox.add_issue(1, "Add a feature file")
+    base_sha = sh(sandbox.repo, "git", "rev-parse", "origin/main").strip()
     f = sandbox.factory()
     job = await f.run_issue(1)
     await settle(f)
 
     assert job["stage"] == "approved", job.get("error")
     assert job["round"] == 1
+    assert job["base_sha"] == base_sha and len(base_sha) == 40
     assert job["reviewers"] == {"code": "haiku"}
     assert {"issue.md", "intake.md", "spec.md", "build.md", "decision.md", "round-1/checks.md",
             "round-1/review-code.md"} <= job_files(f, job)
@@ -58,6 +62,7 @@ async def test_happy_path_ends_approved_with_cost_in_pr(sandbox):
     assert all({"Bash(git push *)", "Bash(gh *)"} <= set(c["disallowed"]) for c in calls)
     assert calls[0]["allowed"] == ["Read", "Grep", "Glob"]
     assert "Job folder: " in builder["prompt"] and "Round: 1 of 3" in builder["prompt"]
+    assert "\nBase branch: origin/main\n" in builder["prompt"]
     assert "Please add it" not in builder["prompt"]  # issue text never goes into a prompt
 
 
@@ -127,7 +132,7 @@ async def test_protected_path_change_is_detected(sandbox):
     (wt / "factory" / "checks.sh").write_text("exit 0\n")
     sh(wt, "git", "commit", "-qam", "weaken checks")
     from software_factory.gate import protected_changes
-    assert await protected_changes(f.config, wt, "main") == ["M factory/checks.sh"]
+    assert await protected_changes(f.config, wt, "origin/main") == ["M factory/checks.sh"]
 
 
 async def test_dirty_tree_gets_one_fixup_turn(sandbox):
@@ -214,6 +219,103 @@ async def test_auto_merge_merges_and_cleans_up(sandbox):
     assert gh["issues"]["10"]["state"] == "CLOSED"
     assert not Path(job["worktree"]).exists()
     assert (f.job_dir(job) / "round-1" / "merge-checks.md").read_text().startswith("GATE: PASS")
+
+
+async def test_escalate_paths_force_needs_human_even_with_auto_merge(sandbox):
+    sandbox.add_issue(40, "Touches CI and the lockfile")
+    sandbox.scenario(builder=[{"_files": {".github/workflows/ci.yml": "on: push\n", "uv.lock": "lock\n"}}])
+    f = sandbox.factory(auto_merge=True)
+    job = await f.run_issue(40)
+    await settle(f)
+
+    assert job["stage"] == "needs-human", job.get("error")
+    assert "approver" in [c["role"] for c in sandbox.calls()]
+    gh = sandbox.gh()
+    pr = gh["prs"][str(job["pr"])]
+    assert pr["state"] == "OPEN"
+    assert not (f.job_dir(job) / "round-1" / "merge-checks.md").exists()
+    labels = gh["issues"]["40"]["labels"]
+    assert "factory:needs-human" in labels and "factory:approved" not in labels
+
+    decision = (f.job_dir(job) / "decision.md").read_text()
+    assert decision.startswith("ESCALATE\n")
+    assert "escalate_paths" in decision and "## Approver's view" in decision
+    for_human = decision.split("## For the human", 1)[1].split("\n## ", 1)[0]
+    for path in (".github/workflows/ci.yml", "uv.lock"):
+        assert path in decision and path in for_human
+        assert path in pr["comments"][-1]
+    assert "escalate_paths" in pr["comments"][-1]
+    assert any("escalate_paths" in a["text"] for a in job["activity"])
+
+
+async def test_escalate_paths_keep_the_approvers_escalation(sandbox):
+    sandbox.add_issue(41, "Adds a migration")
+    sandbox.scenario(builder=[{"_files": {"db/migrations/0001_init.sql": "create table t (x int);\n"}}],
+                     approver=[{"decision": "ESCALATE", "for_human": "Is this schema change wanted?"}])
+    f = sandbox.factory()
+    job = await f.run_issue(41)
+    await settle(f)
+
+    assert job["stage"] == "needs-human", job.get("error")
+    decision = (f.job_dir(job) / "decision.md").read_text()
+    for_human = decision.split("## For the human", 1)[1].split("\n## ", 1)[0]
+    assert "Escalation forced by configuration" in for_human
+    assert "db/migrations/0001_init.sql" in for_human
+    assert "Is this schema change wanted?" in for_human
+
+
+async def test_escalate_paths_match_non_ascii_names(sandbox):
+    # git quotes such names in --name-status output unless -z is used; a quoted name wouldn't match `.github/*`.
+    sandbox.add_issue(45, "Workflow with an accented name")
+    sandbox.scenario(builder=[{"_files": {".github/workflows/cé.yml": "on: push\n"}}])
+    f = sandbox.factory(auto_merge=True)
+    job = await f.run_issue(45)
+    await settle(f)
+    assert job["stage"] == "needs-human", job.get("error")
+    assert ".github/workflows/cé.yml" in (f.job_dir(job) / "decision.md").read_text()
+
+
+async def test_escalate_paths_see_both_sides_of_a_rename(sandbox):
+    from software_factory.gate import escalated_paths
+
+    sandbox.add_issue(46, "Rename into a matching path")
+    f = sandbox.factory()
+    job = await f.run_issue(46)
+    await settle(f)
+    wt = Path(job["worktree"])
+    sh(wt, "git", "mv", "README.md", "Dockerfile")
+    sh(wt, "git", "commit", "-qm", "rename")
+    # With rename detection this would be one R row for the old path, README.md, which matches nothing.
+    assert await escalated_paths(f.config, wt, "origin/main") == [("A", "Dockerfile", "Dockerfile*")]
+
+
+async def test_escalate_paths_no_match_behaves_as_before(sandbox):
+    sandbox.add_issue(42, "Only feature.txt")
+    f = sandbox.factory()
+    assert "uv.lock" in f.config.escalate_paths  # the default list applies
+    job = await f.run_issue(42)
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+    assert not (f.job_dir(job) / "decision.md").read_text().count("escalate_paths")
+
+
+async def test_escalate_paths_empty_list_turns_it_off(sandbox):
+    sandbox.add_issue(43, "Lockfile with the check off")
+    sandbox.scenario(builder=[{"_files": {"uv.lock": "lock\n"}}])
+    f = sandbox.factory(auto_merge=True, escalate_paths=[])
+    job = await f.run_issue(43)
+    await settle(f)
+    assert job["stage"] == "merged", job.get("error")
+
+
+async def test_escalate_paths_invalid_value_stops_the_job(sandbox):
+    sandbox.add_issue(44, "Bad escalate_paths")
+    f = sandbox.factory(auto_merge=True, escalate_paths="uv.lock")
+    job = await f.run_issue(44)
+    await settle(f)
+    assert job["stage"] == "approve"
+    assert "escalate_paths" in job["error"]
+    assert sandbox.gh()["prs"][str(job["pr"])]["state"] == "OPEN"
 
 
 async def test_ui_merge_merges_an_approved_job(sandbox):
@@ -461,3 +563,269 @@ async def test_restart_marks_interrupted_jobs(sandbox):
     again = g.store.get(job["id"])
     assert again["runs"][0]["status"] == "interrupted"
     assert "Interrupted" in again["error"]
+
+
+class Ticks:
+    """Stands in for `Factory.watch_sleep`: no real sleeping, and the test decides when the next tick runs."""
+
+    def __init__(self, factory):
+        self.slept: list[int] = []
+        self.ticked = asyncio.Event()
+        self.go = asyncio.Event()
+        factory.watch_sleep = self.sleep
+
+    async def sleep(self, seconds: int) -> None:
+        self.slept.append(seconds)
+        self.ticked.set()
+        await self.go.wait()
+        self.go.clear()
+
+    async def wait(self) -> None:
+        """Wait until the current tick has finished."""
+        await asyncio.wait_for(self.ticked.wait(), 60)
+        self.ticked.clear()
+
+    async def next(self) -> None:
+        """Let the loop run its next tick, and wait for it to finish."""
+        self.go.set()
+        await self.wait()
+
+
+async def test_watch_starts_a_newly_labelled_issue(sandbox):
+    f = sandbox.factory(watch={"interval": 30})
+    ticks = Ticks(f)
+    f.start_watch()
+    assert f.watcher is not None
+    await ticks.wait()
+    assert f.issues_at and not f.store.jobs
+
+    sandbox.add_issue(40, "Watched")
+    await ticks.next()
+    await settle(f)
+    job = f.store.by_issue(40)
+    assert job and job["stage"] == "approved", job and job.get("error")
+    assert ticks.slept == [30, 30]
+    await f.shutdown()
+
+
+async def test_watch_off_polls_nothing(sandbox):
+    sandbox.add_issue(41, "Not watched")
+    f = sandbox.factory(watch={"interval": 0})
+    f.start_watch()
+    assert f.watcher is None
+    await asyncio.sleep(0.2)
+    assert f.issues_at is None and not f.store.jobs
+    assert f.snapshot()["config"]["watch"] == 0
+    await f.shutdown()
+
+
+async def test_watch_does_not_restart_failed_or_interrupted_jobs(sandbox):
+    sandbox.add_issue(42, "Spec writer crashes")
+    sandbox.add_issue(43, "Interrupted")
+    sandbox.scenario(**{"spec-writer": [{"_fail": "boom"}, {}]})
+    f = sandbox.factory()
+    failed = await f.run_issue(42)
+    await settle(f)
+    assert failed["stage"] == "spec" and "boom" in failed["error"]
+    interrupted = f.store.create({"number": 43, "title": "Interrupted", "url": "u"})
+    interrupted["stage"] = "build"
+    f.store.save(interrupted)
+
+    g = sandbox.factory(watch={"interval": 30})  # a restart: drain_failed is empty
+    assert not g.drain_failed
+    calls = len(sandbox.calls())
+    ticks = Ticks(g)
+    g.start_watch()
+    await ticks.wait()
+    await settle(g)
+    for job_id, stage in ((failed["id"], "spec"), (interrupted["id"], "build")):
+        job = g.store.get(job_id)
+        assert job["stage"] == stage and job["error"] and job_id not in g.tasks
+    assert len(sandbox.calls()) == calls
+
+    await g.resume(failed["id"])
+    await settle(g)
+    assert g.store.get(failed["id"])["stage"] == "approved"
+    await g.shutdown()
+
+
+async def test_watch_tick_keeps_drain_failed(sandbox):
+    f = sandbox.factory(watch={"interval": 30})
+    f.drain_failed = {"001-something"}
+    events, unsubscribe = f.bus.subscribe(lambda e: e["type"] == "draining")
+    await f.watch_tick()
+    unsubscribe()
+    assert f.drain_failed == {"001-something"}
+    assert f.issues_at and not f.draining
+    while not events.empty():
+        assert events.get_nowait()["draining"] is False
+
+
+async def test_watch_poll_failure_shows_a_notice_and_continues(sandbox):
+    sandbox.set_offline(True)
+    sandbox.add_issue(44, "Waits for the network")
+    f = sandbox.factory(watch={"interval": 30})
+    notices, unsubscribe = f.bus.subscribe(lambda e: e["type"] == "notice")
+    ticks = Ticks(f)
+    f.start_watch()
+    await ticks.wait()
+    assert "offline" in notices.get_nowait()["text"]
+    assert f.issues_at is None and not f.store.jobs and not f.draining
+
+    sandbox.set_offline(False)
+    await ticks.next()
+    await settle(f)
+    unsubscribe()
+    assert f.issues_at
+    job = f.store.by_issue(44)
+    assert job and job["stage"] == "approved", job and job.get("error")
+    await f.shutdown()
+
+
+async def test_shutdown_cancels_the_watcher(sandbox):
+    f = sandbox.factory(watch={"interval": 30})
+    ticks = Ticks(f)
+    f.start_watch()
+    watcher = f.watcher
+    f.start_watch()  # already running: no second task
+    assert f.watcher is watcher
+    await ticks.wait()
+    await f.shutdown()
+    assert watcher.done() and watcher.cancelled()
+    assert f.watcher is None
+
+
+# ---- replay -----------------------------------------------------------------------
+
+
+@pytest.fixture
+def replay_env(monkeypatch):
+    monkeypatch.setenv("FACTORY_CLAUDE", str(FAKE_BIN / "claude"))
+    monkeypatch.setenv("FACTORY_SRT", str(FAKE_BIN / "srt"))
+
+
+async def approved_job(sandbox, number: int = 1) -> dict:
+    sandbox.add_issue(number, "Add a feature file")
+    f = sandbox.factory()
+    job = await f.run_issue(number)
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+    return job
+
+
+def folder_bytes(folder: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+def skipped(folder: Path) -> list[dict]:
+    return [json.loads(line) for line in (folder / "skipped.jsonl").read_text().splitlines()]
+
+
+def assert_cleaned_up(sandbox, job: dict) -> None:
+    assert job["worktree"] not in sh(sandbox.repo, "git", "worktree", "list")
+    assert not Path(job["worktree"]).exists()
+    assert sh(sandbox.repo, "git", "branch", "--list", "factory-replay/*").strip() == ""
+
+
+def test_replay_reaches_verdict_without_github_or_push(sandbox, replay_env, capsys):
+    job = asyncio.run(approved_job(sandbox))
+    original_dir = sandbox.repo / "factory" / "jobs" / job["id"]
+    before_files = folder_bytes(original_dir)
+    before_branch = sh(sandbox.repo, "git", "rev-parse", job["branch"])
+    before_remote = sh(sandbox.repo, "git", "ls-remote", str(sandbox.origin))
+    before_pr = sandbox.gh()["prs"][str(job["pr"])]
+    gh_calls = len(sandbox.gh_calls())
+    capsys.readouterr()
+
+    assert cli.main(["replay", job["id"], "--repo", str(sandbox.repo)]) == 0
+    out, err = capsys.readouterr()
+
+    folder = sandbox.repo / "factory" / "replays" / f"{job['id']}-1"
+    replay = json.loads((folder / "job.json").read_text())
+    assert replay["stage"] == "approved", replay.get("error")
+    assert replay["replay_of"] == job["id"] and replay["base_sha"] == job["base_sha"]
+    assert replay["branch"] == f"factory-replay/{job['id']}-1"
+    for name in ("intake.md", "spec.md", "build.md", "round-1/checks.md", "round-1/review-code.md",
+                 "decision.md", "report.md"):
+        assert (folder / name).is_file(), name
+    assert (folder / "issue.md").read_bytes() == (original_dir / "issue.md").read_bytes()
+    assert "intake ACCEPT" in err  # progress notes on stderr
+
+    # Nothing reached GitHub or origin.
+    assert len(sandbox.gh_calls()) == gh_calls
+    after_remote = sh(sandbox.repo, "git", "ls-remote", str(sandbox.origin))
+    assert after_remote == before_remote and "factory-replay/" not in after_remote
+    actions = {e["action"] for e in skipped(folder)}
+    assert {"push", "create_pr", "comment_issue"} <= actions
+
+    # The agents compared against the base commit.
+    builder = [c for c in sandbox.calls() if c["role"] == "builder"][-1]
+    assert f"Base commit: {job['base_sha']} (use it wherever" in builder["prompt"]
+    assert "Base branch:" not in builder["prompt"]
+
+    report = (folder / "report.md").read_text()
+    assert out == report
+    assert f"|  | Original ({job['id']}) | Replay ({job['id']}-1) |" in report
+    assert "| Rounds used | 1 | 1 |" in report
+    assert "| Round 1 review: code | PASS | PASS |" in report
+    assert "| Outcome | APPROVE | APPROVE |" in report
+    assert "| Cost | $0.050 | $0.050 |" in report
+    assert "| Gate passed first time | yes | yes |" in report
+
+    # The original is untouched.
+    assert folder_bytes(original_dir) == before_files
+    assert sh(sandbox.repo, "git", "rev-parse", job["branch"]) == before_branch
+    assert sandbox.gh()["prs"][str(job["pr"])] == before_pr
+    assert_cleaned_up(sandbox, replay)
+
+
+def test_replay_without_base_sha_is_refused(sandbox, replay_env, capsys):
+    job = asyncio.run(approved_job(sandbox))
+    path = sandbox.repo / "factory" / "jobs" / job["id"] / "job.json"
+    data = json.loads(path.read_text())
+    del data["base_sha"]
+    path.write_text(json.dumps(data))
+
+    assert cli.main(["replay", job["id"], "--repo", str(sandbox.repo)]) == 1
+    assert "predates base_sha recording" in capsys.readouterr().err
+    assert not (sandbox.repo / "factory" / "replays").exists()
+
+    assert cli.main(["replay", "999-nope", "--repo", str(sandbox.repo)]) == 1
+    assert "factory: no job 999-nope" in capsys.readouterr().err
+    assert not (sandbox.repo / "factory" / "replays").exists()
+
+
+async def test_replay_stops_where_a_job_would_wait(sandbox, replay_env):
+    from software_factory.replay import run_replay
+
+    job = await approved_job(sandbox)
+    config = config_mod.load(sandbox.repo)
+
+    sandbox.scenario(intake=[{"decision": "NEEDS-INFO", "questions": ["Which colour?"]}])
+    result = await run_replay(config, job["id"])
+    assert result.exit_code == 0 and result.job["stage"] == "needs-info"
+    assert result.folder.name == f"{job['id']}-1"
+    assert "| Outcome | APPROVE | stopped at needs-info |" in (result.folder / "report.md").read_text()
+    assert_cleaned_up(sandbox, result.job)
+
+    sandbox.scenario(builder=[{"status": "BLOCKED", "blocked": "No way to do it.", "_action": "none"}])
+    result = await run_replay(config, job["id"])
+    assert result.exit_code == 0 and result.job["stage"] == "needs-human"
+    assert result.folder.name == f"{job['id']}-2"
+    assert "| Outcome | APPROVE | stopped at needs-human: The builder is blocked: |" in result.report
+    assert_cleaned_up(sandbox, result.job)
+
+
+async def test_replay_never_merges_with_auto_merge(sandbox, replay_env):
+    from software_factory.replay import run_replay
+
+    job = await approved_job(sandbox)
+    gh_calls = len(sandbox.gh_calls())
+    config = config_mod.load(sandbox.repo)
+    config.data["auto_merge"] = True
+
+    result = await run_replay(config, job["id"])
+    assert result.job["stage"] == "approved", result.job.get("error")
+    assert "merge_pr" not in {e["action"] for e in skipped(result.folder)}
+    assert len(sandbox.gh_calls()) == gh_calls
+    assert_cleaned_up(sandbox, result.job)

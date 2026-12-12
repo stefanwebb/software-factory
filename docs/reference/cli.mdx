@@ -1,11 +1,11 @@
 ---
 title: "CLI"
-description: "The factory command: init, serve, status, doctor and token."
+description: "The factory command: init, serve, status, replay, doctor and token."
 icon: "terminal"
 ---
 
 Every command works on the git repository containing the current directory.
-Pass `--repo <path>` to `serve`, `status`, `doctor` or `token` to work on
+Pass `--repo <path>` to `serve`, `status`, `replay`, `doctor` or `token` to work on
 another one.
 
 ## factory init
@@ -18,8 +18,8 @@ factory init [--agents] [--force] [--no-labels]
 
 Writes `factory/config.toml` (with `base_branch` detected from `origin/HEAD`,
 GitHub, or the current branch) and `factory/checks.sh` (guessed from the
-repo, see [Writing checks](/guides/writing-checks)). It adds `/factory/jobs/`
-and `/.worktrees/` to `.gitignore` and creates the four GitHub labels.
+repo, see [Writing checks](/guides/writing-checks)). It adds `/factory/jobs/`,
+`/factory/replays/` and `/.worktrees/` to `.gitignore` and creates the four GitHub labels.
 Existing files are kept. Running it again is safe.
 
 <ParamField path="--agents" type="flag">
@@ -37,11 +37,12 @@ Existing files are kept. Running it again is safe.
 Start the orchestrator and its web UI.
 
 ```bash
-factory serve [--repo PATH] [--host HOST] [--port N] [--open]
+factory serve [--repo PATH] [--host HOST] [--port N] [--open] [--watch [SECONDS]]
 ```
 
 Refuses to start if the sandbox is enabled but `srt` or the agents' login is
-missing, and explains how to fix it.
+missing, and explains how to fix it. Also refuses a watch interval that isn't
+`0` or a whole number of at least 30 seconds.
 
 <ParamField path="--host" type="string" default="127.0.0.1">
   Interface to bind. A non-loopback host also disables the `Host`-header check, so only use one on a trusted network.
@@ -51,6 +52,11 @@ missing, and explains how to fix it.
 </ParamField>
 <ParamField path="--open" type="flag">
   Open the UI in your browser.
+</ParamField>
+<ParamField path="--watch" type="number">
+  Check the queue on a timer, every `SECONDS` (at least 30), doing what **Run queue** does without a click. A bare
+  `--watch` uses `[watch] interval`, or 60 if that is `0`; `--watch 0` turns watch mode off for this run. Without the
+  flag, `[watch] interval` decides. See [`[watch]`](/reference/configuration#watch).
 </ParamField>
 
 ## factory status
@@ -66,6 +72,67 @@ job                        issue  stage     round  pr  tokens   cost
 001-add-a-power-operation  #5     approved  2      #6  510,952  $0.18
 total $0.18 API-equivalent
 ```
+
+## factory replay
+
+Re-run a past job's issue and compare the replay with the original.
+
+```bash
+factory replay <job-id> [--repo PATH]
+```
+
+The replay runs the job's `issue.md` through intake → approve again, starting
+from the commit the original started from (its `base_sha`), with the current
+prompts, models, reviewer routing, `max_rounds`, sandbox and
+`factory/checks.sh`. Use it to see whether a prompt, model or routing change
+made the factory better. It runs in the foreground, shows progress on stderr,
+and doesn't need the server. It stops where a real job would wait or end:
+`approved`, `needs-human`, `needs-info`, `rejected` or a step error. Ctrl-C
+cancels it.
+
+Before creating anything it checks, in order, that:
+
+- `factory/jobs/<job-id>/job.json` exists
+- the job has a `base_sha` (jobs from before it was recorded, or that never got
+  past intake, can't be replayed)
+- the job has an `issue.md`
+- the `base_sha` commit is in the local repository (fetch it if not)
+- the sandbox prerequisites hold, as for `factory serve`
+
+**What it writes.** Each replay gets a folder `factory/replays/<job-id>-<n>/`,
+numbered from 1. It holds its own `job.json` (with `replay_of` set to the
+original), a copy of `issue.md`, every step file and run log a job folder has,
+`skipped.jsonl` and `report.md`. Its worktree is
+`.worktrees/replay-<job-id>-<n>/` on branch `factory-replay/<job-id>-<n>`.
+Both are removed when the replay ends, however it ends. The folder is kept.
+
+**Isolation.** A replay reads nothing from GitHub, makes no `gh` call and
+pushes nothing. Every GitHub write it would have made (comments, labels, the
+PR and its description) and every push is appended to `skipped.jsonl`
+instead, with its arguments. `auto_merge` is treated as off, so a replay never
+merges. Agents are told to compare against `base_sha` rather than
+`origin/<base>`, and the factory does the same for commits ahead, protected
+paths and the token-leak scan. The original job's folder, branches and PR are
+never changed. Replays don't appear in `factory status` or the UI.
+
+**The report.** `report.md` is also printed to stdout. It's a table with one
+column for the original and one for the replay:
+
+| Row | Value |
+|---|---|
+| Intake decision, Risk | from intake |
+| Rounds used | the last round reached |
+| Gate passed first time | `yes` or `no`, from the first gate run |
+| Round *r* review: *reviewer* | each review's verdict, for every review file in either run |
+| Outcome | `APPROVE` or `ESCALATE` from the approver; otherwise `stopped at <stage>` with the first summary line of `decision.md`, `cancelled during <stage>`, or `error in <stage>: …` |
+| Final stage | the job's stage |
+| Agent runs, Turns, Tokens, Cost | usage, as in the PR's usage table |
+
+A value the run didn't record shows `–`.
+
+**Exit codes.** `0` when the replay reached any stage above (including
+`needs-human` and `needs-info`), `1` if a check failed or a step errored, `130`
+on Ctrl-C.
 
 ## factory doctor
 
@@ -83,7 +150,7 @@ factory doctor [--repo PATH] [--checks]
 | git origin | an `origin` remote exists |
 | `origin/<base>` exists | the base branch is on the remote |
 | `factory/checks.sh` | it exists |
-| runtime state gitignored | `factory/jobs/` and `.worktrees/` are ignored |
+| runtime state gitignored | `factory/jobs/`, `factory/replays/` and `.worktrees/` are ignored |
 | `[mcp] config` | (when configured) the MCP table is valid |
 | sandbox runtime | `srt` is installed |
 | agents' Claude login | a token or API key is available |

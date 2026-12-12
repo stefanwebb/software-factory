@@ -23,11 +23,24 @@ from .sandbox import Launch
 TAIL = 80
 
 
-async def protected_changes(config: Config, worktree: Path, base: str) -> list[str]:
+async def protected_changes(config: Config, worktree: Path, base_ref: str) -> list[str]:
     hits = []
-    for status, path in await gitops.changed_files(worktree, base):
+    for status, path in await gitops.changed_files(worktree, base_ref):
         if status != "A" and any(fnmatch.fnmatch(path, p) for p in config["protected_paths"]):
             hits.append(f"{status} {path}")
+    return hits
+
+
+async def escalated_paths(config: Config, worktree: Path, base_ref: str) -> list[tuple[str, str, str]]:
+    """(status, path, first matching pattern) for each changed file that matches escalate_paths."""
+    patterns = config.escalate_paths
+    if not patterns:
+        return []
+    hits = []
+    for status, path in await gitops.changed_files(worktree, base_ref, renames=False):
+        pattern = next((p for p in patterns if fnmatch.fnmatch(path, p)), None)
+        if pattern is not None:
+            hits.append((status, path, pattern))
     return hits
 
 
@@ -67,12 +80,12 @@ async def run_checks(config: Config, worktree: Path, emit: Callable[[str], None]
     return code, "\n".join(lines), int(time.monotonic() - start)
 
 
-async def gate(config: Config, job: dict, round_dir: Path, *, merge: bool,
+async def gate(config: Config, job: dict, round_dir: Path, *, merge: bool, base_ref: str,
                emit: Callable[[str], None], procs: set, launch: Launch | None = None) -> str:
     """Write round-N/checks.md (or merge-checks.md) and return PASS or FAIL."""
     worktree = Path(job["worktree"])
     commit = await gitops.head(worktree)
-    protected = await protected_changes(config, worktree, job["base"])
+    protected = await protected_changes(config, worktree, base_ref)
     for p in protected:
         emit(f"factory: protected path changed: {p}")
     code, log, seconds = await run_checks(config, worktree, emit, procs, launch)

@@ -4,31 +4,32 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Software factory</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23c2410c'/%3E%3Cpath d='M8 24V14l5.5 4v-4l5.5 4V8h5v16z' fill='%23fff'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/app.css">
 </head>
-<body>
+<body data-view="board">
   <header class="topbar">
-    <div class="brand">
-      <span class="logo" aria-hidden="true">◧</span>
+    <a class="brand" href="#/" title="Back to the board">
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><path d="M8 24V14l5.5 4v-4l5.5 4V8h5v16z"/></svg>
       <div>
         <h1>Software factory</h1>
         <div class="repo" id="repo"></div>
       </div>
-    </div>
+    </a>
     <div class="stats" id="stats"></div>
     <div class="top-actions">
-      <span class="conn" id="conn" title="Live connection">●</span>
+      <span class="conn" id="conn" title="Connection to the factory server"><i></i></span>
       <button id="refresh" class="ghost">Refresh queue</button>
       <button id="run-queue" class="primary">Run queue</button>
     </div>
   </header>
 
-  <main class="layout">
+  <main class="kanban" id="kanban" aria-label="Board"></main>
+
+  <div class="layout">
     <aside class="board" id="board" aria-label="Jobs"></aside>
-    <section class="detail" id="detail" aria-live="polite">
-      <div class="empty">Select a job to watch its agents work, or press <b>Run queue</b>.</div>
-    </section>
-  </main>
+    <section class="detail" id="detail" aria-live="polite"></section>
+  </div>
 
   <div class="toasts" id="toasts" role="status"></div>
   <script src="/static/app.js"></script>
