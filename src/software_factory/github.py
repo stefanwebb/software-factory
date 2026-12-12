@@ -186,9 +186,16 @@ def quote(text: str) -> str:
     return "\n".join("> " + line for line in (text.strip() or "(empty)").splitlines())
 
 
+def author_login(item: dict) -> str | None:
+    """An issue's or comment's author login, or None when there is none (the account was deleted)."""
+    login = (item.get("author") or {}).get("login")
+    return login if isinstance(login, str) and login else None
+
+
 def is_factory_comment(comment: dict, operator: str) -> bool:
     """A comment the factory posted: it starts with the marker and the operator wrote it."""
-    return comment["body"].startswith(MARKER) and (comment.get("author") or {}).get("login") == operator
+    login = author_login(comment)
+    return comment["body"].startswith(MARKER) and login is not None and login == operator
 
 
 def after_marker(comment: dict) -> str:
@@ -209,12 +216,12 @@ def unapproved_edits(history: dict, operator: str) -> list[dict]:
 
 def replied_since_question(issue: dict, operator: str) -> bool:
     """Whether the author or operator commented after the factory's last comment."""
-    trusted = {issue["author"]["login"], operator}
+    trusted = {x for x in (author_login(issue), operator) if x}
     asked, replied = False, False
     for c in issue["comments"]:
         if is_factory_comment(c, operator):
             asked, replied = True, False
-        elif asked and c["author"]["login"] in trusted:
+        elif asked and author_login(c) in trusted:
             replied = True
     return replied
 
@@ -224,13 +231,15 @@ def issue_markdown(issue: dict, operator: str, *, label_at: str | None) -> str:
 
     Every operator comment is kept. The author's comments are kept when posted before the label time
     (`label_at`) and never edited (`includesCreatedEdit` is false), or when posted after the first NEEDS-INFO
-    question since it; every other comment is left out.
+    question since it; every other comment is left out, as is every comment with no author (a deleted account).
+    When the issue's own author was deleted, only operator comments are kept.
     """
-    author = issue["author"]["login"]
+    author = author_login(issue)
+    opened = f"Opened by @{author}." if author else "Opened by an account that has since been deleted."
     lines = [
         f"# Issue #{issue['number']}: {issue['title']}",
         "",
-        f"Opened by @{author}. {issue['url']}",
+        f"{opened} {issue['url']}",
         "",
         DATA_NOTE,
         "",
@@ -243,13 +252,15 @@ def issue_markdown(issue: dict, operator: str, *, label_at: str | None) -> str:
                  and (label_at is None or _time(c["createdAt"]) >= _time(label_at))), default=None)
 
     def keep(c: dict) -> bool:
-        login = c["author"]["login"]
+        login = author_login(c)
+        if login is None:
+            return False
         if login == operator:
             return True
         at = _time(c["createdAt"])
         # An edited comment may have changed after the label, so only an unedited one counts as labelled text.
         labelled = label_at is not None and at < _time(label_at) and c.get("includesCreatedEdit") is False
-        return login == author and (labelled or (asked is not None and at > asked))
+        return author is not None and login == author and (labelled or (asked is not None and at > asked))
 
     comments = [c for c in every if keep(c)]
     if comments:
@@ -258,7 +269,7 @@ def issue_markdown(issue: dict, operator: str, *, label_at: str | None) -> str:
             if is_factory_comment(c, operator):
                 who, body = "the factory", c["body"].removeprefix(MARKER)
             else:
-                who, body = f"@{c['author']['login']}", c["body"]
+                who, body = f"@{author_login(c)}", c["body"]
             lines += ["", f"### {who}, {c['createdAt']}", "", quote(body)]
     return "\n".join(lines) + "\n"
 

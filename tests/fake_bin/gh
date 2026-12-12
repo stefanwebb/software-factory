@@ -84,7 +84,8 @@ elif group == "api" and cmd.startswith("repos/{owner}/{repo}/"):
     pr = state["prs"][number]
     if kind == "issues" and what == "comments":
         for c in pr["comments"]:
-            out({"id": c["id"], "user": {"login": c["author"]["login"]}, "body": c["body"],
+            login = (c.get("author") or {}).get("login")
+            out({"id": c["id"], "user": {"login": login} if login else None, "body": c["body"],
                  "created_at": c["createdAt"]})
     elif kind == "pulls" and what == "reviews":
         for r in pr["reviews"]:
