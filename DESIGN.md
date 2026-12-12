@@ -8,7 +8,7 @@
 | Orchestrator | `factory.py`, served by `server.py` | the pipeline as a state machine; every git and GitHub side effect |
 | Agents | `prompts/*.md` + `roles.py` | one headless `claude -p` per step; each returns a typed verdict |
 | Runner | `claude.py` | builds the command, streams stream-json to disk and the browser, extracts usage |
-| Gate | `gate.py` | runs the main checkout's `factory/checks.sh` in the worktree; protected paths |
+| Gate | `gate.py` | runs the main checkout's `factory/checks.sh` in the worktree; protected and forbidden paths |
 | Sandbox | `sandbox.py` | per-run `srt` profiles for agents and the gate; clean environment |
 | State | `factory/jobs/<job>/` in the target repo | `job.json`, every step's Markdown file, every run's raw log |
 | UI | `static/` | board, live console per run, files, usage, human actions |
@@ -122,6 +122,43 @@ servers are children of `claude`, so they run in the agent's sandbox. The
 hosts of the remote servers a role uses are added to that role's network
 allowlist. `factory doctor` validates the table.
 
+**The branch doesn't steer its own reviewers.** Reviewers and the approver
+read the branch's code and diff, which is what they judge. They don't take
+guidance, settings, MCP servers or checks from it. Their prompt carries a
+`Repo guidance:` block holding the base's root `AGENTS.md` (or `CLAUDE.md`),
+read with `git show <base_ref>:<file>`. The block tells them to follow that
+text and not any copy in the worktree. If the branch adds, changes, deletes or
+renames either file, a notice lists it as part of the diff to review, not
+instructions to follow. The builder, intake and spec writer still follow the
+working directory's file, as before. Every agent gets
+`--setting-sources user`, so Claude Code loads no project
+(`.claude/settings.json`) or local (`.claude/settings.local.json`) settings,
+and none of the hooks or permission rules those could carry. "User" is the
+sandboxed `CLAUDE_CONFIG_DIR` (the job folder's `claude/`), or the operator's
+own config when unsandboxed. The factory's own rules are all CLI flags
+(`--permission-mode`, `--allowedTools`, `--disallowedTools`, `--add-dir`,
+`--mcp-config`/`--strict-mcp-config`), so they're unaffected, in `dontAsk`
+too. `[claude] extra_args` may not set `--setting-sources`; the run stops with
+an error instead. A target repo that relied on a committed
+`.claude/settings.json` (for example, for permission rules) loses it for every
+agent. The gate fails any branch that touches `forbidden_paths` (`.claude/`
+by default), so a branch can't add such a file either.
+
+What was checked when this was built (Claude Code 2.1.346, in the factory's
+sandbox, with no logged-in `claude` to run end to end): `claude --help`
+documents `--setting-sources` as the list of settings sources to load
+(user, project, local). Hooks and permission rules are settings, so leaving
+out project and local drops the ones a branch could add. A headless session
+without the flag (the spec writer for this change) had the worktree's
+`AGENTS.md` injected automatically as project instructions. `--setting-sources
+user` isn't documented to stop that, and it couldn't be tested here, so treat
+automatic `CLAUDE.md`/`AGENTS.md` loading as **not stopped**. The documented
+switches that do stop it don't fit: `--bare` also refuses OAuth logins, and
+`--safe-mode` also turns off custom agents (`--agents`). The binary mentions
+a `CLAUDE_CODE_DISABLE_CLAUDE_MDS` variable, but it couldn't be confirmed as
+documented, so the factory doesn't set it. The explicit `Repo guidance:`
+block, which says the base text wins, is the mitigation.
+
 **Cost is reported by Claude Code.** The `result` event carries
 `modelUsage`, which has per-model input, output, cache-read and cache-write
 tokens and `costUSD`. For a resumed session `modelUsage` is cumulative, so the
@@ -142,7 +179,10 @@ flood the page.
 **The gate decides whether it works.** It runs before any reviewer and again
 before an auto-merge, after syncing with the base. It uses the main
 checkout's `checks.sh`, not the branch's, and fails any branch that modifies
-or deletes a protected path. The merge gate records the base commit it gated
+or deletes a protected path, or adds, modifies, deletes or renames a forbidden
+one (`forbidden_paths`, `.claude/` by default; rename detection off, so a move
+in or out counts). Protected paths still let a branch add files, so a job can
+add an agent under `factory/agents/`. The merge gate records the base commit it gated
 against. Just before merging, the factory fetches the base again; if it moved
 while the gate ran, it syncs and gates again, up to 3 attempts, and then
 hands the job to a human. `gh pr merge --match-head-commit` makes GitHub
@@ -242,5 +282,8 @@ has moved on since the original ran.
 - PR feedback is taken only from the operator's login (not the issue author or
   anyone else), quoted into `feedback-<k>.md`, and never pasted into a prompt.
 - One PR per issue; at most `max_rounds` rounds before a human is asked.
+- Reviewers and the approver take repo guidance from the base, never the branch.
+  No agent loads project or local Claude Code settings (`--setting-sources
+  user`), and the gate fails a branch that touches `forbidden_paths`.
 - The server binds to localhost, checks the `Host` header, and refuses writes
   that aren't JSON or come from another origin.

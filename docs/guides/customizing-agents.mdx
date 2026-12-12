@@ -64,9 +64,15 @@ A role's system prompt is its own file followed by `_common.md`.
 
 ## Steer with AGENTS.md
 
-Every agent is told to read `AGENTS.md` or `CLAUDE.md` at the root of its working
-directory and follow it. This is the best place for repository knowledge that
-isn't factory-specific:
+Every agent follows the repo's `AGENTS.md`, or `CLAUDE.md` if there is no
+`AGENTS.md`. This is the best place for repository knowledge that isn't
+factory-specific. The builder, intake and spec writer read it at the root of
+their working directory. Reviewers and the approver get the base branch's copy
+in their prompt (`git show origin/<base>:AGENTS.md`) and are told to ignore the
+worktree's. A change to the file on a job's branch reaches them only as part
+of the diff they review, with a notice saying so. It never changes the
+instructions they follow. To change what the reviewers follow, commit the
+change to your base branch.
 
 ```markdown AGENTS.md
 # calc
@@ -78,6 +84,14 @@ isn't factory-specific:
 ```
 
 The builder does the fresh-checkout setup from it in round 1.
+
+<Note>
+  If you override `_common.md` in `factory/agents/`, update its guidance
+  bullet: it should tell agents to follow the prompt's `Repo guidance:` part.
+  An older copy that says "read `AGENTS.md` in your working directory" gives
+  reviewers conflicting instructions, though the prompt's own block says the
+  base text wins.
+</Note>
 
 ## Pick models and budgets
 
@@ -126,3 +140,9 @@ picks the executable (or set the `FACTORY_CLAUDE` environment variable):
 binary = "claude"
 extra_args = ["--fallback-model", "sonnet"]
 ```
+
+The factory always passes `--setting-sources user`, so no agent loads project
+or local Claude Code settings (`.claude/settings.json`,
+`.claude/settings.local.json`) from its working directory. `extra_args` may not
+contain `--setting-sources`: a run with it stops with an error, and
+`factory doctor` reports it.

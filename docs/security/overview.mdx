@@ -66,8 +66,23 @@ flowchart TB
   <Accordion title="The judge can't be edited by the judged" icon="scale-balanced">
     The gate runs the main checkout's `factory/checks.sh`, not the branch's.
     Protected paths (checks, config, prompts, MCP servers) can't be modified by
-    a job. MCP servers come only from the main checkout's config, and
+    a job. Forbidden paths (`.claude/` by default) can't be added, modified,
+    deleted or renamed. MCP servers come only from the main checkout's config, and
     `--strict-mcp-config` stops a branch's `.mcp.json` from loading.
+  </Accordion>
+  <Accordion title="The branch can't steer its reviewers" icon="user-shield">
+    Reviewers and the approver read the branch's code and diff, but take no
+    guidance, settings, MCP servers or checks from it. Their prompt holds the
+    base's `AGENTS.md` (or `CLAUDE.md`) and tells them to follow it, not the
+    worktree's copy. If the branch changes either file, a notice says the
+    branch's version is part of the diff, not instructions. Every agent runs
+    with `--setting-sources user`, so no project or local Claude Code
+    settings (`.claude/settings.json`, `.claude/settings.local.json`), and
+    none of their hooks or permission rules, are loaded. A repo that relied
+    on a committed `.claude/settings.json` loses it for every agent. Claude
+    Code may still load the worktree's `AGENTS.md`/`CLAUDE.md` as project
+    instructions on its own: that couldn't be switched off in a way that
+    works with the factory, so the explicit base text is the mitigation.
   </Accordion>
   <Accordion title="The server is local" icon="house-lock">
     The web server binds to localhost, checks the `Host` header, and refuses
