@@ -4,7 +4,7 @@
 
 # How many jobs run at once. Every job between intake and merge holds a slot;
 # jobs waiting on a human or an issue author don't.
-concurrency = 2
+concurrency = 5
 
 # Build rounds (build -> gate -> review) per job before a human is asked.
 max_rounds = 3
