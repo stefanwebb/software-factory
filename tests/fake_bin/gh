@@ -38,9 +38,33 @@ def out(obj):
 def log(entry):
     state.setdefault("log", []).append(entry)
 
+def next_id():
+    state["next_id"] = state.get("next_id", 0) + 1
+    return state["next_id"]
+
 group, cmd = args[0], args[1] if len(args) > 1 else None
 if group == "api" and cmd == "user":
     out({"login": state["login"]})
+elif group == "api" and cmd.startswith("repos/{owner}/{repo}/"):
+    # REST list endpoints, printed as `--paginate --jq .[]` would: one object per line.
+    if "--paginate" not in args or opt("--jq") != ".[]":
+        print(f"fake gh: {cmd} needs --paginate --jq .[]", file=sys.stderr)
+        sys.exit(1)
+    _, _, _, kind, number, what = cmd.split("/")
+    pr = state["prs"][number]
+    if kind == "issues" and what == "comments":
+        for c in pr["comments"]:
+            out({"id": c["id"], "user": {"login": c["author"]["login"]}, "body": c["body"],
+                 "created_at": c["createdAt"]})
+    elif kind == "pulls" and what == "reviews":
+        for r in pr["reviews"]:
+            out(r)
+    elif kind == "pulls" and what == "comments":
+        for c in pr["review_comments"]:
+            out(c)
+    else:
+        print(f"fake gh: unsupported {args}", file=sys.stderr)
+        sys.exit(1)
 elif group == "repo":
     out({"nameWithOwner": "acme/demo", "url": "https://github.com/acme/demo", "defaultBranchRef": {"name": "main"}})
 elif group == "label":
@@ -59,6 +83,7 @@ elif group == "issue":
             issue["comments"].append({"author": {"login": state["login"]}, "body": body(), "createdAt": stamp()})
             log(["issue-comment", issue["number"]])
         elif cmd == "edit":
+            log(["issue-labels", issue["number"], opts("--add-label"), opts("--remove-label")])
             for l in opts("--add-label"):
                 if l not in issue["labels"]:
                     issue["labels"].append(l)
@@ -79,7 +104,7 @@ elif group == "pr":
         url = f"https://github.com/acme/demo/pull/{number}"
         state["prs"][str(number)] = {"number": number, "url": url, "state": "OPEN", "isDraft": "--draft" in args,
                                      "head": opt("--head"), "base": opt("--base"), "title": opt("--title"),
-                                     "body": body(), "comments": []}
+                                     "body": body(), "comments": [], "reviews": [], "review_comments": []}
         save()
         print(url)
     else:
@@ -92,7 +117,8 @@ elif group == "pr":
         elif cmd == "ready":
             pr["isDraft"] = False
         elif cmd == "comment":
-            pr["comments"].append(body())
+            pr["comments"].append({"id": next_id(), "author": {"login": state["login"]}, "body": body(),
+                                   "createdAt": stamp()})
         elif cmd == "merge":
             pr["state"], pr["merge_method"] = "MERGED", [a for a in args[3:] if a.startswith("--")][0]
             # Land the pushed head on the base (a fast-forward stands in for GitHub's merge).

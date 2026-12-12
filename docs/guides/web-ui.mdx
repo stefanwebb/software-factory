@@ -49,9 +49,10 @@ the logo and <kbd>Esc</kbd> all return to the board.
 - **Stats**: slots in use against `concurrency`, jobs waiting on you (highlighted when there are any), and total tokens and API-equivalent spend. In
   [watch mode](/reference/configuration#watch) a further stat shows the interval and the local time of the last
   successful queue check (`every 60s · watching · checked 14:02:31`). A failed check shows as a notice instead.
-- **Refresh queue**: re-reads open issues labelled `factory`. It also detects PRs merged on GitHub and marks their jobs merged.
-  The page does this by itself each time you open or reload it; the button does it again on demand. A refresh only
-  reads GitHub: it never starts jobs.
+- **Refresh queue**: re-reads open issues labelled `factory`. It also detects PRs merged on GitHub and marks their jobs merged,
+  rejects jobs whose PR was closed without merging, and starts a round for new feedback you left on a waiting job's PR.
+  The page does this by itself each time you open or reload it; the button does it again on demand. A refresh never
+  starts a queued issue.
 - **Run queue**: drains the queue, keeping `concurrency` jobs running until nothing is left to start.
 
 ### Board

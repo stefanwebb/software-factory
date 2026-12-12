@@ -6,6 +6,7 @@ import asyncio
 import json
 import subprocess
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -87,6 +88,39 @@ class Sandbox:
         state["issues"][str(number)]["comments"].append(
             {"author": {"login": login}, "body": body, "createdAt": f"2026-01-01T00:00:{state['clock']:02d}Z"})
         self.gh_state.write_text(json.dumps(state))
+
+    @staticmethod
+    def _stamp(state: dict) -> str:
+        """The next time on the fake gh's clock, in its format."""
+        state["clock"] = state.get("clock", 0) + 1
+        return datetime.fromtimestamp(1_700_000_000 + state["clock"], timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    @staticmethod
+    def _id(state: dict) -> int:
+        state["next_id"] = state.get("next_id", 0) + 1
+        return state["next_id"]
+
+    def pr_comment_as(self, pr: int, login: str, body: str) -> int:
+        state = self.gh()
+        cid = self._id(state)
+        state["prs"][str(pr)]["comments"].append(
+            {"id": cid, "author": {"login": login}, "body": body, "createdAt": self._stamp(state)})
+        self.gh_state.write_text(json.dumps(state))
+        return cid
+
+    def pr_review_as(self, pr: int, login: str, body: str = "", state: str = "COMMENTED", inline=()) -> int:
+        """A review with inline comments [(path, line or None, body)]; PENDING ones have no submitted_at."""
+        gh = self.gh()
+        p = gh["prs"][str(pr)]
+        rid = self._id(gh)
+        for path, line, text in inline:
+            p["review_comments"].append({"id": self._id(gh), "user": {"login": login}, "body": text, "path": path,
+                                         "line": line, "pull_request_review_id": rid,
+                                         "created_at": self._stamp(gh)})
+        p["reviews"].append({"id": rid, "user": {"login": login}, "body": body, "state": state,
+                             "submitted_at": None if state == "PENDING" else self._stamp(gh)})
+        self.gh_state.write_text(json.dumps(gh))
+        return rid
 
     def advance_base(self, path: str, text: str) -> str:
         """Commit `path` with `text` on main in the repo and push it to origin; returns the commit."""

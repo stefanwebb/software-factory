@@ -39,7 +39,7 @@ keeps it in `job.json` as `build_reason`:
 | `initial` | Round 1 | Implement `spec.md`, run the checks, verify the acceptance criteria, commit. |
 | `gate` | The gate failed | Read `round-<N>/checks.md` and `checks.log`, fix the cause, commit. |
 | `changes` | A reviewer asked for changes | Read every `review-*.md` in `round-<N>/` and address each finding in reviews whose verdict is CHANGES. |
-| `feedback` | You gave feedback | Read `feedback-<k>.md` (it overrides the spec and reviews) and `decision.md`. |
+| `feedback` | You gave feedback, in the UI or on the PR | Read `feedback-<k>.md` (it overrides the spec and reviews) and `decision.md`. |
 | `conflict` | Merging hit a conflict with the base (once) | Run `git merge origin/<base>`, resolve the listed files keeping both sides' changes, run the checks, commit the merge. Report BLOCKED if both can't be kept. |
 | `fixup` | The builder left problems | Fix exactly these: wrong branch, uncommitted changes, no commits. |
 | `resume` | Interrupted mid-round | Check `git status` and `git log`, then finish this round. |

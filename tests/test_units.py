@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import settle
-from software_factory import cli, costs, roles
+from software_factory import cli, costs, github, roles
 from software_factory.claude import AgentSpec, build_command, view
 from software_factory.server import create_app
 from software_factory.store import TRANSITIONS, Refused, move
@@ -29,6 +29,54 @@ def test_moves_are_checked():
     move(job, "merged")  # a PR merged on GitHub ends any unfinished job
     with pytest.raises(Refused):
         move(job, "merged")
+    job = make_job(stage="build")
+    move(job, "rejected")  # a PR closed on GitHub ends a stopped job too
+    assert job["stage"] == "rejected"
+
+
+def test_pr_feedback_filters_orders_and_renders():
+    def user(login):
+        return {"login": login}
+
+    comments = [
+        {"id": 1, "user": user("op"), "body": "Before the marker.", "created_at": "2026-01-01T00:00:01Z"},
+        {"id": 2, "user": user("op"), "body": f"{github.MARKER}\nfactory", "created_at": "2026-01-01T00:00:02Z"},
+        {"id": 3, "user": user("op"), "body": "Late comment.", "created_at": "2026-01-01T00:00:09Z"},
+        {"id": 4, "user": user("mallory"), "body": "Untrusted.", "created_at": "2026-01-01T00:00:05Z"},
+        {"id": 5, "user": user("op"), "body": "Already used.", "created_at": "2026-01-01T00:00:06Z"},
+    ]
+    reviews = [
+        {"id": 10, "user": user("op"), "body": "", "state": "COMMENTED", "submitted_at": "2026-01-01T00:00:04Z"},
+        {"id": 11, "user": user("op"), "body": "Draft.", "state": "PENDING", "submitted_at": None},
+        {"id": 12, "user": user("op"), "body": "Looks close.", "state": "APPROVED",
+         "submitted_at": "2026-01-01T00:00:07Z"},
+    ]
+    inline = [  # drafted before the marker, but their review was submitted after it
+        {"id": 20, "user": user("op"), "body": "Fix this line.", "path": "a.py", "line": 3,
+         "pull_request_review_id": 10, "created_at": "2026-01-01T00:00:01Z"},
+        {"id": 21, "user": user("op"), "body": "Outdated.", "path": "b.py", "line": None,
+         "pull_request_review_id": 10, "created_at": "2026-01-01T00:00:01Z"},
+        {"id": 22, "user": user("op"), "body": "Pending.", "path": "a.py", "line": 1,
+         "pull_request_review_id": 11, "created_at": "2026-01-01T00:00:08Z"},
+    ]
+    items = github.pr_feedback(comments, reviews, inline, "op", {"comment:5"})
+    assert [i["key"] for i in items] == ["inline:20", "inline:21", "review:12", "comment:3"]
+    assert github.pr_feedback(comments, [], [], "op", set()) == [
+        {"key": f"comment:{n}", "kind": "comment", "login": "op", "at": at, "body": body, "state": None,
+         "path": None, "line": None}
+        for n, at, body in ((5, "2026-01-01T00:00:06Z", "Already used."), (3, "2026-01-01T00:00:09Z", "Late comment."))]
+    no_marker = [c for c in comments if c["id"] != 2]
+    assert [i["key"] for i in github.pr_feedback(no_marker, [], [], "op", set())] == [
+        "comment:1", "comment:5", "comment:3"]
+
+    md = github.pr_feedback_markdown(items, 2, 100, "op", "approved")
+    assert md.startswith("# Feedback 2\n\nFrom PR #100 on GitHub, written by @op while the job was approved.\n\n"
+                         + github.DATA_NOTE + "\n\n")
+    assert "### @op, inline comment, 2026-01-01T00:00:04Z\n\n`a.py:3`\n\n> Fix this line.\n" in md
+    assert "`b.py`\n\n> Outdated.\n" in md
+    assert "### @op, review (APPROVED), 2026-01-01T00:00:07Z\n\n> Looks close.\n" in md
+    assert md.endswith("### @op, comment, 2026-01-01T00:00:09Z\n\n> Late comment.\n")
+    assert "Draft." not in md and "Pending." not in md and "Untrusted." not in md
 
 
 def test_pr_body_keeps_human_text_and_replaces_factory_sections():

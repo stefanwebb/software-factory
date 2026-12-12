@@ -35,7 +35,7 @@ curl -s http://localhost:8765/api/jobs/001-add-a-power-operation | jq '.stage, .
 
 | Method | Path | Body | Does |
 |---|---|---|---|
-| `POST` | `/api/queue/refresh` | `{}` | Re-read open `factory` issues, detect PRs merged on GitHub |
+| `POST` | `/api/queue/refresh` | `{}` | Re-read open `factory` issues, detect PRs merged or closed on GitHub, take your PR feedback |
 | `POST` | `/api/queue/run` | `{}` | Drain the queue up to `concurrency` |
 | `POST` | `/api/issues/{n}/run` | `{}` | Start (or resume) the job for issue `n` |
 | `POST` | `/api/jobs/{id}/answer` | `{"text": "…"}` | `needs-info`: post the answer on the issue, rerun intake |

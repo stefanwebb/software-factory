@@ -17,8 +17,8 @@ factory/jobs/001-add-a-power-operation/
 ├── spec.md               # the spec
 ├── build.md              # the builder's report, with a log of every round
 ├── decision.md           # approver's APPROVE/ESCALATE, or why the factory escalated
-├── feedback-1.md         # your feedback, one file per time you sent some
-├── rejection.md          # if you rejected the job
+├── feedback-1.md         # your feedback (from the UI or the PR), one file per round it started
+├── rejection.md          # if you rejected the job, or its PR was closed on GitHub
 ├── round-1/
 │   ├── checks.md         # gate verdict, protected paths, last 80 lines
 │   ├── checks.log        # full checks.sh output
@@ -70,6 +70,15 @@ change. The important fields:
 </ResponseField>
 <ResponseField name="build_reason" type="object | null">
   Why the next build round runs: `initial`, `gate`, `changes`, `feedback`, `fixup` or `resume`.
+</ResponseField>
+<ResponseField name="pr_feedback_seen" type="array">
+  Keys of the PR comments, reviews and inline comments (`comment:<id>`,
+  `review:<id>`, `inline:<id>`) already turned into feedback. They never start
+  another round.
+</ResponseField>
+<ResponseField name="pr_feedback_reply_round" type="number | null">
+  The round started from PR feedback whose reply comment hasn't been posted
+  yet. Cleared once the round is pushed.
 </ResponseField>
 <ResponseField name="builder_session" type="string | null">
   The builder's Claude Code session id, resumed every round.

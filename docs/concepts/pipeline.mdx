@@ -51,13 +51,18 @@ stateDiagram-v2
     rejected --> [*]
 ```
 
-Two more moves aren't drawn, to keep the diagram readable:
+A few more moves aren't drawn, to keep the diagram readable:
 
 - **Cancel.** Any running stage can be cancelled. The job parks in
   `cancelled` and remembers its stage. **Resume** moves it back there, and
   **Reject** ends it.
 - **Merged on GitHub.** If a job's PR is merged on GitHub by any route, the
   next queue refresh moves the job to `merged` from whatever stage it was in.
+- **Closed on GitHub.** If a job's PR is closed without merging, the next queue
+  refresh moves the job to `rejected` from whatever stage it was in, removes
+  its labels, deletes the remote branch and the worktree.
+- **Feedback from the PR.** "Your feedback" can also come from the PR: see
+  [Feedback](/guides/human-in-the-loop) for comments and reviews left on GitHub.
 
 ## Stage groups
 
@@ -159,8 +164,10 @@ Two more moves aren't drawn, to keep the diagram readable:
 issues, restarts any running jobs that aren't active, and starts new jobs
 until `concurrency` jobs are running. Each time a job stops, it refills. It
 also notices when an issue's author has replied to a `needs-info` question,
-and sends that job back to intake. A job that stopped with an error isn't
-retried during the same drain.
+and sends that job back to intake. Like **Refresh queue**, it checks each
+`needs-human` or `approved` job's PR for new feedback from you and starts a
+round for it, and ends jobs whose PR was merged or closed on GitHub. A job
+that stopped with an error isn't retried during the same drain.
 
 **Watch mode** (`[watch] interval` or `factory serve --watch`) does the same
 on a timer, so labelling an issue `factory` is enough to start it. A watch
