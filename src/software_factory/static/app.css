@@ -210,13 +210,13 @@ table.denials-table td.example .fine { margin: 4px 0 0; }
 .gnode[role="button"] { cursor: pointer; }
 .gnode.faded { opacity: .55; border-style: dashed; border-left-style: solid; }
 .gnode.hl { border-color: var(--accent); border-left-color: var(--tone); box-shadow: 0 0 0 1px var(--accent), var(--shadow-lift); opacity: 1; }
-.gnode .line1 { display: flex; align-items: center; gap: 8px; min-height: 22px; }
+.gnode .line1 { display: flex; align-items: center; gap: 8px; height: 24px; }
 .gnode .id { color: var(--muted); font: 12px var(--mono); }
 .gnode .spacer { flex: 1; }
-.gnode .title { display: block; margin: 4px 0 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text); font-weight: 600; }
-.gnode .blockers { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 4px; }
-/* a canvas card has the layout's fixed height: its chips scroll rather than spill or clip */
-.graph-canvas .gnode .blockers { flex: 1; min-height: 0; overflow-y: auto; }
+.gnode .title { display: block; margin: 4px 0 6px; line-height: 20px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text); font-weight: 600; }
+/* one chip per line, each a fixed height: GRAPH_NODE_H and GRAPH_CHIP_H in graph.js size the node to fit them all */
+.gnode .blockers { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.gnode .blockers .pill { display: block; height: 20px; max-width: 100%; line-height: 18px; overflow: hidden; text-overflow: ellipsis; }
 .graph-strip { margin-top: 18px; }
 .graph-strip h2 { margin: 0 2px 8px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
 .strip-nodes { display: grid; grid-template-columns: repeat(auto-fill, 230px); gap: 10px; }

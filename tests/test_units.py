@@ -405,14 +405,19 @@ def test_graph_layout_columns_and_strip():
                   "graphLayout([1, 2, 3, 9], [{issue: 2, requires: 1}, {issue: 3, requires: 2}]),"
                   "graphLayout([1, 2, 3], [{issue: 3, requires: 1}, {issue: 3, requires: 2}, {issue: 2, requires: 1}]),"
                   "graphLayout([5], [{issue: 6, requires: 7}, {issue: 7, requires: 6}]),"
+                  "graphLayout([], [{issue: 3, requires: 1}, {issue: 3, requires: 2}], {1: 200}),"
                   "]));")
         out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout
-    chain, diamond, cycle = json.loads(out)
+    chain, diamond, cycle, tall = json.loads(out)
     assert chain["columns"] == [[1], [2], [3]] and chain["strip"] == [9]
     assert set(chain["positions"]) == {"1", "2", "3"} and chain["positions"]["3"]["col"] == 2
     assert chain["width"] > 0 and chain["height"] > 0
     assert diamond["columns"] == [[1], [2], [3]] and diamond["strip"] == []
     assert cycle["strip"] == [5] and sorted(n for col in cycle["columns"] for n in col) == [6, 7]
+    # a taller node (more blocker chips) pushes the next one in its column down, and the canvas grows to fit
+    one, two, three = (tall["positions"][k] for k in ("1", "2", "3"))
+    assert tall["columns"] == [[1, 2], [3]] and one["h"] == 200 and two["h"] == three["h"] < 200
+    assert two["y"] > one["y"] + one["h"] and tall["height"] > two["y"] + two["h"]
 
 
 def test_redact_data():

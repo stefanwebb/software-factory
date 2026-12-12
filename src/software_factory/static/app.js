@@ -378,7 +378,7 @@ function graphNode(node, pos) {
   else if (issue) title = h("a", { class: "title", href: issue.url, target: "_blank", rel: "noopener", title: issue.title }, issue.title);
   return h("div", {
       class: `gnode ${job ? bucket(job) : "queue"}${faded ? " faded" : ""}`,
-      style: pos ? `left:${pos.x}px;top:${pos.y}px;width:${GRAPH_NODE_W}px;height:${GRAPH_NODE_H}px` : null,
+      style: pos ? `left:${pos.x}px;top:${pos.y}px;width:${GRAPH_NODE_W}px;height:${pos.h}px` : null,
       dataset: { n: number, focus: `n${number}` },
       ...open,
     },
@@ -401,7 +401,10 @@ function renderGraph() {
   const focusKey = focused ? focused.getAttribute("data-focus") : null;
   const nodes = graphNodes();
   const edges = S.deps.edges;
-  const layout = graphLayout([...nodes.keys()], edges);
+  // blocker chips stack one per line, so a node is as tall as its chips need and every chip shows in full
+  const heights = {};
+  for (const [n, { issue }] of nodes) heights[n] = GRAPH_NODE_H + ((issue && issue.blocked_by) || []).length * GRAPH_CHIP_H;
+  const layout = graphLayout([...nodes.keys()], edges, heights);
   const els = new Map();
   const edgeEls = [];
   const tipHint = "Hover over or tab to an arrow to read it.";
@@ -430,9 +433,9 @@ function renderGraph() {
     const a = layout.positions[e.requires];
     const b = layout.positions[e.issue];
     const x1 = a.x + GRAPH_NODE_W;
-    const y1 = a.y + GRAPH_NODE_H / 2;
+    const y1 = a.y + a.h / 2;
     const x2 = b.x;
-    const y2 = b.y + GRAPH_NODE_H / 2;
+    const y2 = b.y + b.h / 2;
     const d = `M${x1} ${y1} C${x1 + mid} ${y1} ${x2 - mid} ${y2} ${x2} ${y2}`;
     const text = edgeText(e);
     const ends = (on) => {
