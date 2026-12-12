@@ -77,6 +77,11 @@ class Sandbox:
         }
         self.gh_state.write_text(json.dumps(state))
 
+    def set_labels(self, number: int, labels) -> None:
+        state = self.gh()
+        state["issues"][str(number)]["labels"] = list(labels)
+        self.gh_state.write_text(json.dumps(state))
+
     def set_offline(self, flag: bool) -> None:
         state = self.gh()
         state["offline"] = flag

@@ -3,11 +3,17 @@
 
 Behaviour comes from $FAKE_CLAUDE_DIR/scenario.json: for each role, a list of
 outputs consumed one per call (the last one repeats). Keys starting with `_`
-control the fake: _action (commit | bad | dirty | leak | resolve | none), _sleep, _fail, _exit.
+control the fake: _action (commit | bad | dirty | switch | leak | resolve | none), _sleep, _fail, _exit,
+_no_output, _output.
 `_exit` prints its text (with `{token}` filled in) to stderr and exits 1 with no events and no usage,
 as the real CLI does when it can't resume a session.
 `leak` commits the agents' login token, as a hostile builder might. `resolve` merges
 origin/<base> (from the `Base branch:` line), settles feature.txt and commits the merge.
+`switch` checks out (or resets) a branch named `elsewhere` and commits feature.txt there, as a builder
+that wandered off the job branch might; it is safe to repeat.
+_no_output makes a successful run end with no structured output (and no StructuredOutput tool_use).
+_output is used verbatim as the structured output, without the role's defaults. It may be any JSON;
+the StructuredOutput tool_use is sent only when it is an object.
 _files ({path: contents}) makes the builder write those files too, next to feature.txt.
 _denials is a list of permission_denials entries ({tool_name, tool_use_id, tool_input}) for the
 result event; `{token}` anywhere in them becomes $CLAUDE_CODE_OAUTH_TOKEN. So does `{token}` in any
@@ -75,7 +81,8 @@ defaults = {
 }
 key = "reviewer" if role.startswith("reviewer-") else role
 entries = scenario.get(role) or scenario.get(key) or [{}]
-out = {**defaults[key], **entries[min(n, len(entries) - 1)]}
+entry = entries[min(n, len(entries) - 1)]
+out = {**defaults[key], **{k: v for k, v in entry.items() if k not in ("_no_output", "_output")}}
 if "_exit" in out:
     print(out["_exit"].replace("{token}", os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")), file=sys.stderr)
     sys.exit(1)
@@ -100,7 +107,9 @@ def git(*a):
 
 action = out.pop("_action", None)
 files = out.pop("_files", {})
-if role == "builder" and action in ("commit", "bad", "dirty", "leak"):
+if role == "builder" and action == "switch":
+    git("checkout", "-q", "-B", "elsewhere")
+if role == "builder" and action in ("commit", "bad", "dirty", "switch", "leak"):
     Path("feature.txt").write_text(("bad" if action == "bad" else "ok") + f" round {round_no} call {n}\n"
                                    + (os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "") if action == "leak" else ""))
     for name, text in files.items():
@@ -117,6 +126,8 @@ if role == "builder" and action == "resolve":
 
 fail = out.pop("_fail", None)
 denials = json.loads(json.dumps(out.pop("_denials", [])).replace("{token}", os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")))
+if "_output" in entry:
+    out = entry["_output"]
 out = json.loads(json.dumps(out).replace("{token}", os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")))
 usage_now = {"inputTokens": 100, "outputTokens": 50, "cacheReadInputTokens": 1000,
              "cacheCreationInputTokens": 500, "costUSD": 0.01}
@@ -132,8 +143,9 @@ result = {"type": "result", "subtype": "error_during_execution" if fail else "su
           "session_id": session, "num_turns": 3, "duration_ms": 1200, "result": fail or "done",
           "total_cost_usd": cumulative["costUSD"], "permission_denials": denials,
           "modelUsage": {full_model: cumulative}, "model_usage_since_last_result": {full_model: usage_now}}
-if not fail:
-    emit({"type": "assistant", "session_id": session, "message": {"id": f"msg-{uuid.uuid4()}", "model": model,
-          "content": [{"type": "tool_use", "id": "t2", "name": "StructuredOutput", "input": out}]}})
+if not fail and not entry.get("_no_output"):
+    if isinstance(out, dict):
+        emit({"type": "assistant", "session_id": session, "message": {"id": f"msg-{uuid.uuid4()}", "model": model,
+              "content": [{"type": "tool_use", "id": "t2", "name": "StructuredOutput", "input": out}]}})
     result["structured_output"] = out
 emit(result)

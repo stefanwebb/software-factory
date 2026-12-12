@@ -45,7 +45,9 @@ Pipeline behaviour is tested end to end, with no network and no tokens:
 
 - `tests/fake_bin/claude` emits stream-json like the real CLI. Each role's output
   comes from a scenario file, and `_action` makes the builder commit, fail the
-  gate, leave a dirty tree or leak its token.
+  gate, leave a dirty tree, commit on another branch (`switch`) or leak its token.
+  `_output` replaces an agent's structured output verbatim, and `_no_output`
+  leaves it out.
 - `tests/fake_bin/gh` keeps issues and PRs in a JSON file.
 - `tests/fake_bin/srt` records each sandbox profile, then runs the command.
 - `conftest.py` builds a real git repository with a local bare `origin`.
@@ -63,6 +65,19 @@ async def test_gate_failure_goes_back_to_the_builder(sandbox):
 Add new behaviour to the fakes' scenario options rather than mocking internals.
 `test_sandbox.py` also has a live test against the real `srt` that skips itself
 where `srt` can't run.
+
+### Hostile inputs
+
+`tests/test_hostile.py` runs the pipeline with hostile issues and misbehaving
+agents. It pins what the orchestrator guarantees whatever an agent or issue
+does: issue text stays quoted, untrusted comments are dropped, unlabelled issues
+are refused, the gate can't be weakened from the branch, a wrong branch or dirty
+tree is never pushed, verdicts come only from structured output, agent text
+reaches GitHub only on stdin, and the deny rules are on every agent's command line.
+It does not test whether a model resists injected text.
+
+Add to this group with any new defence, and with any change to how untrusted
+text is handled.
 
 ## Conventions
 
