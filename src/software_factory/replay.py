@@ -88,8 +88,8 @@ class RecordingGitHub(GitHub):
         record(self.skipped, "ready_pr", number=number)
         self.prs[number]["isDraft"] = False
 
-    async def merge_pr(self, number: int, method: str) -> None:
-        record(self.skipped, "merge_pr", number=number, method=method)
+    async def merge_pr(self, number: int, method: str, head_sha: str) -> None:
+        record(self.skipped, "merge_pr", number=number, method=method, head_sha=head_sha)
 
     async def close_pr(self, number: int) -> None:
         record(self.skipped, "close_pr", number=number)

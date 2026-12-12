@@ -142,12 +142,20 @@ flood the page.
 **The gate decides whether it works.** It runs before any reviewer and again
 before an auto-merge, after syncing with the base. It uses the main
 checkout's `checks.sh`, not the branch's, and fails any branch that modifies
-or deletes a protected path.
+or deletes a protected path. The merge gate records the base commit it gated
+against. Just before merging, the factory fetches the base again; if it moved
+while the gate ran, it syncs and gates again, up to 3 attempts, and then
+hands the job to a human. `gh pr merge --match-head-commit` makes GitHub
+merge exactly the commit that was gated. A small window remains between that
+re-check and GitHub performing the merge; only branch protection that
+requires branches to be up to date closes it fully.
 
 **Humans approve by merging.** `auto_merge` is off by default: APPROVE marks
 the PR ready and labels the issue `factory:approved`. An approved PR can then
 be merged with the Merge button in the UI, which syncs with the base and
-re-runs the gate before merging, or merged on GitHub. ESCALATE posts the
+re-runs the gate before merging (re-syncing and re-gating up to 3 times if the
+base moves meanwhile, and merging with `--match-head-commit`, as above), or
+merged on GitHub. ESCALATE posts the
 approver's question on the PR and labels `factory:needs-human`. From either
 state, feedback in the UI starts another round with a fresh round budget, and
 reject closes the PR and removes the labels. Feedback can also be left on the
