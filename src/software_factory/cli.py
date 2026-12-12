@@ -245,33 +245,34 @@ def cmd_serve(args: argparse.Namespace) -> int:
         except tailnet.Unavailable as e:
             not_shared = str(e)
 
-    listed = machine.repos()
-    print(f"Software factory\n  {url}")
-    if share:
-        print(f"  https://{share.name}/ (on your tailnet)")
-        print("  warning: anyone your tailnet lets reach this machine can use this page; it has no login of its own")
-    elif not_shared:
-        print(f"  tailnet: not shared: {not_shared}")
-    if not listed:
-        print("  no repositories yet: run `factory init` or `factory add` in one")
-    for r in listed:
-        try:
-            usable(r)
-            print(f"  serving {r.name} ({r.path})")
-        except ConfigError as e:
-            print(f"factory: {r.name} can't be served: {e}", file=sys.stderr)
-    if args.watch not in (None, "0"):
-        print("  watching every queue" + (f" every {args.watch}s" if args.watch else ""))
-    hub = Hub(watch=(lambda config: resolve_watch(args.watch, config)) if args.watch is not None else None,
-              url=url, notify=bool(settings["notify"]["native"]))
-    app = create_app(hub)
-    app.state.allow_remote = remote
-    app.state.tailnet_host = share.name if share else None
-    if args.open:
-        webbrowser.open(url)
-    # An open page holds its event stream for as long as it likes; without a limit, stopping the server
-    # (Ctrl+C, or a restart to pick up an upgrade) would wait for every page and app window to close.
     try:
+        listed = machine.repos()
+        print(f"Software factory\n  {url}")
+        if share:
+            print(f"  https://{share.name}/ (on your tailnet)")
+            print("  warning: anyone your tailnet lets reach this machine can use this page; "
+                  "it has no login of its own")
+        elif not_shared:
+            print(f"  tailnet: not shared: {not_shared}")
+        if not listed:
+            print("  no repositories yet: run `factory init` or `factory add` in one")
+        for r in listed:
+            try:
+                usable(r)
+                print(f"  serving {r.name} ({r.path})")
+            except ConfigError as e:
+                print(f"factory: {r.name} can't be served: {e}", file=sys.stderr)
+        if args.watch not in (None, "0"):
+            print("  watching every queue" + (f" every {args.watch}s" if args.watch else ""))
+        hub = Hub(watch=(lambda config: resolve_watch(args.watch, config)) if args.watch is not None else None,
+                  url=url, notify=bool(settings["notify"]["native"]))
+        app = create_app(hub)
+        app.state.allow_remote = remote
+        app.state.tailnet_host = share.name if share else None
+        if args.open:
+            webbrowser.open(url)
+        # An open page holds its event stream for as long as it likes; without a limit, stopping the server
+        # (Ctrl+C, or a restart to pick up an upgrade) would wait for every page and app window to close.
         uvicorn.run(app, host=host, port=port, log_level="info", timeout_graceful_shutdown=3)
     finally:
         if share:
