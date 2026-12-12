@@ -305,6 +305,19 @@ reaching GitHub. Comparisons that real jobs make against `origin/<base>`
 through `base_ref`, which for a replay is `base_sha`, because `origin/<base>`
 has moved on since the original ran.
 
+**Agents suggest follow-ups; a person files them.** Agents notice work outside
+their job, and a note in a round log or a review's `notes` is soon lost. So
+the builder, reviewers and approver return a `follow_ups` list (at most three,
+usually none) in their structured output. The orchestrator keeps the items on
+the job and in `follow-ups.md`, skipping titles the job already has, and the
+board lists the open ones under **Suggested next steps**. **File issue** opens
+GitHub's new-issue page pre-filled with the title, a quoted body and the
+queue label. The server builds that link, capped at 8000 characters. The
+factory never calls `gh` for a suggestion: an agent's text would otherwise
+become a labelled issue, and so the factory's next job, with no human reading
+it first. Submitting GitHub's page is that human step. Follow-ups are read
+from output that `_agent` has already redacted, and a replay records none.
+
 ## Guardrails
 
 - The `factory` label is the trust boundary, and applying it approves the issue

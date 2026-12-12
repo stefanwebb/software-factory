@@ -88,8 +88,13 @@ config line you could add, or `null`. See
 | `POST` | `/api/jobs/{id}/reject` | `{"text": "…"}` | Waiting stages: reject with a reason |
 | `POST` | `/api/jobs/{id}/cancel` | `{}` | Stop a running job |
 | `POST` | `/api/jobs/{id}/resume` | `{}` | Continue a cancelled, failed or interrupted job |
+| `POST` | `/api/jobs/{id}/follow-ups/{fid}` | `{"status": "open" \| "filed" \| "dismissed"}` | Any stage: set a suggested follow-up's status and rewrite `follow-ups.md`. Nothing goes to GitHub |
 
-Actions return the updated job. A refused action, such as an illegal stage
+Actions return the updated job. In every returned job, each entry of
+`follow_ups` also has `file_url`: GitHub's new-issue page for that
+suggestion, pre-filled with its title, a quoted body and the queue label, at
+most 8000 characters long. It is computed on each response and never stored.
+An unknown follow-up id or status is refused like any other action. A refused action, such as an illegal stage
 move, a job that's already running or an empty answer, returns `409` with
 `{"error": "…"}`.
 
