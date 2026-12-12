@@ -3,11 +3,14 @@
 
 `pr merge` also fast-forwards the base branch on `origin` to the PR's pushed head.
 """
-import json, os, subprocess, sys
+import fcntl, json, os, subprocess, sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 path = Path(os.environ["FAKE_GH_STATE"])
+# Concurrent jobs run gh at the same time: hold a lock until exit so no run overwrites another's state.
+lock = open(path.with_suffix(".lock"), "w")
+fcntl.flock(lock, fcntl.LOCK_EX)
 state = json.loads(path.read_text())
 args = sys.argv[1:]
 state.setdefault("calls", []).append(args)
@@ -121,7 +124,14 @@ elif group == "pr":
             pr["comments"].append({"id": next_id(), "author": {"login": state["login"]}, "body": body(),
                                    "createdAt": stamp()})
         elif cmd == "merge":
-            pr["state"], pr["merge_method"] = "MERGED", [a for a in args[3:] if a.startswith("--")][0]
+            sha = opt("--match-head-commit")
+            head = subprocess.run(["git", "rev-parse", f"refs/remotes/origin/{pr['head']}"],
+                                  capture_output=True, text=True).stdout.strip()
+            if sha and sha != head:
+                print(f"fake gh: head branch was modified; {head} != --match-head-commit {sha}", file=sys.stderr)
+                sys.exit(1)
+            pr["state"] = "MERGED"
+            pr["merge_method"] = [a for a in args[3:] if a in ("--merge", "--squash", "--rebase")][0]
             # Land the pushed head on the base (a fast-forward stands in for GitHub's merge).
             subprocess.run(["git", "push", "-q", "origin", f"refs/remotes/origin/{pr['head']}:refs/heads/{pr['base']}"],
                            capture_output=True)

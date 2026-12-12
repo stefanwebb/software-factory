@@ -104,8 +104,8 @@ class GitHub:
         if (await self.pr(number))["isDraft"]:
             await self._gh("pr", "ready", str(number))
 
-    async def merge_pr(self, number: int, method: str) -> None:
-        await self._gh("pr", "merge", str(number), f"--{method}")
+    async def merge_pr(self, number: int, method: str, head_sha: str) -> None:
+        await self._gh("pr", "merge", str(number), f"--{method}", "--match-head-commit", head_sha)
 
     async def close_pr(self, number: int) -> None:
         await self._gh("pr", "close", str(number))

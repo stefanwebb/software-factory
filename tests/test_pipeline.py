@@ -524,6 +524,90 @@ async def test_ui_merge_gate_fails_needs_a_human(sandbox):
     assert "factory:needs-human" in labels and "factory:approved" not in labels
 
 
+def move_base_during_merge_gate(sandbox, times: int) -> tuple[Path, Path]:
+    """Make checks.sh push a new commit to origin main during each of its first `times` runs.
+
+    Returns (the log of HEADs each gate run checked, the scratch clone that pushes the moves).
+    """
+    tmp = sandbox.repo.parent
+    scratch, heads, counter = tmp / "mover", tmp / "gated-heads.log", tmp / "moves"
+    sh(tmp, "git", "clone", "-q", str(sandbox.origin), str(scratch))
+    counter.write_text("0\n")
+    checks = sandbox.repo / "factory" / "checks.sh"
+    git = f'git -C "{scratch}" -c user.name=Mover -c user.email=mover@example.com -c commit.gpgsign=false'
+    checks.write_text(checks.read_text() + f"""
+git rev-parse HEAD >> "{heads}"
+n=$(cat "{counter}")
+if [ "$n" -lt {times} ]; then
+  n=$((n + 1))
+  echo "$n" > "{counter}"
+  {git} pull -q --ff-only origin main
+  echo "moved $n" > "{scratch}/base-$n.txt"
+  {git} add "base-$n.txt"
+  {git} commit -q -m "base moves $n"
+  {git} push -q origin HEAD:main
+fi
+""")
+    return heads, scratch
+
+
+async def test_merge_base_moves_once_regates_and_merges(sandbox):
+    sandbox.add_issue(18, "Base moves during the merge gate")
+    f = sandbox.factory()
+    job = await f.run_issue(18)
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+
+    heads, scratch = move_base_during_merge_gate(sandbox, 1)
+    await f.merge(job["id"])
+    await settle(f)
+    assert job["stage"] == "merged", job.get("error")
+    assert len([r for r in job["runs"] if r["step"] == "merge-gate"]) == 2
+    assert any("moved during the merge gate" in a["text"] for a in job["activity"])
+
+    moved = sh(scratch, "git", "rev-parse", "HEAD").strip()
+    main = sh(sandbox.origin, "git", "rev-parse", "main").strip()
+    sh(sandbox.origin, "git", "merge-base", "--is-ancestor", moved, "main")
+    assert sh(sandbox.origin, "git", "show", "main:feature.txt")
+    assert heads.read_text().split()[-1] == main
+
+
+async def test_merge_base_keeps_moving_needs_human(sandbox):
+    sandbox.add_issue(19, "Base never stops moving")
+    f = sandbox.factory()
+    job = await f.run_issue(19)
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+
+    move_base_during_merge_gate(sandbox, 99)
+    await f.merge(job["id"])
+    await settle(f)
+    assert job["stage"] == "needs-human", job.get("error")
+    assert len([r for r in job["runs"] if r["step"] == "merge-gate"]) == 3
+    assert "kept moving" in (f.job_dir(job) / "decision.md").read_text()
+    gh = sandbox.gh()
+    pr = gh["prs"][str(job["pr"])]
+    assert pr["state"] == "OPEN"
+    assert "kept moving" in pr["comments"][-1]["body"]
+    assert "factory:needs-human" in gh["issues"]["19"]["labels"]
+    assert not any(c[:2] == ["pr", "merge"] for c in sandbox.gh_calls())
+
+
+async def test_merge_passes_match_head_commit(sandbox):
+    sandbox.add_issue(21, "Merge the gated commit")
+    heads, _ = move_base_during_merge_gate(sandbox, 0)
+    f = sandbox.factory(auto_merge=True)
+    job = await f.run_issue(21)
+    await settle(f)
+    assert job["stage"] == "merged", job.get("error")
+    merge = [c for c in sandbox.gh_calls() if c[:2] == ["pr", "merge"]][-1]
+    assert merge[3] == "--squash"
+    sha = merge[merge.index("--match-head-commit") + 1]
+    # The last gate run was the merge gate; fake gh only merges when the sha is the pushed head.
+    assert sha == heads.read_text().split()[-1]
+    assert sha == sh(sandbox.origin, "git", "rev-parse", "main").strip()
+
+
 async def approved_then_base_moves(sandbox, f, number: int) -> dict:
     """Run issue `number` to approved, then commit a conflicting feature.txt on main."""
     job = await f.run_issue(number)

@@ -47,6 +47,16 @@ async def head(worktree: Path) -> str:
     return (await git(worktree, "rev-parse", "HEAD")).strip()
 
 
+async def rev_parse(worktree: Path, ref: str) -> str:
+    return (await git(worktree, "rev-parse", ref)).strip()
+
+
+async def fetch_base(worktree: Path, base: str) -> str:
+    """Fetch the base from origin and return its commit."""
+    await git(worktree, "fetch", "origin", base)
+    return await rev_parse(worktree, f"origin/{base}")
+
+
 async def dirty(worktree: Path) -> list[str]:
     return [line for line in (await git(worktree, "status", "--porcelain")).splitlines() if line.strip()]
 
