@@ -379,14 +379,15 @@ function graphNode(node, pos) {
   return h("div", {
       class: `gnode ${job ? bucket(job) : "queue"}${faded ? " faded" : ""}`,
       style: pos ? `left:${pos.x}px;top:${pos.y}px;width:${GRAPH_NODE_W}px;height:${GRAPH_NODE_H}px` : null,
-      dataset: { n: number },
+      dataset: { n: number, focus: `n${number}` },
       ...open,
     },
     h("div", { class: "line1" },
       h("span", { class: "id" }, `#${number}`),
       h("span", { class: "spacer" }),
       bare ? null : job ? stagePill(job) : h("span", { class: "pill" }, "queued"),
-      !job && issue ? h("button", { class: "small", onclick: (e) => runIssue(issue, e.currentTarget) }, "Run") : null),
+      !job && issue ? h("button", { class: "small", dataset: { focus: `r${number}` },
+        onclick: (e) => runIssue(issue, e.currentTarget) }, "Run") : null),
     bare ? null : title,
     blocked.length ? h("div", { class: "blockers" }, blocked.map(blockerChip)) : null);
 }
@@ -395,6 +396,9 @@ function graphNode(node, pos) {
 function renderGraph() {
   const root = $("graph");
   const { scrollLeft, scrollTop } = root;
+  // live updates rebuild the graph: put keyboard focus back on the same node, Run button or arrow afterwards
+  const focused = root.contains(document.activeElement) ? document.activeElement.closest("[data-focus]") : null;
+  const focusKey = focused ? focused.getAttribute("data-focus") : null;
   const nodes = graphNodes();
   const edges = S.deps.edges;
   const layout = graphLayout([...nodes.keys()], edges);
@@ -438,7 +442,7 @@ function renderGraph() {
       tip.textContent = on ? text : tipHint;
     };
     const el = svg("g", {
-        class: "edge", tabindex: "0", role: "img", "aria-label": text,
+        class: "edge", tabindex: "0", role: "img", "aria-label": text, "data-focus": `e${e.requires}-${e.issue}`,
         onmouseenter: () => ends(true), onmouseleave: () => ends(false), onfocus: () => ends(true), onblur: () => ends(false),
       },
       svg("title", {}, text),
@@ -467,6 +471,8 @@ function renderGraph() {
         : h("div", { class: "none" }, edges.length ? "Every issue here has a dependency." : queueEmpty())));
   root.scrollLeft = scrollLeft;
   root.scrollTop = scrollTop;
+  const refocus = focusKey && root.querySelector(`[data-focus="${focusKey}"]`);
+  if (refocus) refocus.focus({ preventScroll: true });
 }
 
 // ---- detail ----------------------------------------------------------------------
