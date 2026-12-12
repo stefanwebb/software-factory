@@ -83,6 +83,11 @@ class Sandbox:
         }
         self.gh_state.write_text(json.dumps(state))
 
+    def set_labels(self, number: int, labels) -> None:
+        state = self.gh()
+        state["issues"][str(number)]["labels"] = list(labels)
+        self.gh_state.write_text(json.dumps(state))
+
     def close_issue(self, number: int, merged_pr: int | None = None) -> None:
         """Close an issue; with `merged_pr`, as closed by that pull request, merged."""
         state = self.gh()
@@ -189,6 +194,21 @@ class Sandbox:
         f.sandbox.binary = str(FAKE_BIN / "srt")
         f.startup()
         return f
+
+
+def pytest_addoption(parser) -> None:
+    parser.addoption("--hostile", action="store_true",
+                     help="also run the hostile-input tests (tests/test_hostile.py), e.g. before a release")
+
+
+def pytest_collection_modifyitems(config, items) -> None:
+    """Hostile-input tests are slow pipeline runs: they run only on request, not in every job's gate."""
+    if config.getoption("--hostile"):
+        return
+    skip = pytest.mark.skip(reason="hostile-input tests run only with --hostile")
+    for item in items:
+        if "hostile" in item.keywords:
+            item.add_marker(skip)
 
 
 @pytest.fixture

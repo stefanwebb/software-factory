@@ -3,11 +3,17 @@
 
 Behaviour comes from $FAKE_CLAUDE_DIR/scenario.json: for each role, a list of
 outputs consumed one per call (the last one repeats). Keys starting with `_`
-control the fake: _action (commit | bad | dirty | leak | resolve | none), _sleep, _fail, _exit.
+control the fake: _action (commit | bad | dirty | switch | leak | resolve | none), _sleep, _fail, _exit,
+_no_output, _output.
 `_exit` prints its text (with `{token}` filled in) to stderr and exits 1 with no events and no usage,
 as the real CLI does when it can't resume a session.
 `leak` commits the agents' login token, as a hostile builder might. `resolve` merges
 origin/<base> (from the `Base branch:` line), settles feature.txt and commits the merge.
+`switch` checks out (or resets) a branch named `elsewhere` and commits feature.txt there, as a builder
+that wandered off the job branch might; it is safe to repeat.
+_no_output makes a successful run end with no structured output (and no StructuredOutput tool_use).
+_output is used verbatim as the structured output, without the role's defaults. It may be any JSON;
+the StructuredOutput tool_use is sent only when it is an object.
 _files ({path: contents}) makes the builder write those files too, next to feature.txt.
 _denials is a list of permission_denials entries ({tool_name, tool_use_id, tool_input}) for the
 result event; `{token}` anywhere in them becomes $CLAUDE_CODE_OAUTH_TOKEN. So does `{token}` in any
@@ -15,7 +21,7 @@ string of the structured output, as an agent that read its own login might write
 A successful run sends its output as a StructuredOutput tool_use before the result, as the real CLI does.
 Every call is logged to $FAKE_CLAUDE_DIR/calls.jsonl.
 """
-import json, os, subprocess, sys, time, uuid
+import fcntl, json, os, subprocess, sys, time, uuid
 from pathlib import Path
 
 args = sys.argv[1:]
@@ -36,7 +42,18 @@ if "--disallowedTools" in args:
             break
         disallowed.append(a)
 
+def update(name, change):
+    """Read, change and rewrite a JSON file in $FAKE_CLAUDE_DIR under a lock: agents (reviewers) run at once."""
+    path = root / name
+    with (root / "state.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = json.loads(path.read_text()) if path.exists() else {}
+        result = change(data)
+        path.write_text(json.dumps(data))
+    return result
+
 with (root / "calls.jsonl").open("a") as f:
+    fcntl.flock(f, fcntl.LOCK_EX)  # a long line written by two agents at once could interleave
     f.write(json.dumps({"role": role, "session": session, "resume": bool(resume), "model": model,
                         "cwd": os.getcwd(), "prompt": prompt, "allowed": allowed, "disallowed": disallowed,
                         "mode": opt("--permission-mode"), "setting_sources": opt("--setting-sources"),
@@ -48,11 +65,12 @@ with (root / "calls.jsonl").open("a") as f:
                         "agents": json.loads(opt("--agents") or "{}")}) + "\n")
 
 scenario = json.loads((root / "scenario.json").read_text()) if (root / "scenario.json").exists() else {}
-counts_path = root / "counts.json"
-counts = json.loads(counts_path.read_text()) if counts_path.exists() else {}
-n = counts.get(role, 0)
-counts[role] = n + 1
-counts_path.write_text(json.dumps(counts))
+def count(counts):
+    n = counts.get(role, 0)
+    counts[role] = n + 1
+    return n
+
+n = update("counts.json", count)
 
 round_no, base = 1, "main"
 for line in prompt.splitlines():
@@ -75,7 +93,8 @@ defaults = {
 }
 key = "reviewer" if role.startswith("reviewer-") else role
 entries = scenario.get(role) or scenario.get(key) or [{}]
-out = {**defaults[key], **entries[min(n, len(entries) - 1)]}
+entry = entries[min(n, len(entries) - 1)]
+out = {**defaults[key], **{k: v for k, v in entry.items() if k not in ("_no_output", "_output")}}
 if "_exit" in out:
     print(out["_exit"].replace("{token}", os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")), file=sys.stderr)
     sys.exit(1)
@@ -100,7 +119,9 @@ def git(*a):
 
 action = out.pop("_action", None)
 files = out.pop("_files", {})
-if role == "builder" and action in ("commit", "bad", "dirty", "leak"):
+if role == "builder" and action == "switch":
+    git("checkout", "-q", "-B", "elsewhere")
+if role == "builder" and action in ("commit", "bad", "dirty", "switch", "leak"):
     Path("feature.txt").write_text(("bad" if action == "bad" else "ok") + f" round {round_no} call {n}\n"
                                    + (os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "") if action == "leak" else ""))
     for name, text in files.items():
@@ -117,23 +138,26 @@ if role == "builder" and action == "resolve":
 
 fail = out.pop("_fail", None)
 denials = json.loads(json.dumps(out.pop("_denials", [])).replace("{token}", os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")))
+if "_output" in entry:
+    out = entry["_output"]
 out = json.loads(json.dumps(out).replace("{token}", os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")))
 usage_now = {"inputTokens": 100, "outputTokens": 50, "cacheReadInputTokens": 1000,
              "cacheCreationInputTokens": 500, "costUSD": 0.01}
-sessions_path = root / "sessions.json"
-sessions = json.loads(sessions_path.read_text()) if sessions_path.exists() else {}
-prev = sessions.get(session, {k: 0 for k in usage_now})
-cumulative = {k: prev[k] + usage_now[k] for k in usage_now}
-sessions[session] = cumulative
-sessions_path.write_text(json.dumps(sessions))
+def add_usage(sessions):
+    prev = sessions.get(session, {k: 0 for k in usage_now})
+    sessions[session] = {k: prev[k] + usage_now[k] for k in usage_now}
+    return sessions[session]
+
+cumulative = update("sessions.json", add_usage)
 full_model = {"haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5",
               "fable": "claude-fable-5-2"}.get(model, model)
 result = {"type": "result", "subtype": "error_during_execution" if fail else "success", "is_error": bool(fail),
           "session_id": session, "num_turns": 3, "duration_ms": 1200, "result": fail or "done",
           "total_cost_usd": cumulative["costUSD"], "permission_denials": denials,
           "modelUsage": {full_model: cumulative}, "model_usage_since_last_result": {full_model: usage_now}}
-if not fail:
-    emit({"type": "assistant", "session_id": session, "message": {"id": f"msg-{uuid.uuid4()}", "model": model,
-          "content": [{"type": "tool_use", "id": "t2", "name": "StructuredOutput", "input": out}]}})
+if not fail and not entry.get("_no_output"):
+    if isinstance(out, dict):
+        emit({"type": "assistant", "session_id": session, "message": {"id": f"msg-{uuid.uuid4()}", "model": model,
+              "content": [{"type": "tool_use", "id": "t2", "name": "StructuredOutput", "input": out}]}})
     result["structured_output"] = out
 emit(result)
