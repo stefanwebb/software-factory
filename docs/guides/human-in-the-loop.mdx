@@ -57,8 +57,11 @@ flowchart LR
     merges the latest base branch into the job branch and runs the gate again
     on the result. If that passes, it pushes, marks the PR ready and merges it with
     `merge_method` (`squash` by default). Then it removes labels, deletes the
-    remote branch and cleans up. A conflict or a failing gate sends the job to
-    `needs-human` with the details.
+    remote branch and cleans up. On a merge conflict the builder first gets one
+    round to resolve it. That round goes through gate, review and approve, and
+    the job comes back to `approved` for you to press Merge again (with
+    auto-merge on, it merges by itself). A second conflict, or a failing gate,
+    sends the job to `needs-human` with the details.
 
     Merging the PR yourself on GitHub works too: the next queue refresh marks
     the job merged.

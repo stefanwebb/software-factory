@@ -11,7 +11,7 @@ from conftest import settle
 from software_factory import cli, costs, roles
 from software_factory.claude import AgentSpec, build_command, view
 from software_factory.server import create_app
-from software_factory.store import Refused, move
+from software_factory.store import TRANSITIONS, Refused, move
 
 
 def make_job(**kw):
@@ -234,6 +234,32 @@ def test_permission_mode_is_configurable(sandbox):
     f.config.data["permissions"]["mode"] = "bypassPermissions"
     with pytest.raises(ConfigError):
         roles.agent_spec(f.config, "intake", "haiku", None)
+
+
+def test_merging_can_go_back_to_build():
+    assert "build" in TRANSITIONS["merging"]
+    job = make_job(stage="merging")
+    move(job, "build")
+    assert job["stage"] == "build"
+
+
+def test_only_the_builder_may_merge(sandbox):
+    f = sandbox.factory()
+    builder = roles.agent_spec(f.config, "builder", "sonnet", sandbox.repo)
+    assert "Bash(git merge *)" in builder.allowed
+    assert {"Bash(git push *)", "Bash(gh *)"} <= set(builder.disallowed)
+    for role in ("reviewer-code", "approver"):
+        assert "Bash(git merge *)" not in roles.agent_spec(f.config, role, "haiku", sandbox.repo).allowed
+
+
+def test_fixup_after_a_conflict_names_the_paths(sandbox):
+    f = sandbox.factory()
+    conflict = {"kind": "conflict", "base": "main", "paths": ["a.py", "b.py"], "output": "CONFLICT"}
+    task = f._build_task(make_job(round=2), {"kind": "fixup", "problems": ["uncommitted changes: a.py"],
+                                             "previous": conflict})
+    assert "origin/main" in task and "a.py, b.py" in task and "git add" in task
+    task = f._build_task(make_job(round=2), conflict)
+    assert "merge conflict" in task and "- a.py\n- b.py" in task and "git merge origin/main" in task
 
 
 def test_watch_interval_below_minimum_is_refused(sandbox, capsys):

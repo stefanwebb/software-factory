@@ -88,6 +88,14 @@ class Sandbox:
             {"author": {"login": login}, "body": body, "createdAt": f"2026-01-01T00:00:{state['clock']:02d}Z"})
         self.gh_state.write_text(json.dumps(state))
 
+    def advance_base(self, path: str, text: str) -> str:
+        """Commit `path` with `text` on main in the repo and push it to origin; returns the commit."""
+        (self.repo / path).write_text(text)
+        sh(self.repo, "git", "add", path)
+        sh(self.repo, "git", "commit", "-q", "-m", f"base changes {path}")
+        sh(self.repo, "git", "push", "-q", "origin", "HEAD:main")
+        return sh(self.repo, "git", "rev-parse", "HEAD").strip()
+
     def factory(self, **overrides) -> Factory:
         cfg = config_mod.load(self.repo)
         for k, v in overrides.items():

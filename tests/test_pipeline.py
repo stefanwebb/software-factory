@@ -384,6 +384,95 @@ async def test_ui_merge_gate_fails_needs_a_human(sandbox):
     assert "factory:needs-human" in labels and "factory:approved" not in labels
 
 
+async def approved_then_base_moves(sandbox, f, number: int) -> dict:
+    """Run issue `number` to approved, then commit a conflicting feature.txt on main."""
+    job = await f.run_issue(number)
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+    sandbox.advance_base("feature.txt", "ok from the base\n")
+    return job
+
+
+async def test_conflict_resolved_by_builder_then_merged(sandbox):
+    sandbox.add_issue(40, "Conflicts with main")
+    sandbox.scenario(builder=[{}, {"_action": "resolve"}])
+    f = sandbox.factory()
+    job = await approved_then_base_moves(sandbox, f, 40)
+    base_commit = sh(sandbox.repo, "git", "rev-parse", "HEAD").strip()
+
+    await f.merge(job["id"])
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+    assert job["round"] == 2 and not job["build_reason"]
+    assert (f.job_dir(job) / "round-2" / "checks.md").read_text().startswith("GATE: PASS")
+    assert (f.job_dir(job) / "round-2" / "review-code.md").exists()
+    assert any("merge conflicts with main in feature.txt" in a["text"] for a in job["activity"])
+    builders = [c for c in sandbox.calls() if c["role"] == "builder"]
+    assert len(builders) == 2 and builders[-1]["resume"]
+    assert all(s in builders[-1]["prompt"] for s in ("merge conflict", "feature.txt", "origin/main"))
+    assert "Bash(git merge *)" in builders[-1]["allowed"]
+
+    await f.merge(job["id"])
+    await settle(f)
+    assert job["stage"] == "merged", job.get("error")
+    sh(sandbox.origin, "git", "merge-base", "--is-ancestor", base_commit, "main")
+    assert sh(sandbox.origin, "git", "show", "main:feature.txt") == "ok resolved round 2\n"
+
+
+async def test_conflict_twice_needs_human(sandbox):
+    sandbox.add_issue(41, "Conflicts twice")
+    sandbox.scenario(builder=[{"_sleep": 1}, {"_action": "commit"}])
+    f = sandbox.factory(auto_merge=True)
+    job = await f.run_issue(41)
+    for _ in range(200):
+        if any(r["agent"] == "builder" and r["status"] == "running" for r in job["runs"]):
+            break
+        await asyncio.sleep(0.05)
+    sandbox.advance_base("feature.txt", "ok from the base\n")
+    await settle(f)
+
+    assert job["stage"] == "needs-human", job.get("error")
+    assert job["round"] == 2 and job["conflict_round_used"]
+    decision = (f.job_dir(job) / "decision.md").read_text()
+    assert "conflicts with main" in decision and "feature.txt" in decision
+    assert "already had its conflict round" in decision
+    assert len([c for c in sandbox.calls() if c["role"] == "builder"]) == 2
+    assert "factory:needs-human" in sandbox.gh()["issues"]["41"]["labels"]
+
+
+async def test_conflict_blocked_builder_needs_human(sandbox):
+    sandbox.add_issue(42, "Can't keep both")
+    sandbox.scenario(builder=[{}, {"status": "BLOCKED", "blocked": "can't keep both", "_action": "none"}])
+    f = sandbox.factory()
+    job = await approved_then_base_moves(sandbox, f, 42)
+
+    await f.merge(job["id"])
+    await settle(f)
+    assert job["stage"] == "needs-human", job.get("error")
+    decision = (f.job_dir(job) / "decision.md").read_text()
+    assert "can't keep both" in decision and "- feature.txt" in decision
+    assert "CONFLICT" in decision and "```" in decision
+
+
+@pytest.mark.parametrize("action, stage", [("resolve", "approved"), ("bad", "needs-human")])
+async def test_conflict_past_max_rounds_still_gets_one_round(sandbox, action, stage):
+    sandbox.add_issue(43, "Last round conflicts")
+    sandbox.scenario(builder=[{}, {"_action": action}])
+    f = sandbox.factory(max_rounds=1)
+    job = await approved_then_base_moves(sandbox, f, 43)
+    assert job["round"] == 1 and job["round_limit"] == 1
+
+    await f.merge(job["id"])
+    await settle(f)
+    assert job["stage"] == stage, job.get("error")
+    assert job["round"] == 2 and job["round_limit"] == 2
+    builders = [c for c in sandbox.calls() if c["role"] == "builder"]
+    assert len(builders) == 2 and "Round: 2 of 2" in builders[-1]["prompt"]
+    if stage == "needs-human":
+        assert (f.job_dir(job) / "round-2" / "checks.md").read_text().startswith("GATE: FAIL")
+        assert not (f.job_dir(job) / "round-3").exists()
+
+
 async def test_reject_at_intake(sandbox):
     sandbox.add_issue(11, "Mine crypto")
     sandbox.scenario(intake=[{"decision": "REJECT", "why": "Not this project."}])

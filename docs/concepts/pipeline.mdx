@@ -44,7 +44,8 @@ stateDiagram-v2
     needs_human --> build: your feedback
     needs_human --> rejected: you reject
     merging --> merged: synced, gate PASS, merged
-    merging --> needs_human: conflict or gate FAIL
+    merging --> build: conflict (once)
+    merging --> needs_human: second conflict or gate FAIL
 
     merged --> [*]
     rejected --> [*]
@@ -142,7 +143,10 @@ Two more moves aren't drawn, to keep the diagram readable:
   <Accordion title="merging: land it safely" icon="code-merge">
     Reached by pressing **Merge** in the UI, or automatically with
     `auto_merge = true`. The orchestrator merges the latest base branch into the
-    job branch. A conflict sends the job to `needs-human`. Otherwise it runs the gate
+    job branch. The first merge conflict sends the job back to `build` for one
+    `conflict` round, in which the builder merges `origin/<base>` and resolves
+    it; that round then goes through gate, review and approve as usual. A
+    second conflict sends the job to `needs-human`. Otherwise it runs the gate
     again (`merge-checks.md`), and if that passes it pushes, marks the PR
     ready and merges it with your `merge_method`. Then it removes the labels,
     deletes the remote branch and cleans up the worktree.

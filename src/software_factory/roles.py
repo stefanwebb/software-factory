@@ -110,7 +110,8 @@ GIT_READ = ["Bash(git diff *)", "Bash(git log *)", "Bash(git show *)", "Bash(git
 # Agents never push or talk to GitHub, whatever the permission mode.
 DENY = ["Bash(git push)", "Bash(git push *)", "Bash(gh)", "Bash(gh *)"]
 PERMISSION_MODES = ("auto", "dontAsk")
-GIT_WRITE = ["Bash(git add *)", "Bash(git commit *)", "Bash(git restore *)", "Bash(git rm *)", "Bash(git mv *)"]
+GIT_WRITE = ["Bash(git add *)", "Bash(git commit *)", "Bash(git restore *)", "Bash(git rm *)", "Bash(git mv *)",
+             "Bash(git merge *)"]
 
 
 def _abs_rule(tool: str, path: Path) -> str:
