@@ -19,6 +19,7 @@
     <div class="stats" id="stats"></div>
     <div class="top-actions">
       <span class="conn" id="conn" title="Connection to the factory server"><i></i></span>
+      <a href="#/denials" class="ghost" title="Refused tool calls across all jobs">Denials</a>
       <button id="refresh" class="ghost">Refresh queue</button>
       <button id="run-queue" class="primary">Run queue</button>
     </div>
@@ -30,6 +31,8 @@
     <aside class="board" id="board" aria-label="Jobs"></aside>
     <section class="detail" id="detail" aria-live="polite"></section>
   </div>
+
+  <section class="denials" id="denials" aria-label="Denials" aria-live="polite"></section>
 
   <div class="toasts" id="toasts" role="status"></div>
   <script src="/static/app.js"></script>

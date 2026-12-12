@@ -94,3 +94,34 @@ Every refused action is reported in the run's `permission_denials`. It shows on
 the run in the UI, in the final line of its console, and in `job.json`. A
 role that keeps hitting the same denial is a sign to pre-approve something,
 or a sign the agent is trying something it shouldn't.
+
+When the run ends, the factory records each denial with:
+
+- **`kind`**: why it was refused.
+  - `deny-rule`: a deny rule matched (`git push`, `gh` or your `[permissions] deny`), in either mode.
+  - `allowlist`: the run was in `dontAsk` mode and nothing pre-approved the call.
+  - `classifier`: the run was in `auto` mode and Claude Code's classifier refused it.
+- **`pattern`**: a short key to group it by. For a tool other than Bash it's the
+  tool name (`Edit`, `WebFetch`). For Bash it's `Bash:` and the command's first
+  word, plus a second word for commands like `git`, `uv`, `npm` or `cargo`:
+  `uv run pytest -q` becomes `Bash: uv run`, `cd src && gh pr list` becomes
+  `Bash: gh pr`, and `python -m pytest` becomes `Bash: python -m pytest`.
+
+The agents' login token is replaced with `[redacted]` before the input is
+saved, and again whenever denials are shown.
+
+The **Denials** page in the [web UI](/guides/web-ui#denials),
+[`factory status --denials`](/reference/cli#factory-status) and
+[`GET /api/denials`](/reference/http-api) group the denials of every job by
+kind and pattern, with a count, the jobs and roles, and the latest example.
+For a Bash pattern refused by `auto` or `dontAsk` they suggest a config line:
+
+- `add "uv run *" to [permissions] builder_bash` when only the builder hit it;
+- `add "Bash(uv run *)" to [permissions] extra_tools` when other roles did.
+  This pre-approves the command for every agent.
+
+Nothing is suggested for `deny-rule` denials or for tools other than Bash:
+those are deliberate restrictions. The factory never changes
+`factory/config.toml`; adding a line is up to you. Denials recorded before
+this existed are classified when they're read, using the run's mode, or the
+configured mode if the run didn't record one.

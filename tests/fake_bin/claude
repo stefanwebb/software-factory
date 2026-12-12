@@ -7,6 +7,8 @@ control the fake: _action (commit | bad | dirty | leak | resolve | none), _sleep
 `leak` commits the agents' login token, as a hostile builder might. `resolve` merges
 origin/<base> (from the `Base branch:` line), settles feature.txt and commits the merge.
 _files ({path: contents}) makes the builder write those files too, next to feature.txt.
+_denials is a list of permission_denials entries ({tool_name, tool_use_id, tool_input}) for the
+result event; `{token}` anywhere in them becomes $CLAUDE_CODE_OAUTH_TOKEN.
 Every call is logged to $FAKE_CLAUDE_DIR/calls.jsonl.
 """
 import json, os, subprocess, sys, time, uuid
@@ -107,6 +109,7 @@ if role == "builder" and action == "resolve":
     git("commit", "-q", "--no-edit")
 
 fail = out.pop("_fail", None)
+denials = json.loads(json.dumps(out.pop("_denials", [])).replace("{token}", os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")))
 usage_now = {"inputTokens": 100, "outputTokens": 50, "cacheReadInputTokens": 1000,
              "cacheCreationInputTokens": 500, "costUSD": 0.01}
 sessions_path = root / "sessions.json"
@@ -119,7 +122,7 @@ full_model = {"haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-5", "opus"
               "fable": "claude-fable-5-2"}.get(model, model)
 result = {"type": "result", "subtype": "error_during_execution" if fail else "success", "is_error": bool(fail),
           "session_id": session, "num_turns": 3, "duration_ms": 1200, "result": fail or "done",
-          "total_cost_usd": cumulative["costUSD"], "permission_denials": [],
+          "total_cost_usd": cumulative["costUSD"], "permission_denials": denials,
           "modelUsage": {full_model: cumulative}, "model_usage_since_last_result": {full_model: usage_now}}
 if not fail:
     result["structured_output"] = out
