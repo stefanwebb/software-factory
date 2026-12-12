@@ -6,8 +6,8 @@ icon: "window-maximize"
 
 `factory serve` starts the orchestrator and its web UI at
 `http://localhost:8765`. It's a single page with no build step, kept up to
-date over server-sent events. Leave it open: the green dot in the top bar
-means it's live.
+date over server-sent events. Leave it open: the green "live" marker in the
+top bar means it's connected. It follows your system's light or dark theme.
 
 ```bash
 factory serve --open            # open the browser too
@@ -20,26 +20,33 @@ factory serve --repo ../other   # serve another repository
 ```mermaid title="The page"
 flowchart LR
     subgraph top["Top bar"]
-        stats["Running · waiting · tokens · spend"]
+        stats["Slots · waiting · tokens · spend"]
         rq["Refresh queue"]
         run["Run queue"]
     end
-    subgraph board["Board"]
+    subgraph board["Board (front page)"]
+        queue["Queue · label factory"]
         running["Running"]
         waiting["Waiting on you"]
-        queue["Queue · label factory"]
         done["Done"]
+        queue --- running --- waiting --- done
     end
-    subgraph detail["Job detail"]
-        head["Title · stage · issue / PR / branch<br/>KPIs · banner · actions"]
+    subgraph detail["Job view"]
+        list["Side list of every job"]
+        head["Title · stage · issue / PR / branch<br/>progress · KPIs · banner · actions"]
         tabs["Live · Files · Usage · Activity"]
     end
-    board -->|click a job| detail
+    board -->|click a card| detail
+    detail -->|"← Board, Esc or Back"| board
 ```
+
+The front page is the board. Clicking a card opens that job's view, which has
+its own address (`#/job/<job-id>`), so the browser's Back button, **← Board**,
+the logo and <kbd>Esc</kbd> all return to the board.
 
 ### Top bar
 
-- **Stats**: running jobs against `concurrency`, jobs waiting on you, and total tokens and API-equivalent spend. In
+- **Stats**: slots in use against `concurrency`, jobs waiting on you (highlighted when there are any), and total tokens and API-equivalent spend. In
   [watch mode](/reference/configuration#watch) a further stat shows the interval and the local time of the last
   successful queue check (`every 60s · watching · checked 14:02:31`). A failed check shows as a notice instead.
 - **Refresh queue**: re-reads open issues labelled `factory`. It also detects PRs merged on GitHub and marks their jobs merged.
@@ -47,17 +54,33 @@ flowchart LR
 
 ### Board
 
-| Group | Shows |
-|---|---|
-| **Running** | Jobs in a running stage. |
-| **Waiting on you** | `needs-info`, `needs-human`, `approved` and `cancelled` jobs. |
-| **Queue** | Labelled issues without a job yet, each with a **Run** button to start just that one. |
-| **Done** | The last 30 merged or rejected jobs. |
+Four columns, left to right in the order work moves. Each scrolls separately
+and shows its count.
 
-## Job detail
+| Column | Shows |
+|---|---|
+| **Queue** | Labelled issues without a job yet, each with a **Run** button to start just that one. |
+| **Running** | Jobs an agent or the gate is working on. The caption shows slots in use. |
+| **Waiting on you** | `needs-info`, `needs-human`, `approved` and `cancelled` jobs, and jobs that stopped with an error and need **Resume**. |
+| **Done** | The last 30 merged or rejected jobs, newest first, with their total spend. |
+
+A job's card shows its issue number, a link to its PR, the stage, the title,
+round, risk, gate and review verdicts, cost and elapsed time. The strip under
+the title has one segment per step (intake, spec, build, gate, review,
+approve, merge): finished steps are filled and the current one is coloured.
+A card in **Waiting on you** also says what it needs: the first line of the
+approver's question, that the PR is ready to merge, or the error it stopped
+with. A stopped job still holds a `concurrency` slot until you resume or
+cancel it.
+
+## Job view
+
+A side list on the left shows every job in the same four groups, so you can
+move between jobs without going back to the board.
 
 The header shows the title, a stage pill, the job id, links to the issue and
-the PR, and the branch. Below that are the job's KPIs: API-equivalent cost,
+the PR, and the branch, then the same progress strip as the card with each
+step named. Below that are the job's KPIs: API-equivalent cost,
 tokens, round (for example `2/3`), agent runs, elapsed time and the reviewers
 with their models. A banner shows what needs your attention: a step's error,
 the approver's question from `decision.md`, intake's questions to the author,
