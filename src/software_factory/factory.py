@@ -112,7 +112,14 @@ class Factory:
         self.bus.publish({"type": "notice", "level": level, "text": text})
 
     def job_dir(self, job: dict) -> Path:
-        return self.paths.job_dir(job["id"])
+        return self.store.dir(job["id"])
+
+    def base_ref(self, job: dict) -> str:
+        """What the job's branch is compared with: commits ahead, changed files, the leak scan."""
+        return f"origin/{job['base']}"
+
+    def base_line(self, job: dict) -> str:
+        return f"Base branch: origin/{job['base']}"
 
     def round_dir(self, job: dict, n: int | None = None) -> Path:
         return self.job_dir(job) / f"round-{n or job['round']}"
@@ -266,7 +273,7 @@ class Factory:
             f"Job folder: {self.job_dir(job)}/",
             f"Working directory: {cwd}"
             + (f" (git worktree on branch {job['branch']})" if str(cwd) == job["worktree"] else " (read only)"),
-            f"Base branch: origin/{job['base']}",
+            self.base_line(job),
         ]
         if job["round"]:
             lines.append(f"Round: {job['round']} of {job['round_limit']}")
@@ -364,7 +371,7 @@ class Factory:
                 self.sandbox.check()
                 launch = self.sandbox.gate(self.job_dir(job), run["id"], Path(job["worktree"]))
                 emit({"type": "note", "text": f"$ srt --settings sandbox/{launch.settings.name} bash factory/checks.sh"})
-            verdict = await run_gate(self.config, job, self.round_dir(job), merge=merge,
+            verdict = await run_gate(self.config, job, self.round_dir(job), merge=merge, base_ref=self.base_ref(job),
                                      emit=lambda line: emit({"type": "stdout", "text": line}),
                                      procs=self.procs[job["id"]], launch=launch)
             run["status"], run["verdict"] = "ok", verdict
@@ -405,7 +412,7 @@ class Factory:
             job["reviewers"] = self.config.reviewers_for(out["risk"], out["surfaces"])
             await self.gh.comment_issue(n, f"### Factory intake: ACCEPT (risk {out['risk']}, surfaces: "
                                            f"{', '.join(out['surfaces']) or 'none'})\n\n{roles.issue_comment(out)}")
-            await gitops.create_worktree(self.paths.repo, Path(job["worktree"]), job["branch"], job["base"])
+            await self._create_worktree(job)
             move(job, "spec")
             self.note(job, f"intake ACCEPT, risk {out['risk']}; reviewers: "
                            + ", ".join(f"{r} ({m})" for r, m in job["reviewers"].items()))
@@ -490,8 +497,8 @@ class Factory:
             problems.append(f"the worktree is on {branch!r}, not {job['branch']}")
         if dirty := await gitops.dirty(worktree):
             problems.append("uncommitted changes: " + ", ".join(line[3:] for line in dirty[:10]))
-        if await gitops.commits_ahead(worktree, job["base"]) == 0:
-            problems.append(f"no commits on top of origin/{job['base']}")
+        if await gitops.commits_ahead(worktree, self.base_ref(job)) == 0:
+            problems.append(f"no commits on top of {self.base_ref(job)}")
         if problems:
             if reason["kind"] == "fixup":
                 raise Refused("the builder's work still can't be pushed: " + "; ".join(problems))
@@ -499,10 +506,10 @@ class Factory:
             self.note(job, "builder left problems: " + "; ".join(problems))
             return
 
-        if leaks := await gitops.commits_containing(worktree, job["base"], self.sandbox.secrets()):
+        if leaks := await gitops.commits_containing(worktree, self.base_ref(job), self.sandbox.secrets()):
             raise Refused(f"not pushing: commit {', '.join(c[:7] for c in leaks)} contains the agents' Claude "
                           "login token. Rewrite the branch to remove it, and revoke the token.")
-        await gitops.push(worktree, job["branch"])
+        await self._push(job)
         if not job["pr"]:
             existing = await self.gh.find_pr(job["branch"])
             pr = existing or await self.gh.create_pr(job["base"], job["branch"], job["pr_title"] or job["title"],
@@ -601,7 +608,7 @@ class Factory:
                                 f"See round-{job['round']}/merge-checks.md.")
             await self._to_needs_human(job)
             return
-        await gitops.push(worktree, job["branch"])
+        await self._push(job)
         await self.gh.ready_pr(job["pr"])
         await self.gh.merge_pr(job["pr"], self.config["merge_method"])
         await self._mark_merged(job, f"merged PR #{job['pr']}")
@@ -640,8 +647,22 @@ class Factory:
         job["error"] = None
         self.note(job, why)
         await self._update_pr(job)
-        await gitops.delete_remote_branch(self.paths.repo, job["branch"])
+        await self._delete_remote_branch(job)
         await self._cleanup(job)
+
+    # ---- git side effects (a replay overrides these) ---------------------------------
+
+    async def _create_worktree(self, job: dict) -> None:
+        await gitops.create_worktree(self.paths.repo, Path(job["worktree"]), job["branch"], job["base"])
+        if not job.get("base_sha"):
+            job["base_sha"] = await gitops.head(Path(job["worktree"]))
+            self.save(job)
+
+    async def _push(self, job: dict) -> None:
+        await gitops.push(Path(job["worktree"]), job["branch"])
+
+    async def _delete_remote_branch(self, job: dict) -> None:
+        await gitops.delete_remote_branch(self.paths.repo, job["branch"])
 
     async def _cleanup(self, job: dict) -> None:
         await gitops.remove_worktree(self.paths.repo, Path(job["worktree"]), job["branch"])
@@ -721,7 +742,7 @@ class Factory:
                                                         labels["needs_human"], labels["approved"]])
         if job["pr"]:
             await self.gh.close_pr(job["pr"])
-            await gitops.delete_remote_branch(self.paths.repo, job["branch"])
+            await self._delete_remote_branch(job)
         move(job, "rejected")
         self.note(job, f"rejected by @{login}")
         await self._cleanup(job)
