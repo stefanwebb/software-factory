@@ -77,6 +77,20 @@ class Sandbox:
         }
         self.gh_state.write_text(json.dumps(state))
 
+    def close_issue(self, number: int, merged_pr: int | None = None) -> None:
+        """Close an issue; with `merged_pr`, as closed by that pull request, merged."""
+        state = self.gh()
+        issue = state["issues"][str(number)]
+        issue["state"] = "CLOSED"
+        if merged_pr is not None:
+            issue["closed_by_pr"] = merged_pr
+            pr = state["prs"].setdefault(str(merged_pr), {
+                "number": merged_pr, "url": f"https://github.com/acme/demo/pull/{merged_pr}", "head": "elsewhere",
+                "base": "main", "title": f"Closes #{number}", "body": f"Closes #{number}", "isDraft": False,
+                "createdAt": "2026-01-01T00:00:00Z", "comments": [], "reviews": [], "review_comments": []})
+            pr["state"] = "MERGED"
+        self.gh_state.write_text(json.dumps(state))
+
     def set_offline(self, flag: bool) -> None:
         state = self.gh()
         state["offline"] = flag

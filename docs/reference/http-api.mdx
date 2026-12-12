@@ -36,6 +36,28 @@ curl -s http://localhost:8765/api/jobs/001-add-a-power-operation | jq '.stage, .
 `(kind, pattern)`, most frequent first. It reads `job.json` files only and
 calls nothing on GitHub.
 
+In `/api/state`, `issues` is the queue in start order. Each issue has
+`requires`, the issue numbers its body declares it depends on (see
+[Dependencies between issues](/concepts/pipeline#dependencies-between-issues)),
+and `blocked_by`, one entry per requirement that isn't merged yet. An empty
+`blocked_by` means a drain may start it. `dependencies` lists every declared
+edge and every cycle whose declarations are ignored:
+
+```json
+{
+  "issues": [
+    {"number": 31, "title": "…", "url": "…", "author": "alice", "job": null, "requires": [], "blocked_by": []},
+    {"number": 30, "title": "…", "url": "…", "author": "alice", "job": null, "requires": [31],
+     "blocked_by": [{"issue": 31, "kind": "waiting", "reason": "waiting for #31 to be merged"}]}
+  ],
+  "dependencies": {"edges": [{"issue": 30, "requires": 31}], "cycles": []}
+}
+```
+
+`kind` is one of `waiting`, `approved` (its PR waits for your merge),
+`rejected`, `not-queued` (open but unlabelled), `closed` (closed without a
+merged PR) or `unknown` (GitHub lookup failed).
+
 ```json
 {
   "mode": "auto",
@@ -58,8 +80,8 @@ config line you could add, or `null`. See
 | Method | Path | Body | Does |
 |---|---|---|---|
 | `POST` | `/api/queue/refresh` | `{}` | Re-read open `factory` issues, detect PRs merged or closed on GitHub, take your PR feedback |
-| `POST` | `/api/queue/run` | `{}` | Drain the queue up to `concurrency` |
-| `POST` | `/api/issues/{n}/run` | `{}` | Start (or resume) the job for issue `n` |
+| `POST` | `/api/queue/run` | `{}` | Drain the queue up to `concurrency`, skipping issues with a non-empty `blocked_by` |
+| `POST` | `/api/issues/{n}/run` | `{}` | Start (or resume) the job for issue `n`, even if it is blocked |
 | `POST` | `/api/jobs/{id}/answer` | `{"text": "…"}` | `needs-info`: post the answer on the issue, rerun intake |
 | `POST` | `/api/jobs/{id}/feedback` | `{"text": "…"}` | `needs-human` / `approved`: start another round |
 | `POST` | `/api/jobs/{id}/merge` | `{}` | `approved`: sync, re-gate, merge |
@@ -81,7 +103,7 @@ Both streams are `text/event-stream`. Each `data:` line is one JSON event, and a
 
   - `job`: a job changed (the full job)
   - `run`: a run started or finished
-  - `issues`: the queue was refreshed
+  - `issues`: the queue was refreshed (`issues`, `issues_at` and `dependencies`)
   - `draining`: the queue started or stopped draining
   - `notice`: an error or message for the operator
 </ResponseField>

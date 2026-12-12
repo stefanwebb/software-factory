@@ -68,6 +68,22 @@ elif group == "api" and cmd.startswith("repos/{owner}/{repo}/"):
     else:
         print(f"fake gh: unsupported {args}", file=sys.stderr)
         sys.exit(1)
+elif group == "api" and cmd == "graphql":
+    # Only the issue-status query: state, labels and the last ClosedEvent's closer.
+    fields = dict(f.split("=", 1) for f in opts("-F"))
+    issue = state["issues"].get(fields.get("number", ""))
+    if issue is None:
+        print(f"fake gh: Could not resolve to an Issue with the number of {fields.get('number')}.", file=sys.stderr)
+        sys.exit(1)
+    closer, events = None, []
+    if issue["state"] == "CLOSED":
+        pr = state["prs"].get(str(issue.get("closed_by_pr")))
+        if pr:
+            closer = {"__typename": "PullRequest", "number": pr["number"], "merged": pr["state"] == "MERGED"}
+        events = [{"closer": closer}]
+    out({"data": {"repository": {"issue": {"state": issue["state"],
+                                           "labels": {"nodes": [{"name": l} for l in issue["labels"]]},
+                                           "timelineItems": {"nodes": events}}}}})
 elif group == "repo":
     out({"nameWithOwner": "acme/demo", "url": "https://github.com/acme/demo", "defaultBranchRef": {"name": "main"}})
 elif group == "label":
@@ -75,7 +91,7 @@ elif group == "label":
 elif group == "issue":
     if cmd == "list":
         label = opt("--label")
-        out([{"number": i["number"], "title": i["title"], "url": i["url"], "author": i["author"],
+        out([{"number": i["number"], "title": i["title"], "url": i["url"], "author": i["author"], "body": i["body"],
               "updatedAt": "2026-01-01T00:00:00Z", "labels": [{"name": l} for l in i["labels"]]}
              for i in state["issues"].values() if i["state"] == "OPEN" and label in i["labels"]])
     else:
@@ -138,6 +154,7 @@ elif group == "pr":
             for issue in state["issues"].values():
                 if f"Closes #{issue['number']}" in pr["body"]:
                     issue["state"] = "CLOSED"
+                    issue["closed_by_pr"] = pr["number"]
         elif cmd == "close":
             pr["state"] = "CLOSED"
         save()

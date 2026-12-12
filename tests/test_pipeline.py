@@ -1376,3 +1376,149 @@ async def test_pr_closed_on_github_rejects_the_job(sandbox):
         assert not {"factory", "factory:approved"} & set(gh["issues"][str(n)]["labels"])
     assert "factory/" not in branches
     assert all(gh["prs"][str(j["pr"])]["comments"] == state["prs"][str(j["pr"])]["comments"] for j in (job, stuck))
+
+
+# ---- dependencies between queued issues -----------------------------------------------------
+
+
+def blockers(f, number: int) -> list[dict]:
+    return next(i for i in f.issues if i["number"] == number)["blocked_by"]
+
+
+def notices(queue) -> list[str]:
+    out = []
+    while not queue.empty():
+        out.append(queue.get_nowait()["text"])
+    return out
+
+
+async def test_dependency_waits_for_merge(sandbox):
+    sandbox.add_issue(40, "Needs 41", body="Builds on the other one.\n\nDepends on #41\n")
+    sandbox.add_issue(41, "Prerequisite")
+    f = sandbox.factory()
+    await f.run_queue()
+    await settle(f)
+    assert [j["issue"] for j in f.store.jobs.values()] == [41]
+    dep = f.store.by_issue(41)
+    assert dep["stage"] == "approved"
+    assert [i["number"] for i in f.issues] == [41, 40]
+    assert blockers(f, 40) == [{"issue": 41, "kind": "approved",
+                                "reason": f"#41 is approved and waiting for you to merge PR #{dep['pr']}"}]
+
+    state = sandbox.gh()
+    state["prs"][str(dep["pr"])]["state"] = "MERGED"
+    sandbox.gh_state.write_text(json.dumps(state))
+    await f.run_queue()
+    await settle(f)
+    assert dep["stage"] == "merged"
+    job = f.store.by_issue(40)
+    assert job and job["stage"] == "approved", job and job.get("error")
+
+
+async def test_unrelated_issue_runs_alongside_blocked(sandbox):
+    sandbox.add_issue(50, "Needs 51", body="Depends on #51")
+    sandbox.add_issue(51, "Prerequisite")
+    sandbox.add_issue(52, "Unrelated")
+    f = sandbox.factory()
+    await f.run_queue()
+    assert sorted(j["issue"] for j in f.store.jobs.values()) == [51, 52]
+    assert len(f.tasks) == 2
+    assert blockers(f, 50) == [{"issue": 51, "kind": "waiting", "reason": "waiting for #51 to be merged"}]
+    await settle(f)
+    assert f.store.by_issue(50) is None
+
+
+async def test_blocked_by_unlabelled_issue(sandbox):
+    sandbox.add_issue(60, "Needs 61", body="- Blocked by: #61")
+    sandbox.add_issue(61, "Not queued", labels=())
+    f = sandbox.factory()
+    await f.run_queue()
+    await settle(f)
+    assert f.store.by_issue(60) is None and not f.store.jobs
+    assert blockers(f, 60) == [{"issue": 61, "kind": "not-queued", "reason": "blocked by #61, which isn't in the queue"}]
+    assert f.issues[0]["requires"] == [61]
+
+
+async def test_blocked_by_issue_closed_without_merge(sandbox):
+    sandbox.add_issue(62, "Needs 63", body="Depends on #63")
+    sandbox.add_issue(63, "Closed as won't do", labels=())
+    sandbox.close_issue(63)
+    f = sandbox.factory()
+    await f.run_queue()
+    await settle(f)
+    assert f.store.by_issue(62) is None
+    assert blockers(f, 62) == [{"issue": 63, "kind": "closed", "reason": "#63 was closed without a merged PR"}]
+
+    sandbox.close_issue(63, merged_pr=200)
+    await f.run_queue()
+    await settle(f)
+    assert blockers(f, 62) == []
+    job = f.store.by_issue(62)
+    assert job and job["stage"] == "approved", job and job.get("error")
+
+
+async def test_blocked_by_missing_issue_is_unknown(sandbox):
+    sandbox.add_issue(64, "Needs a ghost", body="Depends on #999")
+    f = sandbox.factory()
+    queue, _ = f.bus.subscribe(lambda e: e["type"] == "notice")
+    await f.run_queue()
+    assert blockers(f, 64) == [{"issue": 999, "kind": "unknown", "reason": "couldn't read #999"}]
+    assert not f.store.jobs and notices(queue) == []
+
+
+async def test_dependency_cycle_notice_and_drain(sandbox):
+    sandbox.add_issue(70, "Needs 71", body="Depends on #71")
+    sandbox.add_issue(71, "Needs 70", body="Blocked by #70")
+    f = sandbox.factory()
+    queue, _ = f.bus.subscribe(lambda e: e["type"] == "notice")
+    await f.run_queue()
+    assert notices(queue) == ["Dependency cycle among #70, #71: ignoring those declarations; "
+                              "they run in issue-number order."]
+    assert [j["issue"] for j in sorted(f.store.jobs.values(), key=lambda j: j["id"])] == [70, 71]
+    assert f.snapshot()["dependencies"] == {"edges": [], "cycles": [[70, 71]]}
+    await settle(f)
+    await f.refresh_issues()
+    assert notices(queue) == []
+
+
+async def test_run_issue_overrides_block(sandbox):
+    sandbox.add_issue(80, "Needs 81", body="Depends on #81")
+    sandbox.add_issue(81, "Not queued", labels=())
+    f = sandbox.factory()
+    await f.refresh_issues()
+    assert blockers(f, 80)
+    job = await f.run_issue(80)
+    assert job["id"] in f.tasks
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+
+
+async def test_snapshot_carries_dependencies(sandbox):
+    sandbox.add_issue(84, "Needs 85 and 86", body="Depends on #85, #86\n```\nDepends on #87\n```")
+    sandbox.add_issue(85, "Needs 86", body="* blocked by #86")
+    sandbox.add_issue(86, "Base")
+    f = sandbox.factory()
+    await f.refresh_issues()
+    snap = f.snapshot()
+    assert snap["dependencies"] == {"edges": [{"issue": 84, "requires": 85}, {"issue": 84, "requires": 86},
+                                              {"issue": 85, "requires": 86}], "cycles": []}
+    assert [(i["number"], i["requires"], [b["issue"] for b in i["blocked_by"]]) for i in snap["issues"]] == [
+        (86, [], []), (85, [86], [86]), (84, [85, 86], [85, 86])]
+    assert all(b["kind"] == "waiting" for i in snap["issues"] for b in i["blocked_by"])
+
+
+async def test_needs_info_restart_waits_for_dependency(sandbox):
+    sandbox.add_issue(90, "Vague and blocked", body="Depends on #91")
+    sandbox.add_issue(91, "Not queued", labels=())
+    sandbox.scenario(intake=[{"decision": "NEEDS-INFO", "questions": ["Why?"]}, {"decision": "ACCEPT"}])
+    f = sandbox.factory()
+    job = await f.run_issue(90)
+    await settle(f)
+    assert job["stage"] == "needs-info"
+
+    sandbox.comment_as(90, "alice", "Because.")
+    before = len(sandbox.gh_calls())
+    await f.run_queue()
+    await settle(f)
+    assert job["stage"] == "needs-info"
+    assert not [c for c in sandbox.gh_calls()[before:] if c[:3] == ["issue", "view", "90"]]

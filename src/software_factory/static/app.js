@@ -230,7 +230,14 @@ function jobCard(job) {
   );
 }
 
+// One chip per issue a queued issue waits for; the reason shows on hover.
+function blockerChip(b) {
+  const text = b.kind === "approved" ? `waiting for you to merge #${b.issue}` : `blocked by #${b.issue}`;
+  return h("span", { class: "pill blocked", title: b.reason }, text);
+}
+
 function issueCard(issue) {
+  const blocked = issue.blocked_by || [];
   return h("div", { class: "card issue" },
     h("div", { class: "line1" },
       h("span", { class: "id" }, `#${issue.number}`),
@@ -238,12 +245,19 @@ function issueCard(issue) {
       h("span", { class: "spacer" }),
       h("button", {
         class: "small",
-        onclick: (e) => act(e.currentTarget, async () => {
-          const job = await api("POST", `/api/issues/${issue.number}/run`);
-          if (S.selected) selectJob(job.id);  // on the board, the new card just appears under Running
-        }),
+        onclick: (e) => {
+          if (blocked.length) {
+            const why = blocked.map((b) => `#${b.issue} (${b.reason})`).join(", ");
+            if (!window.confirm(`#${issue.number} is blocked by ${why}. Run it anyway?`)) return;
+          }
+          return act(e.currentTarget, async () => {
+            const job = await api("POST", `/api/issues/${issue.number}/run`);
+            if (S.selected) selectJob(job.id);  // on the board, the new card just appears under Running
+          });
+        },
       }, "Run")),
-    h("a", { class: "title", href: issue.url, target: "_blank", rel: "noopener", title: issue.title }, issue.title));
+    h("a", { class: "title", href: issue.url, target: "_blank", rel: "noopener", title: issue.title }, issue.title),
+    blocked.length ? h("div", { class: "blockers" }, blocked.map(blockerChip)) : null);
 }
 
 // What an empty Queue says: it depends on whether the issues have been read from GitHub yet.

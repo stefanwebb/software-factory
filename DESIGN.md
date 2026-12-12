@@ -215,6 +215,27 @@ step. Review resumes only the reviewers whose file is missing. Cancel kills
 the job's process group and parks it as `cancelled`, remembering where to
 resume.
 
+**Queued issues can depend on each other.** A line in a queued issue's body
+that starts with `Depends on #N` or `Blocked by #N` (after an optional list
+bullet, any case, an optional `:`, then one or more `#N` separated by commas,
+spaces or `and`) says the issue needs #N first. Prose that mentions the
+syntax mid-line, fenced code and `owner/repo#N` don't count; only bodies of
+open, labelled issues are read, never comments. `deps.py` parses the lines,
+and `refresh_issues` recomputes the edges on every refresh, so nothing is
+stored. A requirement is met only once #N is merged: its job is `merged`, or
+GitHub shows #N closed by a merged PR (read with `gh api graphql`, because
+`gh issue view` can't tell). A rejected job, an issue closed without a
+merged PR (a direct commit included), an open issue outside the queue, or a
+lookup that fails all keep blocking. Draining (Run queue, refills, watch
+ticks) skips a blocked issue without using a slot, and doesn't restart a
+blocked `needs-info` job. The queue is ordered prerequisites first, lowest
+number on ties, so with no declarations it is still issue-number order.
+Issues that require each other in a cycle raise one notice, and those edges
+are ignored. Run on a single issue overrides a block (the UI asks first): a
+person who chooses to start it early knows something the declaration doesn't.
+A merge on GitHub doesn't restart a finished drain by itself; the next Run
+queue or watch tick starts the dependent.
+
 **Watch mode.** Off by default. With `[watch] interval` or `factory serve
 --watch [SECONDS]`, one background task runs a tick at startup and then every
 interval after the last tick finished. A tick is Run queue's `_fill` under the

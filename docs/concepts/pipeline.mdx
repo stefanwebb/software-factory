@@ -185,6 +185,44 @@ restart; those wait for **Resume**.
 To start one issue on its own, press **Run** next to it in the queue, or
 `POST /api/issues/<n>/run`.
 
+### Dependencies between issues
+
+An issue can say it needs another one first. Put a line in its body that
+starts with `Depends on #N` or `Blocked by #N`:
+
+```markdown
+Depends on #12
+- blocked by: #12, #14
+DEPENDS ON #3 and #4
+```
+
+The phrase must start the line (a `-`, `*` or `+` bullet is allowed), case
+doesn't matter, and an optional `:` may follow. Lines in fenced code, phrases
+in the middle of a sentence and `owner/repo#N` references are ignored. Only
+the bodies of open, labelled issues are read, never comments.
+
+A requirement is met only when #N is **merged**: its factory job reached
+`merged`, or #N was closed by a pull request that was merged. Until then the
+issue stays in the queue and a drain or watch check skips it without using a
+slot, so unrelated issues still start. It keeps waiting when #N:
+
+- is still queued or being built (`waiting for #N to be merged`);
+- is approved, waiting for you to merge its PR;
+- was rejected by the factory, or closed without a merged PR (including a
+  direct commit);
+- is open but not labelled `factory`;
+- can't be read from GitHub.
+
+A `needs-info` job whose issue is blocked isn't sent back to intake either.
+The queue is shown in start order: prerequisites first, then lowest issue
+number, which is plain issue-number order when nothing declares a
+dependency. If issues require each other in a cycle, the factory shows a
+notice once, ignores those declarations, and runs them in issue-number order.
+
+When a dependency is merged on GitHub, the waiting issue starts on the next
+**Run queue** or watch check. **Run** on a single issue ignores dependencies:
+the UI asks you to confirm first.
+
 ## Restarts and failures
 
 <Columns cols={2}>
