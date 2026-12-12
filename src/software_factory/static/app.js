@@ -124,7 +124,9 @@ function bucket(job) {
 }
 
 function grouped() {
-  const out = { queue: S.issues.filter((i) => !i.job), running: [], waiting: [], done: [] };
+  // An issue is queued until a job exists for it. The jobs say so first: the issue list can lag behind them.
+  const taken = new Set(Object.values(S.jobs).map((job) => job.issue));
+  const out = { queue: S.issues.filter((i) => !i.job && !taken.has(i.number)), running: [], waiting: [], done: [] };
   for (const job of Object.values(S.jobs).sort((a, b) => a.id.localeCompare(b.id))) out[bucket(job)].push(job);
   out.done.sort((a, b) => (b.ended || "").localeCompare(a.ended || ""));
   return out;
