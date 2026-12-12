@@ -29,8 +29,8 @@ from .claude import AgentError, RunOutcome, run_agent, view
 from .config import Config, check_watch_interval
 from .gate import escalated_paths
 from .gate import gate as run_gate
-from .github import (MARKER, GitHub, _time, describe_feedback, issue_markdown, pr_feedback, pr_feedback_markdown,
-                     replied_since_question)
+from .github import (CHANGED_HEADING, MARKER, GitHub, _time, after_marker, describe_feedback, is_factory_comment,
+                     issue_markdown, pr_feedback, pr_feedback_markdown, replied_since_question, unapproved_edits)
 from .sandbox import REDACTED, Launch, Sandbox, redact, redact_data
 from .store import RUNNING, TERMINAL, WAITING, Refused, Store, cancel, move, next_round, now
 
@@ -38,6 +38,10 @@ log = logging.getLogger("software_factory")
 
 PORT_OFFSETS = {"builder": 0, "reviewer-ux": 1, "reviewer-ui": 2}
 MERGE_ATTEMPTS = 3  # merge gates per merge step before a base that keeps moving goes to a human
+
+
+class Unapproved(Refused):
+    """An issue whose current text the label doesn't approve: edited after labelling, or the label time unknown."""
 
 
 def _conflict_reason(reason: dict) -> dict | None:
@@ -75,6 +79,7 @@ class Factory:
         self.procs: dict[str, set] = defaultdict(set)
         self.issues: list[dict] = []
         self.issues_at: str | None = None
+        self.blocked: dict[int, str] = {}  # issue number → why `_create` refused it as unapproved
         self.draining = False
         self.drain_failed: set[str] = set()
         self.lock = asyncio.Lock()
@@ -173,8 +178,12 @@ class Factory:
         for i in sorted(issues, key=lambda i: i["number"]):
             job = self.store.by_issue(i["number"])
             self.issues.append({"number": i["number"], "title": i["title"], "url": i["url"],
-                                "author": i["author"]["login"], "job": job["id"] if job else None})
+                                "author": i["author"]["login"], "job": job["id"] if job else None,
+                                "blocked": self.blocked.get(i["number"])})
         self.issues_at = now()
+        self._publish_issues()
+
+    def _publish_issues(self) -> None:
         self.bus.publish({"type": "issues", "issues": self.issues, "issues_at": self.issues_at})
 
     async def run_queue(self) -> None:
@@ -206,8 +215,13 @@ class Factory:
                     break
                 job = self.store.by_issue(issue["number"])
                 if job is None:
+                    before = self.blocked.get(issue["number"])
                     try:
                         await self._create(issue["number"])
+                    except Unapproved as e:
+                        if str(e) != before:
+                            self.notice(str(e))
+                        continue
                     except Exception as e:  # noqa: BLE001
                         self.notice(f"Issue #{issue['number']}: {e}")
                         continue
@@ -255,16 +269,61 @@ class Factory:
         issue = await self.gh.issue(number)
         if issue["state"] != "OPEN":
             raise Refused(f"issue #{number} is {issue['state'].lower()}")
-        if self.config.labels["queue"] not in {label["name"] for label in issue["labels"]}:
-            raise Refused(f"issue #{number} isn't labelled {self.config.labels['queue']}")
+        label = self.config.labels["queue"]
+        if label not in {lb["name"] for lb in issue["labels"]}:
+            raise Refused(f"issue #{number} isn't labelled {label}")
+        # The label approves the issue as it stood when it was applied; fail closed when that time is unknown.
+        try:
+            history = await self.gh.issue_history(number, label)
+        except Exception as e:  # noqa: BLE001
+            raise self._block(number, f"couldn't check when issue #{number} was labelled {label}: {e}") from e
+        if history["labelled_at"] is None:
+            raise self._block(number, f"couldn't find when issue #{number} was labelled {label}, "
+                                      "so it won't be built; re-apply the label")
+        if not history["edits_complete"]:
+            raise self._block(number, f"couldn't read every edit of issue #{number}'s description, so it won't "
+                                      "be built; open a new issue with the current text")
+        operator = await self.gh.login()
+        changed = unapproved_edits(history, operator)
+        if changed:
+            edit = changed[-1]
+            await self._flag_changed(issue, edit, history["labelled_at"], operator)
+            raise self._block(number, f"issue #{number} was edited by @{edit['editor'] or 'ghost'} at {edit['at']}, "
+                                      f"after it was labelled {label} at {history['labelled_at']}; "
+                                      "re-apply the label to approve the current text")
         job = self.store.create(issue)
-        (self.job_dir(job) / "issue.md").write_text(issue_markdown(issue, await self.gh.login()))
+        job["label_at"], job["labelled_by"] = history["labelled_at"], history["labelled_by"]
+        job["body_edited_at"] = history["edits"][-1]["at"] if history["edits"] else None
+        (self.job_dir(job) / "issue.md").write_text(issue_markdown(issue, operator, label_at=job["label_at"]))
         self.note(job, f"created from issue #{number}")
+        self.blocked.pop(number, None)
         for i in self.issues:
             if i["number"] == number:
-                i["job"] = job["id"]
+                i["job"], i["blocked"] = job["id"], None
+        self._publish_issues()
         self._start(job)
         return job
+
+    def _block(self, number: int, reason: str) -> Unapproved:
+        """Record why issue `number` isn't approved and show it on the board; returns the refusal to raise."""
+        self.blocked[number] = reason
+        for i in self.issues:
+            if i["number"] == number:
+                i["blocked"] = reason
+        self._publish_issues()
+        return Unapproved(reason)
+
+    async def _flag_changed(self, issue: dict, edit: dict, labelled_at: str, operator: str) -> None:
+        """Say once on the issue that `edit` came after the label, unless a factory comment already did."""
+        for c in issue.get("comments", []):
+            if (is_factory_comment(c, operator) and after_marker(c).startswith(CHANGED_HEADING)
+                    and _time(c["createdAt"]) >= _time(edit["at"])):
+                return
+        await self.gh.comment_issue(issue["number"], (
+            f"{CHANGED_HEADING}\n\nThis issue's description was edited by @{edit['editor'] or 'ghost'} at "
+            f"{edit['at']}, after it was labelled {self.config.labels['queue']} at {labelled_at}. The factory "
+            "builds only the text that was labelled, so it won't build this issue. To approve the current text, "
+            f"remove the {self.config.labels['queue']} label and apply it again."))
 
     # ---- running a job --------------------------------------------------------
 
@@ -921,7 +980,8 @@ class Factory:
         if (d / "intake.md").exists():
             (d / "intake.md").rename(d / f"intake-{k}.md")
         job["intake"] = None
-        (d / "issue.md").write_text(issue_markdown(await self.gh.issue(job["issue"]), await self.gh.login()))
+        (d / "issue.md").write_text(issue_markdown(await self.gh.issue(job["issue"]), await self.gh.login(),
+                                                   label_at=job.get("label_at")))
         await self.gh.label_issue(job["issue"], remove=[self.config.labels["needs_info"]])
         move(job, "intake")
         self.note(job, f"back to intake: {why}")

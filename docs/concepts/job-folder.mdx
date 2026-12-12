@@ -12,7 +12,7 @@ title, such as `001-add-a-power-operation`. Its branch is `factory/<job>`.
 ```text
 factory/jobs/001-add-a-power-operation/
 ├── job.json              # all state: stage, round, runs, usage, reviewers, PR…
-├── issue.md              # the issue, quoted as data, with author + operator comments
+├── issue.md              # the issue, quoted as data, with operator + pre-label/reply author comments
 ├── intake.md             # intake's decision (earlier ones kept as intake-1.md, …)
 ├── spec.md               # the spec
 ├── build.md              # the builder's report, with a log of every round
@@ -64,6 +64,14 @@ change. The important fields:
   The full SHA of the commit the job's worktree was created from (`origin/<base>` at intake), set when intake
   accepts. [`factory replay`](/reference/cli#factory-replay) starts from it. Jobs from before it was recorded don't
   have it, and can't be replayed.
+</ResponseField>
+<ResponseField name="label_at / labelled_by" type="string | null">
+  When the `factory` label the job was built from was applied, and by whom. Author comments posted at or after
+  `label_at` go into `issue.md` only when they reply to a NEEDS-INFO question. Jobs from before it was recorded
+  have none.
+</ResponseField>
+<ResponseField name="body_edited_at" type="string | null">
+  The time of the issue body's latest edit when the job was created, or null if it was never edited.
 </ResponseField>
 <ResponseField name="round / round_limit" type="number">
   The current round and the last allowed round. Feedback raises the limit.

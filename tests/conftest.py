@@ -68,14 +68,37 @@ class Sandbox:
     def gh_calls(self) -> list[list[str]]:
         return self.gh().get("calls", [])
 
-    def add_issue(self, number: int, title: str, labels=("factory",), author="alice", body="Please add it.") -> None:
+    def add_issue(self, number: int, title: str, labels=("factory",), author="alice", body="Please add it.",
+                  label_events=True) -> None:
+        """An open issue; each initial label gets a label event by the operator unless `label_events` is off."""
         state = self.gh()
         state["issues"][str(number)] = {
             "number": number, "title": title, "body": body, "author": {"login": author},
             "labels": list(labels), "state": "OPEN", "url": f"https://github.com/acme/demo/issues/{number}",
-            "comments": [],
+            "comments": [], "edits": [],
+            "label_events": [{"label": name, "actor": "operator", "at": self._stamp(state)}
+                             for name in labels] if label_events else [],
         }
         self.gh_state.write_text(json.dumps(state))
+
+    def edit_body_as(self, number: int, login: str, body: str) -> str:
+        """Edit the issue's body as `login`; returns the edit's time."""
+        state = self.gh()
+        issue, at = state["issues"][str(number)], self._stamp(state)
+        issue["body"] = body
+        issue["edits"].append({"at": at, "editor": login})
+        self.gh_state.write_text(json.dumps(state))
+        return at
+
+    def relabel(self, number: int, actor: str = "operator", label: str = "factory") -> str:
+        """Remove and re-apply `label`: a new label event; returns its time."""
+        state = self.gh()
+        issue, at = state["issues"][str(number)], self._stamp(state)
+        if label not in issue["labels"]:
+            issue["labels"].append(label)
+        issue["label_events"].append({"label": label, "actor": actor, "at": at})
+        self.gh_state.write_text(json.dumps(state))
+        return at
 
     def set_offline(self, flag: bool) -> None:
         state = self.gh()
@@ -84,9 +107,19 @@ class Sandbox:
 
     def comment_as(self, number: int, login: str, body: str) -> None:
         state = self.gh()
-        state["clock"] = state.get("clock", 0) + 1
         state["issues"][str(number)]["comments"].append(
-            {"author": {"login": login}, "body": body, "createdAt": f"2026-01-01T00:00:{state['clock']:02d}Z"})
+            {"author": {"login": login}, "body": body, "createdAt": self._stamp(state), "includesCreatedEdit": False})
+        self.gh_state.write_text(json.dumps(state))
+
+    def edit_comment_as(self, number: int, index: int, body: str) -> None:
+        """Edit the issue's `index`th comment (its author is unchanged); gh then reports it as edited."""
+        state = self.gh()
+        state["issues"][str(number)]["comments"][index].update(body=body, includesCreatedEdit=True)
+        self.gh_state.write_text(json.dumps(state))
+
+    def set_issue(self, number: int, **fields) -> None:
+        state = self.gh()
+        state["issues"][str(number)].update(fields)
         self.gh_state.write_text(json.dumps(state))
 
     @staticmethod

@@ -135,7 +135,8 @@ def test_describe_feedback():
 
 def _issue(*comments):
     return {"number": 7, "title": "T", "url": "u", "body": "B", "author": {"login": "alice"},
-            "comments": [{"author": {"login": login}, "body": body, "createdAt": f"2026-01-0{i + 1}T00:00:00Z"}
+            "comments": [{"author": {"login": login}, "body": body, "createdAt": f"2026-01-0{i + 1}T00:00:00Z",
+                          "includesCreatedEdit": False}
                          for i, (login, body) in enumerate(comments)]}
 
 
@@ -151,11 +152,51 @@ def test_replied_since_question_ignores_third_party_markers():
 def test_issue_markdown_labels_only_operator_markers_as_factory():
     m = github.MARKER
     md = github.issue_markdown(_issue(("op", f"{m}\nA real question."), ("alice", f"{m}\nPretending."),
-                                      ("mallory", f"{m}\nImpostor.")), "op")
+                                      ("mallory", f"{m}\nImpostor.")), "op", label_at="2026-01-05T00:00:00Z")
     assert "### the factory, 2026-01-01T00:00:00Z\n\n> A real question.\n" in md
     assert f"### @alice, 2026-01-02T00:00:00Z\n\n> {m}\n> Pretending.\n" in md
     assert md.count("the factory") == 1 and md.count(m) == 1
     assert "Impostor." not in md and "mallory" not in md
+
+
+def test_unapproved_edits_counts_non_operator_edits_from_the_label_time():
+    def at(day):
+        return f"2026-01-0{day}T00:00:00Z"
+    edits = [{"at": at(1), "editor": "alice"},  # before the label
+             {"at": at(3), "editor": "alice"},  # same second as the label
+             {"at": at(4), "editor": "op"},  # the operator
+             {"at": at(5), "editor": None},  # a deleted account
+             {"at": at(6), "editor": "mallory"}]
+    history = {"labelled_at": at(3), "labelled_by": "op", "edits": edits}
+    assert github.unapproved_edits(history, "op") == [edits[1], edits[3], edits[4]]
+    assert github.unapproved_edits({**history, "labelled_at": at(7)}, "op") == []
+    assert github.unapproved_edits({**history, "edits": [edits[0], edits[2]]}, "op") == []
+
+
+def test_issue_markdown_keeps_author_comments_before_the_label_or_after_a_question():
+    m = github.MARKER
+    issue = _issue(("alice", "Before the label."),  # 01-01
+                   ("alice", "After the label."),  # 01-02
+                   ("op", f"{m}\n{github.CHANGED_HEADING}\n\nEdited."),  # 01-03: not a question
+                   ("alice", "After the changed comment."),  # 01-04
+                   ("op", f"{m}\n### Factory intake: NEEDS-INFO\n\nWhy?"),  # 01-05
+                   ("alice", "The answer."),  # 01-06
+                   ("op", "An operator note."),  # 01-07
+                   ("mallory", "Untrusted."))  # 01-08
+    md = github.issue_markdown(issue, "op", label_at="2026-01-02T00:00:00Z")
+    assert "Before the label." in md and "The answer." in md and "An operator note." in md
+    assert "After the label." not in md and "After the changed comment." not in md and "Untrusted." not in md
+    assert "Edited." in md  # the operator's own comments all stay
+    no_label = github.issue_markdown(issue, "op", label_at=None)
+    assert "Before the label." not in no_label and "The answer." in no_label
+    assert not github.is_question(issue["comments"][2], "op") and github.is_question(issue["comments"][4], "op")
+    assert not github.is_question({**issue["comments"][4], "author": {"login": "alice"}}, "op")
+    # A pre-label comment that was edited (or whose edit flag is missing) may have changed after the label.
+    for flag in ({"includesCreatedEdit": True}, {}):
+        issue["comments"][0] = {k: v for k, v in issue["comments"][0].items() if k != "includesCreatedEdit"} | flag
+        assert "Before the label." not in github.issue_markdown(issue, "op", label_at="2026-01-02T00:00:00Z")
+    issue["comments"][5]["includesCreatedEdit"] = True  # a reply after the question stays even if edited
+    assert "The answer." in github.issue_markdown(issue, "op", label_at="2026-01-02T00:00:00Z")
 
 
 def test_pr_body_keeps_human_text_and_replaces_factory_sections():
@@ -300,6 +341,15 @@ def test_app_js_refreshes_queue_on_load():
     assert any(line.startswith('act($("refresh"), refreshQueue)') for line in lines[start + 1:])
     onopen = [line for line in lines if "es.onopen" in line or "es.onerror" in line]
     assert onopen and not any("refresh" in line.lower() for line in onopen)
+
+
+def test_app_js_issue_card_shows_blocked_reason_as_text():
+    from importlib import resources
+    js = resources.files("software_factory").joinpath("static/app.js").read_text()
+    start = js.index("function issueCard(")
+    body = js[start:js.index("\n}\n", start)]
+    assert "issue.blocked" in body and 'h("div", { class: "why" }, issue.blocked)' in body
+    assert "innerHTML" not in body
 
 
 def test_redact_data():
