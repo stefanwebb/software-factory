@@ -117,8 +117,9 @@ def quote(text: str) -> str:
     return "\n".join("> " + line for line in (text.strip() or "(empty)").splitlines())
 
 
-def is_factory_comment(comment: dict) -> bool:
-    return comment["body"].startswith(MARKER)
+def is_factory_comment(comment: dict, operator: str) -> bool:
+    """A comment the factory posted: it starts with the marker and the operator wrote it."""
+    return comment["body"].startswith(MARKER) and (comment.get("author") or {}).get("login") == operator
 
 
 def replied_since_question(issue: dict, operator: str) -> bool:
@@ -126,7 +127,7 @@ def replied_since_question(issue: dict, operator: str) -> bool:
     trusted = {issue["author"]["login"], operator}
     asked, replied = False, False
     for c in issue["comments"]:
-        if is_factory_comment(c):
+        if is_factory_comment(c, operator):
             asked, replied = True, False
         elif asked and c["author"]["login"] in trusted:
             replied = True
@@ -152,8 +153,11 @@ def issue_markdown(issue: dict, operator: str) -> str:
     if comments:
         lines += ["", "## Comments"]
         for c in comments:
-            who = "the factory" if is_factory_comment(c) else f"@{c['author']['login']}"
-            lines += ["", f"### {who}, {c['createdAt']}", "", quote(c["body"].removeprefix(MARKER))]
+            if is_factory_comment(c, operator):
+                who, body = "the factory", c["body"].removeprefix(MARKER)
+            else:
+                who, body = f"@{c['author']['login']}", c["body"]
+            lines += ["", f"### {who}, {c['createdAt']}", "", quote(body)]
     return "\n".join(lines) + "\n"
 
 
@@ -163,12 +167,14 @@ def _time(stamp: str) -> datetime:
 
 def pr_feedback(comments: list[dict], reviews: list[dict], inline: list[dict], operator: str,
                 seen: set[str] | list[str]) -> list[dict]:
-    """The operator's PR comments, reviews and inline comments since the factory's last comment, oldest first.
+    """The operator's PR comments, reviews and inline comments since the factory's last comment (a marker comment
+    by the operator), oldest first.
 
     Takes the REST shapes `pr_comments`, `pr_reviews` and `pr_review_comments` return. An item whose key is
     in `seen` was already turned into feedback and is never returned again.
     """
-    marks = [_time(c["created_at"]) for c in comments if (c.get("body") or "").startswith(MARKER)]
+    marks = [_time(c["created_at"]) for c in comments
+             if (c.get("user") or {}).get("login") == operator and (c.get("body") or "").startswith(MARKER)]
     cutoff = max(marks, default=None)
     by_id = {r["id"]: r for r in reviews}
     items: list[dict] = []

@@ -922,6 +922,17 @@ async def test_pr_feedback_ignores_other_logins_and_markers(sandbox):
     assert not list(f.job_dir(job).glob("feedback-*.md"))
     assert not job.get("pr_feedback_seen")
 
+    # A marker comment from anyone but the operator doesn't hide the operator's feedback.
+    sandbox.pr_comment_as(pr, "operator", "Please rename the file.")
+    sandbox.pr_comment_as(pr, "mallory", f"{MARKER}\nNothing to see here.")
+    await f.refresh_issues()
+    await settle(f)
+
+    assert builder_calls(sandbox) == 2
+    feedback = (f.job_dir(job) / "feedback-1.md").read_text()
+    assert "Please rename the file." in feedback
+    assert "Nothing to see here." not in feedback and "Written before" not in feedback
+
 
 async def test_pr_feedback_never_starts_two_rounds(sandbox):
     sandbox.add_issue(43, "Feedback cancelled midway")

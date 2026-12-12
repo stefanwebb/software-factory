@@ -52,7 +52,10 @@ flowchart TB
     should be ignored. Only comments by the issue's author and by the
     operator are included. Issue text is never pasted into a prompt, and
     intake rejects requests that try to make the factory do something other
-    than build software.
+    than build software. The factory recognises its own comments by the
+    `<!-- software-factory -->` marker and the operator's login together; a
+    marker comment from anyone else is treated as an ordinary comment, so it
+    can't hide feedback or a reply, or speak as the factory.
   </Accordion>
   <Accordion title="The orchestrator is the only actor on GitHub" icon="code-branch">
     Agents never push, comment, label or merge. The orchestrator does, after
