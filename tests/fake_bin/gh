@@ -48,6 +48,17 @@ def next_id():
 group, cmd = args[0], args[1] if len(args) > 1 else None
 if group == "api" and cmd == "user":
     out({"login": state["login"]})
+elif group == "api" and cmd == "graphql":
+    # The issue_history query: an issue's label events and body edits (`edits_total` fakes edits not returned).
+    number = [a.split("=", 1)[1] for a in opts("-F") if a.startswith("number=")][0]
+    issue = state["issues"][number]
+    edits = issue.get("edits", [])
+    out({"data": {"repository": {"issue": {
+        "timelineItems": {"nodes": [{"createdAt": e["at"], "actor": {"login": e["actor"]}, "label": {"name": e["label"]}}
+                                    for e in issue.get("label_events", [])]},
+        "userContentEdits": {"totalCount": issue.get("edits_total", len(edits)),
+                             "nodes": [{"editedAt": e["at"], "editor": {"login": e["editor"]} if e["editor"] else None}
+                                       for e in edits]}}}}})
 elif group == "api" and cmd.startswith("repos/{owner}/{repo}/"):
     # REST list endpoints, printed as `--paginate --jq .[]` would: one object per line.
     if "--paginate" not in args or opt("--jq") != ".[]":
@@ -83,13 +94,15 @@ elif group == "issue":
         if cmd == "view":
             out({**issue, "labels": [{"name": l} for l in issue["labels"]]})
         elif cmd == "comment":
-            issue["comments"].append({"author": {"login": state["login"]}, "body": body(), "createdAt": stamp()})
+            issue["comments"].append({"author": {"login": state["login"]}, "body": body(), "createdAt": stamp(),
+                                      "includesCreatedEdit": False})
             log(["issue-comment", issue["number"]])
         elif cmd == "edit":
             log(["issue-labels", issue["number"], opts("--add-label"), opts("--remove-label")])
             for l in opts("--add-label"):
                 if l not in issue["labels"]:
                     issue["labels"].append(l)
+                    issue.setdefault("label_events", []).append({"label": l, "actor": state["login"], "at": stamp()})
             for l in opts("--remove-label"):
                 if l in issue["labels"]:
                     issue["labels"].remove(l)

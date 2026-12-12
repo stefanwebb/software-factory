@@ -50,7 +50,8 @@ conflict.
 - Format or lint only the lines you changed, with the repo's own tools. Never
   reformat whole files or run `--fix` over the repo.
 - Don't modify or delete files under the protected paths listed in your
-  prompt; the gate fails any branch that does. If the spec can't be met
+  prompt, and don't add, modify, delete or rename files under the forbidden
+  paths; the gate fails any branch that does. If the spec can't be met
   without that, report BLOCKED and say which file and why.
 
 ## Check

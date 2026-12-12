@@ -17,8 +17,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import __version__, costs, denials, roles
-from .config import (MIN_WATCH_INTERVAL, Config, ConfigError, Paths, check_escalate_paths, check_watch_interval,
-                     find_repo, load)
+from .config import (MIN_WATCH_INTERVAL, Config, ConfigError, Paths, check_claude_extra_args, check_escalate_paths,
+                     check_forbidden_paths, check_watch_interval, find_repo, load)
 from .roles import ROLES
 from .sandbox import Sandbox
 
@@ -291,6 +291,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         check("escalate_paths", True, f"{len(patterns)} pattern(s)" if patterns else "off (empty list)")
     except ConfigError as e:
         check("escalate_paths", False, str(e))
+    try:
+        patterns = check_forbidden_paths(config.data.get("forbidden_paths", []))
+        check("forbidden_paths", True, f"{len(patterns)} pattern(s)" if patterns else "off (empty list)")
+    except ConfigError as e:
+        check("forbidden_paths", False, str(e))
+    try:
+        extra = check_claude_extra_args(config["claude"].get("extra_args", []))
+        check("[claude] extra_args", True, " ".join(extra) or "none")
+    except ConfigError as e:
+        check("[claude] extra_args", False, str(e))
     claude = _out([config["claude"]["binary"], "--version"], repo)
     check("claude CLI", claude is not None, claude or "not found")
     check("gh authenticated", _out(["gh", "auth", "status"], repo) is not None)

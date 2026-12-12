@@ -73,6 +73,12 @@ async def delete_remote_branch(repo: Path, branch: str) -> None:
     await git(repo, "push", "origin", "--delete", branch, check=False)
 
 
+async def show_file(cwd: Path, ref: str, path: str) -> str | None:
+    """The file at `path` as it is at `ref`, or None if it doesn't exist there."""
+    res = await run(["git", "show", f"{ref}:{path}"], cwd, check=False)
+    return res.stdout if res.code == 0 else None
+
+
 async def changed_files(worktree: Path, base_ref: str, *, renames: bool = True) -> list[tuple[str, str]]:
     """(status letter, original path) for each file the branch changes vs. `base_ref`.
 

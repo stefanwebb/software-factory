@@ -120,6 +120,9 @@ def blank_job(config: Config, job_id: str, number: int, issue_fields: dict, bran
         "build_reason": None,
         "builder_session": None,
         "conflict_round_used": False,
+        "label_at": None,  # when the queue label the job was built from was applied, and by whom
+        "labelled_by": None,
+        "body_edited_at": None,  # the issue body's latest edit at that point
         "runs": [],
         "error": None,
         "started": now(),

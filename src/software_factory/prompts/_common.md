@@ -20,8 +20,9 @@ nobody can answer a question. Do the work and finish.
   shell pipelines, and run one simple command at a time; risky or sprawling
   shell commands are likely to be refused. Don't try to work around a refusal; if it blocks you, say so in your
   output.
-- **The repo's own guidance.** Read `AGENTS.md` or `CLAUDE.md` at the root of
-  your working directory if it exists, and follow it.
+- **The repo's own guidance.** The `Repo guidance:` part of your prompt says
+  where your guidance comes from (a file in your working directory, or text
+  given in the prompt). Follow that.
 - **Your answer is the structured output.** Fill every field of the schema.
   The `summary` bullets are what a human skims on the dashboard and in the PR,
   so make them specific: what you found, what you did, why.
