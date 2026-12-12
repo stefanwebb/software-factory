@@ -9,6 +9,7 @@ Everything about one repository is under /api/repos/{repo}:
 
     GET  …/state                              jobs, queue, totals
     GET  …/denials                            every job's refused tool calls, grouped by pattern
+    GET  …/tests                              the checks, path rules, reviewers and every gate run so far
     GET  …/jobs/{id}                          one job, with its files
     GET  …/jobs/{id}/runs/{run}/stream        SSE: one run's output, replayed then live
     GET  …/jobs/{id}/files/{path}             a file the job wrote
@@ -161,6 +162,10 @@ def create_app(target: Hub | Factory) -> FastAPI:
     @one.get("/denials")
     async def denials(factory: Factory = Depends(repository)):
         return factory.denials()
+
+    @one.get("/tests")
+    async def tests(factory: Factory = Depends(repository)):
+        return factory.tests()
 
     @one.get("/jobs/{job_id}")
     async def job(job_id: str, factory: Factory = Depends(repository)):
