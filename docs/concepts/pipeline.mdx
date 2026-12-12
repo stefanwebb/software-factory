@@ -45,7 +45,7 @@ stateDiagram-v2
     needs_human --> rejected: you reject
     merging --> merged: synced, gate PASS, merged
     merging --> build: conflict (once)
-    merging --> needs_human: second conflict or gate FAIL
+    merging --> needs_human: second conflict, gate FAIL or base moved during 3 gates
 
     merged --> [*]
     rejected --> [*]
@@ -152,9 +152,17 @@ A few more moves aren't drawn, to keep the diagram readable:
     `conflict` round, in which the builder merges `origin/<base>` and resolves
     it; that round then goes through gate, review and approve as usual. A
     second conflict sends the job to `needs-human`. Otherwise it runs the gate
-    again (`merge-checks.md`), and if that passes it pushes, marks the PR
-    ready and merges it with your `merge_method`. Then it removes the labels,
+    again (`merge-checks.md`). If that passes, it fetches the base once more:
+    if the base moved while the gate ran, it syncs and gates again, up to 3
+    attempts in all, and then sends the job to `needs-human` (press Merge to
+    try again). If the base is unchanged, it pushes, marks the PR ready and
+    merges it with your `merge_method` and `--match-head-commit`, so GitHub
+    merges exactly the commit that was gated. Then it removes the labels,
     deletes the remote branch and cleans up the worktree.
+
+    A small window remains between that last check and GitHub performing the
+    merge. Branch protection that requires branches to be up to date before
+    merging is what closes it fully.
   </Accordion>
 </AccordionGroup>
 

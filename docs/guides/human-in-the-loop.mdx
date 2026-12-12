@@ -71,13 +71,18 @@ flowchart LR
   <Accordion title="Merge: land an approved PR" icon="code-merge">
     Asks for confirmation, then moves the job to `merging`. The factory
     merges the latest base branch into the job branch and runs the gate again
-    on the result. If that passes, it pushes, marks the PR ready and merges it with
-    `merge_method` (`squash` by default). Then it removes labels, deletes the
+    on the result. If the base moved while that gate ran, it syncs and gates
+    again, up to 3 times. If the gate passes and the base is unchanged, it
+    pushes, marks the PR ready and merges it with `merge_method` (`squash` by
+    default) and `--match-head-commit`, so GitHub merges the gated commit. A
+    small window remains between that check and GitHub's merge; branch
+    protection requiring up-to-date branches closes it. Then it removes labels, deletes the
     remote branch and cleans up. On a merge conflict the builder first gets one
     round to resolve it. That round goes through gate, review and approve, and
     the job comes back to `approved` for you to press Merge again (with
-    auto-merge on, it merges by itself). A second conflict, or a failing gate,
-    sends the job to `needs-human` with the details.
+    auto-merge on, it merges by itself). A second conflict, a failing gate, or
+    a base that kept moving through 3 gates sends the job to `needs-human`
+    with the details.
 
     If you've left PR feedback that no round has used yet, Merge is refused
     and changes nothing: the message lists who wrote each item, what kind it
