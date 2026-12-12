@@ -179,6 +179,21 @@ class Sandbox:
         return f
 
 
+def pytest_addoption(parser) -> None:
+    parser.addoption("--hostile", action="store_true",
+                     help="also run the hostile-input tests (tests/test_hostile.py), e.g. before a release")
+
+
+def pytest_collection_modifyitems(config, items) -> None:
+    """Hostile-input tests are slow pipeline runs: they run only on request, not in every job's gate."""
+    if config.getoption("--hostile"):
+        return
+    skip = pytest.mark.skip(reason="hostile-input tests run only with --hostile")
+    for item in items:
+        if "hostile" in item.keywords:
+            item.add_marker(skip)
+
+
 @pytest.fixture
 def sandbox(tmp_path: Path, monkeypatch) -> Sandbox:
     origin, repo = tmp_path / "origin.git", tmp_path / "repo"

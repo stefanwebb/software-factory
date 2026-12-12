@@ -76,6 +76,13 @@ tree is never pushed, verdicts come only from structured output, agent text
 reaches GitHub only on stdin, and the deny rules are on every agent's command line.
 It does not test whether a model resists injected text.
 
+The group is skipped in the normal suite, so it doesn't slow every job's gate.
+Run it by hand before a release, and after changing a defence:
+
+```bash
+uv run pytest -q --hostile tests/test_hostile.py
+```
+
 Add to this group with any new defence, and with any change to how untrusted
 text is handled. Pipeline runs are slow, so check a new guarantee in an existing
 run where you can rather than starting another.

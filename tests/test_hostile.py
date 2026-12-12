@@ -6,7 +6,9 @@ are refused, the gate can't be weakened from the branch, a wrong branch or dirty
 pushed, verdicts come only from structured output, agent text reaches GitHub only on stdin, and the
 deny rules are on every agent's command line.
 
-Pipeline runs are slow, so each test shares one run (or one factory) between several guarantees.
+Pipeline runs are slow, so each test shares one run (or one factory) between several guarantees,
+and the group is skipped unless pytest gets `--hostile`: run it by hand, e.g. before a release,
+with `uv run pytest -q --hostile tests/test_hostile.py`.
 """
 
 from __future__ import annotations
@@ -22,6 +24,8 @@ from conftest import CHECKS, settle, sh
 from software_factory import roles
 from software_factory.github import MARKER
 from software_factory.store import Refused
+
+pytestmark = pytest.mark.hostile
 
 
 def origin_heads(sandbox) -> list[str]:
