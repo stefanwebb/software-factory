@@ -29,7 +29,8 @@ from .claude import AgentError, RunOutcome, run_agent, view
 from .config import Config, check_watch_interval
 from .gate import escalated_paths
 from .gate import gate as run_gate
-from .github import GitHub, issue_markdown, pr_feedback, pr_feedback_markdown, replied_since_question
+from .github import (MARKER, GitHub, _time, describe_feedback, issue_markdown, pr_feedback, pr_feedback_markdown,
+                     replied_since_question)
 from .sandbox import Launch, Sandbox
 from .store import RUNNING, TERMINAL, WAITING, Refused, Store, cancel, move, next_round, now
 
@@ -557,7 +558,8 @@ class Factory:
             existing = await self.gh.find_pr(job["branch"])
             pr = existing or await self.gh.create_pr(job["base"], job["branch"], job["pr_title"] or job["title"],
                                                      costs.pr_body("", job, job["build_summary"]))
-            job["pr"], job["pr_url"] = pr["number"], pr["url"]
+            created = (await self.gh.pr(pr["number"]))["createdAt"]
+            job["pr"], job["pr_url"], job["feedback_since"] = pr["number"], pr["url"], created
             self.note(job, f"opened draft PR #{pr['number']}")
         if job.get("pr_feedback_reply_round") == job["round"]:
             try:
@@ -678,6 +680,13 @@ class Factory:
                                 f"See round-{job['round']}/merge-checks.md.")
             await self._to_needs_human(job)
             return
+        operator = await self.gh.login()
+        if items := await self._pending_feedback(job, operator):
+            n = job["pr"]
+            k = self._begin_feedback_round(job, lambda k: pr_feedback_markdown(items, k, n, operator, "merging"),
+                                           from_pr=[i["key"] for i in items], since=items[-1]["at"])
+            self.note(job, f"pending feedback on PR #{n} before merging: feedback-{k}.md; round {job['round']}")
+            return
         await self._push(job)
         await self.gh.ready_pr(job["pr"])
         await self.gh.merge_pr(job["pr"], self.config["merge_method"])
@@ -774,31 +783,55 @@ class Factory:
         if not text.strip():
             raise Refused("the feedback is empty")
         login = await self.gh.login()
+        stage = job["stage"]
         return await self._feedback_round(
-            job, lambda k: f"# Feedback {k}\n\nFrom @{login} while the job was {job['stage']}.\n\n{text.strip()}\n")
+            job, lambda k: f"# Feedback {k}\n\nFrom @{login} while the job was {stage}.\n\n{text.strip()}\n",
+            mark_start=True)
+
+    async def _pending_feedback(self, job: dict, operator: str) -> list[dict]:
+        """What the operator wrote on the job's PR that no round has consumed yet (see `pr_feedback`)."""
+        n = job["pr"]
+        return pr_feedback(await self.gh.pr_comments(n), await self.gh.pr_reviews(n),
+                           await self.gh.pr_review_comments(n), operator, set(job.get("pr_feedback_seen", [])),
+                           since=job.get("feedback_since"))
 
     async def _check_pr_feedback(self, job: dict, operator: str) -> None:
-        """Start a feedback round from what the operator wrote on the job's PR since the factory last commented."""
-        n = job["pr"]
-        items = pr_feedback(await self.gh.pr_comments(n), await self.gh.pr_reviews(n),
-                            await self.gh.pr_review_comments(n), operator, set(job.get("pr_feedback_seen", [])))
+        """Start a feedback round from what the operator wrote on the job's PR that no round has consumed yet."""
+        items = await self._pending_feedback(job, operator)
         if items:
-            stage = job["stage"]
+            n, stage = job["pr"], job["stage"]
             await self._feedback_round(job, lambda k: pr_feedback_markdown(items, k, n, operator, stage),
-                                       from_pr=[i["key"] for i in items])
+                                       from_pr=[i["key"] for i in items], since=items[-1]["at"])
 
-    async def _feedback_round(self, job: dict, render: Callable[[int], str], *,
-                              from_pr: list[str] | None = None) -> dict:
+    async def _feedback_round(self, job: dict, render: Callable[[int], str], *, from_pr: list[str] | None = None,
+                              since: str | None = None, mark_start: bool = False) -> dict:
         """Write feedback-<k>.md (its text is `render(k)`) and start another build round for it.
 
-        `from_pr` holds the keys of the PR items the feedback came from; they are recorded as consumed.
+        `from_pr` holds the keys of the PR items the feedback came from; they are recorded as consumed, and
+        `since` becomes the job's `feedback_since`. With `mark_start` (a round from the UI) on a job with a PR,
+        a round-start comment goes on the PR and its time becomes `feedback_since`.
         """
         login = await self.gh.login()
         labels = self.config.labels
         await self.gh.label_issue(job["issue"], remove=[labels["needs_human"] if job["stage"] == "needs-human"
                                                         else labels["approved"]])
+        if mark_start and job["pr"]:
+            await self.gh.comment_pr(job["pr"], f"### Factory: feedback round {job['round'] + 1} started\n\n"
+                                                "PR feedback written before this comment is already handled.")
+            since = max((c["created_at"] for c in await self.gh.pr_comments(job["pr"])
+                         if (c.get("user") or {}).get("login") == login
+                         and (c.get("body") or "").startswith(MARKER)), key=_time)
         self._idle(job["id"], "needs-human", "approved")
         # From here to _start there is no await, so nothing else can act on the job in between.
+        k = self._begin_feedback_round(job, render, from_pr=from_pr, since=since)
+        source = f"PR #{job['pr']} (@{login})" if from_pr is not None else f"@{login}"
+        self.note(job, f"feedback-{k}.md from {source}; round {job['round']}")
+        self._start(job)
+        return job
+
+    def _begin_feedback_round(self, job: dict, render: Callable[[int], str], *, from_pr: list[str] | None,
+                              since: str | None) -> int:
+        """Write feedback-<k>.md, start the next round's limits and move the job to build; returns k."""
         d = self.job_dir(job)
         k = len(list(d.glob("feedback-*.md"))) + 1
         (d / f"feedback-{k}.md").write_text(render(k))
@@ -808,18 +841,20 @@ class Factory:
         if from_pr is not None:
             job.setdefault("pr_feedback_seen", []).extend(from_pr)
             job["pr_feedback_reply_round"] = job["round"]
+        if since is not None:
+            job["feedback_since"] = since
         job["build_reason"] = {"kind": "feedback", "file": f"feedback-{k}.md"}
         move(job, "build")
-        source = f"PR #{job['pr']} (@{login})" if from_pr is not None else f"@{login}"
-        self.note(job, f"feedback-{k}.md from {source}; round {job['round']}")
-        self._start(job)
-        return job
+        return k
 
     async def merge(self, job_id: str) -> dict:
         job = self._idle(job_id, "approved")
         if not job["pr"]:
             raise Refused(f"{job_id} has no PR to merge")
         login = await self.gh.login()
+        if items := await self._pending_feedback(job, login):
+            raise Refused(f"PR #{job['pr']} has feedback the builder hasn't seen: {describe_feedback(items)}. "
+                          "It starts a feedback round on the next queue refresh; merge after that round, or reject.")
         await self.gh.label_issue(job["issue"], remove=[self.config.labels["approved"]])
         job["conflict_round_used"] = False
         move(job, "merging")

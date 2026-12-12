@@ -99,6 +99,40 @@ def test_pr_feedback_cutoff_counts_only_operator_markers():
     assert [i["key"] for i in github.pr_feedback(others, [], [], "op", set())] == ["comment:1", "comment:3"]
 
 
+def test_pr_feedback_since_cutoff():
+    def comment(n, login, body, second):
+        return {"id": n, "user": {"login": login}, "body": body, "created_at": f"2026-01-01T00:00:0{second}Z"}
+
+    since = "2026-01-01T00:00:03Z"
+    comments = [
+        comment(1, "op", "A second too early.", 2),
+        comment(2, "op", "Right at the cutoff.", 3),
+        comment(3, "op", "Later.", 4),
+        comment(4, "op", f"{github.MARKER}\nfactory", 5),
+        comment(5, "op", "Already used.", 6),
+    ]
+    keys = [i["key"] for i in github.pr_feedback(comments, [], [], "op", {"comment:5"}, since=since)]
+    assert keys == ["comment:2", "comment:3"]  # the newer marker hides nothing; the seen key stays out
+    review = {"id": 9, "user": {"login": "op"}, "body": "Hm.", "state": "COMMENTED",
+              "submitted_at": "2026-01-01T00:00:02Z"}
+    assert github.pr_feedback([], [review], [], "op", set(), since=since) == []
+
+
+def test_describe_feedback():
+    def item(kind, **kw):
+        return {"kind": kind, "login": "op", "at": "2026-01-01T00:00:01Z", "body": "secret", "state": None,
+                "path": None, "line": None, **kw}
+
+    items = [item("comment"), item("review", state="CHANGES_REQUESTED"), item("inline", path="a.py", line=3),
+             item("inline", path="b.py")]
+    assert github.describe_feedback(items[:3]) == (
+        "@op comment at 2026-01-01T00:00:01Z, @op review (CHANGES_REQUESTED) at 2026-01-01T00:00:01Z, "
+        "@op inline comment on a.py:3 at 2026-01-01T00:00:01Z")
+    assert github.describe_feedback(items[3:]) == "@op inline comment on b.py at 2026-01-01T00:00:01Z"
+    assert github.describe_feedback(items).endswith(" and 1 more")
+    assert "secret" not in github.describe_feedback(items)
+
+
 def _issue(*comments):
     return {"number": 7, "title": "T", "url": "u", "body": "B", "author": {"login": "alice"},
             "comments": [{"author": {"login": login}, "body": body, "createdAt": f"2026-01-0{i + 1}T00:00:00Z"}
