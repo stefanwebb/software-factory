@@ -102,14 +102,39 @@ textarea {
 .conn.live { color: var(--ok); }
 .conn.live::after { content: "live"; }
 
-/* ---- the two views ---- */
-.kanban, .layout { flex: 1; min-height: 0; }
+/* ---- the views: board, graph, job, denials ---- */
+.kanban, .graph, .layout, .denials { flex: 1; min-height: 0; }
 body[data-view="board"] .layout, body[data-view="job"] .kanban { display: none; }
+body:not([data-view="denials"]) .denials, body[data-view="denials"] .kanban, body[data-view="denials"] .layout { display: none; }
+body:not([data-view="graph"]) .graph, body[data-view="graph"] .kanban, body[data-view="graph"] .layout { display: none; }
+body[data-view="job"] .view-toggle, body[data-view="denials"] .view-toggle { display: none; }
+.view-toggle { flex: none; display: flex; padding: 2px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel-2); }
+.view-toggle a { padding: 4px 12px; border-radius: 7px; color: var(--muted); font-weight: 550; text-decoration: none; }
+.view-toggle a:hover { color: var(--text); }
+.view-toggle a[aria-current="page"] { background: var(--panel); color: var(--text); box-shadow: var(--shadow); }
+.top-actions a.ghost {
+  font-weight: 550;
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 6px 13px;
+  text-decoration: none;
+}
+.top-actions a.ghost:hover { border-color: var(--accent); }
+
+/* ---- denials ---- */
+.denials { display: flex; flex-direction: column; overflow: hidden; }
+.denials h2 { font-size: 16px; }
+.denials .fine { margin: 6px 0 14px; }
+table.denials-table td { vertical-align: top; }
+table.denials-table td.example, table.denials-table td.suggestion { white-space: normal; }
+table.denials-table td.example code { word-break: break-all; }
+table.denials-table td.example .fine { margin: 4px 0 0; }
 
 /* ---- kanban board ---- */
 .kanban {
   display: grid;
-  grid-template-columns: repeat(4, minmax(250px, 1fr));
+  grid-template-columns: repeat(5, minmax(250px, 1fr));
   gap: 14px;
   padding: 16px 20px 20px;
   overflow-x: auto;
@@ -124,6 +149,7 @@ body[data-view="board"] .layout, body[data-view="job"] .kanban { display: none; 
 }
 .column.running { --tone: var(--info); }
 .column.waiting { --tone: var(--warn); }
+.column.suggested { --tone: var(--accent); }
 .column.done { --tone: var(--ok); }
 .column-head { display: flex; align-items: center; gap: 8px; padding: 13px 14px 9px; }
 .column-head .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--tone); flex: none; }
@@ -151,6 +177,51 @@ body[data-view="board"] .layout, body[data-view="job"] .kanban { display: none; 
   text-align: center;
 }
 
+/* ---- dependency graph ---- */
+.graph { overflow: auto; padding: 16px 20px 20px; }
+.graph-note { margin: 0 0 8px; padding: 6px 9px; border-radius: 7px; font-size: 12.5px; background: var(--warn-bg); color: var(--warn); }
+.graph-tip { min-height: 1.45em; margin: 0 0 6px; color: var(--muted); font-size: 12.5px; }
+.graph-empty { margin: 0 0 14px; padding: 22px 12px; border: 1px dashed var(--border); border-radius: var(--radius); color: var(--muted); text-align: center; }
+.graph-canvas { position: relative; flex: none; background: var(--tray); border-radius: 14px; }
+.graph-canvas svg { position: absolute; left: 0; top: 0; pointer-events: none; }
+.graph .edge { pointer-events: auto; cursor: help; outline: none; }
+.graph .edge .hit { fill: none; stroke: transparent; stroke-width: 12px; pointer-events: stroke; }
+.graph .edge .line { fill: none; stroke: var(--muted); stroke-width: 1.5px; marker-end: url(#graph-arrow); }
+.graph .edge.hl .line { stroke: var(--accent); stroke-width: 2.5px; marker-end: url(#graph-arrow-hl); }
+.graph .edge:focus-visible .line { stroke: var(--accent); stroke-width: 3px; stroke-dasharray: 6 3; }
+#graph-arrow path { fill: var(--muted); }
+#graph-arrow-hl path { fill: var(--accent); }
+.gnode {
+  --tone: var(--muted);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 8px 11px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--tone);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  transition: border-color .12s, box-shadow .12s;
+}
+.graph-canvas .gnode { position: absolute; }
+.gnode.running { --tone: var(--info); }
+.gnode.waiting { --tone: var(--warn); }
+.gnode.done { --tone: var(--ok); }
+.gnode[role="button"] { cursor: pointer; }
+.gnode.faded { opacity: .55; border-style: dashed; border-left-style: solid; }
+.gnode.hl { border-color: var(--accent); border-left-color: var(--tone); box-shadow: 0 0 0 1px var(--accent), var(--shadow-lift); opacity: 1; }
+.gnode .line1 { display: flex; align-items: center; gap: 8px; height: 24px; }
+.gnode .id { color: var(--muted); font: 12px var(--mono); }
+.gnode .spacer { flex: 1; }
+.gnode .title { display: block; margin: 4px 0 6px; line-height: 20px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text); font-weight: 600; }
+/* one chip per line, each a fixed height: GRAPH_NODE_H and GRAPH_CHIP_H in graph.js size the node to fit them all */
+.gnode .blockers { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.gnode .blockers .pill { display: block; height: 20px; max-width: 100%; line-height: 18px; overflow: hidden; text-overflow: ellipsis; }
+.graph-strip { margin-top: 18px; }
+.graph-strip h2 { margin: 0 2px 8px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+.strip-nodes { display: grid; grid-template-columns: repeat(auto-fill, 230px); gap: 10px; }
+
 /* ---- cards (board columns and the job view's side list) ---- */
 .card {
   background: var(--panel);
@@ -165,7 +236,23 @@ body[data-view="board"] .layout, body[data-view="job"] .kanban { display: none; 
 .card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .card.issue { cursor: default; }
 .card.issue:hover { transform: none; box-shadow: var(--shadow); }
+.card .blockers { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.card.issue.blocked { border-left: 3px solid var(--warn); }
+.card.issue.blocked .why { margin: 0 0 4px; padding: 6px 9px; border-radius: 7px; font-size: 12.5px; background: var(--warn-bg); color: var(--warn); }
 .card.finished .title { font-weight: 500; }
+.card.suggestion { cursor: default; }
+.card.suggestion:hover { transform: none; box-shadow: var(--shadow); }
+.card.suggestion .source, .handled .source { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.card.suggestion .source:hover, .handled .source:hover { color: var(--accent); }
+.card.suggestion details.body { margin-top: 6px; font-size: 12.5px; }
+.card.suggestion details.body summary, .handled summary { cursor: pointer; color: var(--muted); }
+.card.suggestion details.body .text { margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.card.suggestion .actions { display: flex; gap: 6px; margin-top: 8px; }
+.handled { padding: 4px 2px; font-size: 12.5px; }
+.handled-item { padding: 6px 0; border-top: 1px solid var(--border); }
+.handled-item .title { font-weight: 500; }
+.handled-item .meta { display: flex; gap: 5px; align-items: center; color: var(--muted); font-size: 12px; }
+.handled-item .spacer { flex: 1; }
 .card .line1 { display: flex; align-items: center; gap: 8px; min-height: 22px; }
 .card .id, .card .by, .card .pr { color: var(--muted); font: 12px var(--mono); }
 .card .pr:hover { color: var(--accent); }
@@ -229,6 +316,7 @@ body[data-view="board"] .layout, body[data-view="job"] .kanban { display: none; 
 .pill.warn { background: var(--warn-bg); color: var(--warn); }
 .pill.bad { background: var(--bad-bg); color: var(--bad); }
 .pill.info { background: var(--info-bg); color: var(--info); }
+.pill.blocked { background: var(--warn-bg); color: var(--warn); cursor: help; }
 .pill.live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: pulse 1.2s infinite; }
 @keyframes pulse { 50% { opacity: .3; } }
 

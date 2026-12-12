@@ -71,11 +71,11 @@ class RecordingGitHub(GitHub):
     async def create_pr(self, base: str, head: str, title: str, body: str) -> dict:
         record(self.skipped, "create_pr", base=base, head=head, title=title, body=body)
         self.prs[1] = {"number": 1, "url": "replay://pr/1", "state": "OPEN", "isDraft": True, "body": body,
-                       "head": head}
+                       "head": head, "createdAt": now()}
         return {"number": 1, "url": "replay://pr/1"}
 
     async def pr(self, number: int) -> dict:
-        return {k: self.prs[number][k] for k in ("number", "url", "state", "isDraft", "body")}
+        return {k: self.prs[number][k] for k in ("number", "url", "state", "isDraft", "body", "createdAt")}
 
     async def edit_pr_body(self, number: int, body: str) -> None:
         record(self.skipped, "edit_pr_body", number=number, body=body)
@@ -88,8 +88,8 @@ class RecordingGitHub(GitHub):
         record(self.skipped, "ready_pr", number=number)
         self.prs[number]["isDraft"] = False
 
-    async def merge_pr(self, number: int, method: str) -> None:
-        record(self.skipped, "merge_pr", number=number, method=method)
+    async def merge_pr(self, number: int, method: str, head_sha: str) -> None:
+        record(self.skipped, "merge_pr", number=number, method=method, head_sha=head_sha)
 
     async def close_pr(self, number: int) -> None:
         record(self.skipped, "close_pr", number=number)
@@ -123,6 +123,9 @@ class ReplayFactory(Factory):
 
     async def _merge(self, job: dict) -> None:
         raise Refused("a replay never merges")
+
+    def _record_follow_ups(self, job: dict, run: dict, role: str, items: list) -> None:
+        pass  # a replay's suggestions would repeat the original's; nothing to file
 
     async def _cleanup(self, job: dict) -> None:
         if self.worktree_created:

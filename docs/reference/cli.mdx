@@ -64,13 +64,28 @@ missing, and explains how to fix it. Also refuses a watch interval that isn't
 Print every job, its stage, round, PR, tokens and cost.
 
 ```bash
-factory status [--repo PATH]
+factory status [--denials] [--repo PATH]
 ```
 
 ```text
 job                        issue  stage     round  pr  tokens   cost
 001-add-a-power-operation  #5     approved  2      #6  510,952  $0.18
 total $0.18 API-equivalent
+```
+
+<ParamField path="--denials" type="flag">
+  Instead, print every job's refused tool calls, grouped by kind and pattern,
+  most frequent first, then one `suggest:` line for each pattern that has a
+  suggested config line. The example is the latest one, cut to 60 characters,
+  with the agents' token redacted. See [Seeing denials](/security/permissions#seeing-denials).
+  With none it prints `no denials recorded`. It never changes `factory/config.toml`.
+</ParamField>
+
+```text
+count  jobs  kind        pattern         roles                   example
+4      2     classifier  Bash: uv run    builder                 {"command": "uv run pytest -q"}
+2      2     deny-rule   Bash: git push  approver,reviewer-code  {"command": "git push origin HEAD"}
+suggest: Bash: uv run → add "uv run *" to [permissions] builder_bash
 ```
 
 ## factory replay

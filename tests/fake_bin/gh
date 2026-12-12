@@ -3,11 +3,14 @@
 
 `pr merge` also fast-forwards the base branch on `origin` to the PR's pushed head.
 """
-import json, os, subprocess, sys
+import fcntl, json, os, subprocess, sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 path = Path(os.environ["FAKE_GH_STATE"])
+# Concurrent jobs run gh at the same time: hold a lock until exit so no run overwrites another's state.
+lock = open(path.with_suffix(".lock"), "w")
+fcntl.flock(lock, fcntl.LOCK_EX)
 state = json.loads(path.read_text())
 args = sys.argv[1:]
 state.setdefault("calls", []).append(args)
@@ -45,6 +48,33 @@ def next_id():
 group, cmd = args[0], args[1] if len(args) > 1 else None
 if group == "api" and cmd == "user":
     out({"login": state["login"]})
+elif group == "api" and cmd == "graphql" and "ClosedEvent" in opt("-f", ""):
+    # The issue_status query: state, labels and the last ClosedEvent's closer.
+    fields = dict(f.split("=", 1) for f in opts("-F"))
+    issue = state["issues"].get(fields.get("number", ""))
+    if issue is None:
+        print(f"fake gh: Could not resolve to an Issue with the number of {fields.get('number')}.", file=sys.stderr)
+        sys.exit(1)
+    closer, events = None, []
+    if issue["state"] == "CLOSED":
+        pr = state["prs"].get(str(issue.get("closed_by_pr")))
+        if pr:
+            closer = {"__typename": "PullRequest", "number": pr["number"], "merged": pr["state"] == "MERGED"}
+        events = [{"closer": closer}]
+    out({"data": {"repository": {"issue": {"state": issue["state"],
+                                           "labels": {"nodes": [{"name": l} for l in issue["labels"]]},
+                                           "timelineItems": {"nodes": events}}}}})
+elif group == "api" and cmd == "graphql":
+    # The issue_history query: an issue's label events and body edits (`edits_total` fakes edits not returned).
+    number = [a.split("=", 1)[1] for a in opts("-F") if a.startswith("number=")][0]
+    issue = state["issues"][number]
+    edits = issue.get("edits", [])
+    out({"data": {"repository": {"issue": {
+        "timelineItems": {"nodes": [{"createdAt": e["at"], "actor": {"login": e["actor"]}, "label": {"name": e["label"]}}
+                                    for e in issue.get("label_events", [])]},
+        "userContentEdits": {"totalCount": issue.get("edits_total", len(edits)),
+                             "nodes": [{"editedAt": e["at"], "editor": {"login": e["editor"]} if e["editor"] else None}
+                                       for e in edits]}}}}})
 elif group == "api" and cmd.startswith("repos/{owner}/{repo}/"):
     # REST list endpoints, printed as `--paginate --jq .[]` would: one object per line.
     if "--paginate" not in args or opt("--jq") != ".[]":
@@ -54,7 +84,8 @@ elif group == "api" and cmd.startswith("repos/{owner}/{repo}/"):
     pr = state["prs"][number]
     if kind == "issues" and what == "comments":
         for c in pr["comments"]:
-            out({"id": c["id"], "user": {"login": c["author"]["login"]}, "body": c["body"],
+            login = (c.get("author") or {}).get("login")
+            out({"id": c["id"], "user": {"login": login} if login else None, "body": c["body"],
                  "created_at": c["createdAt"]})
     elif kind == "pulls" and what == "reviews":
         for r in pr["reviews"]:
@@ -72,7 +103,7 @@ elif group == "label":
 elif group == "issue":
     if cmd == "list":
         label = opt("--label")
-        out([{"number": i["number"], "title": i["title"], "url": i["url"], "author": i["author"],
+        out([{"number": i["number"], "title": i["title"], "url": i["url"], "author": i["author"], "body": i["body"],
               "updatedAt": "2026-01-01T00:00:00Z", "labels": [{"name": l} for l in i["labels"]]}
              for i in state["issues"].values() if i["state"] == "OPEN" and label in i["labels"]])
     else:
@@ -80,13 +111,15 @@ elif group == "issue":
         if cmd == "view":
             out({**issue, "labels": [{"name": l} for l in issue["labels"]]})
         elif cmd == "comment":
-            issue["comments"].append({"author": {"login": state["login"]}, "body": body(), "createdAt": stamp()})
+            issue["comments"].append({"author": {"login": state["login"]}, "body": body(), "createdAt": stamp(),
+                                      "includesCreatedEdit": False})
             log(["issue-comment", issue["number"]])
         elif cmd == "edit":
             log(["issue-labels", issue["number"], opts("--add-label"), opts("--remove-label")])
             for l in opts("--add-label"):
                 if l not in issue["labels"]:
                     issue["labels"].append(l)
+                    issue.setdefault("label_events", []).append({"label": l, "actor": state["login"], "at": stamp()})
             for l in opts("--remove-label"):
                 if l in issue["labels"]:
                     issue["labels"].remove(l)
@@ -104,13 +137,14 @@ elif group == "pr":
         url = f"https://github.com/acme/demo/pull/{number}"
         state["prs"][str(number)] = {"number": number, "url": url, "state": "OPEN", "isDraft": "--draft" in args,
                                      "head": opt("--head"), "base": opt("--base"), "title": opt("--title"),
-                                     "body": body(), "comments": [], "reviews": [], "review_comments": []}
+                                     "body": body(), "createdAt": stamp(), "comments": [], "reviews": [],
+                                     "review_comments": []}
         save()
         print(url)
     else:
         pr = state["prs"][args[2]]
         if cmd == "view":
-            out({k: pr[k] for k in ("number", "url", "state", "isDraft", "body")})
+            out({k: pr[k] for k in ("number", "url", "state", "isDraft", "body", "createdAt")})
         elif cmd == "edit":
             pr["body"] = body()
             pr["edits"] = pr.get("edits", 0) + 1
@@ -120,13 +154,21 @@ elif group == "pr":
             pr["comments"].append({"id": next_id(), "author": {"login": state["login"]}, "body": body(),
                                    "createdAt": stamp()})
         elif cmd == "merge":
-            pr["state"], pr["merge_method"] = "MERGED", [a for a in args[3:] if a.startswith("--")][0]
+            sha = opt("--match-head-commit")
+            head = subprocess.run(["git", "rev-parse", f"refs/remotes/origin/{pr['head']}"],
+                                  capture_output=True, text=True).stdout.strip()
+            if sha and sha != head:
+                print(f"fake gh: head branch was modified; {head} != --match-head-commit {sha}", file=sys.stderr)
+                sys.exit(1)
+            pr["state"] = "MERGED"
+            pr["merge_method"] = [a for a in args[3:] if a in ("--merge", "--squash", "--rebase")][0]
             # Land the pushed head on the base (a fast-forward stands in for GitHub's merge).
             subprocess.run(["git", "push", "-q", "origin", f"refs/remotes/origin/{pr['head']}:refs/heads/{pr['base']}"],
                            capture_output=True)
             for issue in state["issues"].values():
                 if f"Closes #{issue['number']}" in pr["body"]:
                     issue["state"] = "CLOSED"
+                    issue["closed_by_pr"] = pr["number"]
         elif cmd == "close":
             pr["state"] = "CLOSED"
         save()

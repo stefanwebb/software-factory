@@ -11,6 +11,8 @@ factory itself. Read `DESIGN.md` for how it works and why.
 - All checks (what the gate runs): `bash factory/checks.sh`
   - `uv run ruff check src tests --select F,E9`
   - `uv run pytest -q`
+- Hostile-input tests (skipped by default; run before a release):
+  `uv run pytest -q --hostile tests/test_hostile.py`
 - Run the UI against a repo: `uv run factory serve` from that repo's root.
 
 ## Layout
@@ -22,6 +24,8 @@ factory itself. Read `DESIGN.md` for how it works and why.
 - `roles.py`: per-role tools, permission rules, JSON schemas, Markdown renderers
 - `prompts/*.md`: the agent prompts (`_common.md` goes into every agent)
 - `sandbox.py`: per-run `srt` sandbox profiles and environments for agents and the gate
+- `deps.py`: `Depends on #N` declarations between queued issues, cycles, start order
+- `followups.py`: agents' suggested follow-ups: recording, de-duplication, `follow-ups.md`, the new-issue link
 - `gate.py`, `gitops.py`, `github.py`, `costs.py`, `server.py`, `cli.py`
 - `static/`: the vanilla-JS UI (no build step, no frameworks)
 - `templates/`: what `factory init` writes into a target repo

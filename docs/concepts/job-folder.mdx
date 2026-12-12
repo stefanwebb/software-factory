@@ -12,13 +12,14 @@ title, such as `001-add-a-power-operation`. Its branch is `factory/<job>`.
 ```text
 factory/jobs/001-add-a-power-operation/
 ├── job.json              # all state: stage, round, runs, usage, reviewers, PR…
-├── issue.md              # the issue, quoted as data, with author + operator comments
+├── issue.md              # the issue, quoted as data, with operator + pre-label/reply author comments
 ├── intake.md             # intake's decision (earlier ones kept as intake-1.md, …)
 ├── spec.md               # the spec
 ├── build.md              # the builder's report, with a log of every round
 ├── decision.md           # approver's APPROVE/ESCALATE, or why the factory escalated
 ├── feedback-1.md         # your feedback (from the UI or the PR), one file per round it started
 ├── rejection.md          # if you rejected the job, or its PR was closed on GitHub
+├── follow-ups.md         # follow-ups agents suggested, with their status (only when there are any)
 ├── round-1/
 │   ├── checks.md         # gate verdict, protected paths, last 80 lines
 │   ├── checks.log        # full checks.sh output
@@ -65,6 +66,14 @@ change. The important fields:
   accepts. [`factory replay`](/reference/cli#factory-replay) starts from it. Jobs from before it was recorded don't
   have it, and can't be replayed.
 </ResponseField>
+<ResponseField name="label_at / labelled_by" type="string | null">
+  When the `factory` label the job was built from was applied, and by whom. Author comments posted at or after
+  `label_at` go into `issue.md` only when they reply to a NEEDS-INFO question. Jobs from before it was recorded
+  have none.
+</ResponseField>
+<ResponseField name="body_edited_at" type="string | null">
+  The time of the issue body's latest edit when the job was created, or null if it was never edited.
+</ResponseField>
 <ResponseField name="round / round_limit" type="number">
   The current round and the last allowed round. Feedback raises the limit.
 </ResponseField>
@@ -75,6 +84,14 @@ change. The important fields:
   Keys of the PR comments, reviews and inline comments (`comment:<id>`,
   `review:<id>`, `inline:<id>`) already turned into feedback. They never start
   another round.
+</ResponseField>
+<ResponseField name="feedback_since" type="string | null">
+  A GitHub timestamp: PR feedback written at or after it, and not in
+  `pr_feedback_seen`, is pending. Set to the PR's creation time when the PR is
+  opened, to the newest used item's time when a round starts from PR feedback,
+  and to the time of the factory's round-start comment when a round starts
+  from the UI. Jobs from before it existed have none, and fall back to the
+  factory's last PR comment as the cutoff.
 </ResponseField>
 <ResponseField name="pr_feedback_reply_round" type="number | null">
   The round started from PR feedback whose reply comment hasn't been posted
@@ -89,13 +106,35 @@ change. The important fields:
 <ResponseField name="runs" type="array">
   Every agent and gate run: id, step, round, agent, model, session, status,
   start and end times, per-model token usage and cost, turns, permission
-  denials, error, verdict and log path.
+  denials, error, verdict and log path. An agent run also has its
+  `permission_mode` (`auto` or `dontAsk`). Each denial is
+  `{"tool", "input", "kind", "pattern"}`: `input` is the call's JSON input,
+  with the agents' token redacted, cut to 300 characters. `kind` and `pattern`
+  are described in [Seeing denials](/security/permissions#seeing-denials).
+  Runs from before these fields existed lack them; they're computed when read.
+</ResponseField>
+<ResponseField name="follow_ups" type="array">
+  Work the builder, reviewers and approver suggested doing next (see
+  [follow-ups](/reference/agent-outputs#follow-ups)), one record per item:
+  `{"id", "title", "body", "role", "run", "round", "at", "status"}`. The `id` is
+  `<run id>-<n>` (for example `05-builder-1`), and `status` is `open`, `filed`
+  or `dismissed`, set from the board. A title the job already has, in any
+  status and ignoring case and surrounding spaces, isn't recorded again.
+  `follow-ups.md` lists the same records, and is rewritten whenever they
+  change. Jobs from before this field existed lack it, and read as having none.
 </ResponseField>
 <ResponseField name="error" type="string | null">
   Set when a step failed. **Resume** clears it and reruns the step.
 </ResponseField>
 <ResponseField name="activity" type="array">
   A timestamped log of what happened, shown in the UI's **Activity** tab (last 200 entries).
+</ResponseField>
+<ResponseField name="token_leaks" type="array">
+  One `{"run", "step", "agent", "at"}` entry for each run whose structured
+  output or error text contained the agents' Claude login token. The token
+  was replaced with `[redacted]` before anything used it, and the job carried
+  on. The job view shows a banner listing these runs until you revoke the
+  token. Absent until the first such run.
 </ResponseField>
 
 ## The worktree

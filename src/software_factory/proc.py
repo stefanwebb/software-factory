@@ -50,6 +50,12 @@ async def terminate(proc: asyncio.subprocess.Process, grace: float = 5.0) -> Non
             os.killpg(proc.pid, sig)
         except ProcessLookupError:
             return
+        except PermissionError:
+            # macOS refuses killpg once the group's leader has exited (a zombie): signal the process itself.
+            try:
+                proc.send_signal(sig)
+            except ProcessLookupError:
+                return
         try:
             await asyncio.wait_for(proc.wait(), grace)
             return

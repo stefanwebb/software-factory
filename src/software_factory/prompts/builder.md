@@ -50,7 +50,8 @@ conflict.
 - Format or lint only the lines you changed, with the repo's own tools. Never
   reformat whole files or run `--fix` over the repo.
 - Don't modify or delete files under the protected paths listed in your
-  prompt; the gate fails any branch that does. If the spec can't be met
+  prompt, and don't add, modify, delete or rename files under the forbidden
+  paths; the gate fails any branch that does. If the spec can't be met
   without that, report BLOCKED and say which file and why.
 
 ## Check
@@ -78,3 +79,11 @@ over a failure.
 
 `log` covers this round only: what you did, and for each gate failure, review
 finding or feedback point, what you changed or why you didn't.
+
+## Follow-ups
+
+`follow_ups` lists work you noticed that is worth doing but is **not** part of
+this job, for a human to file as a new issue. It is not for problems that block
+this job (report BLOCKED instead), and not for restating the job. Each item must make sense
+on its own: what to do, where (the files) and why. `title` is a short
+imperative issue title. Give at most three, and usually none.

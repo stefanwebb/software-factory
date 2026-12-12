@@ -47,6 +47,16 @@ async def head(worktree: Path) -> str:
     return (await git(worktree, "rev-parse", "HEAD")).strip()
 
 
+async def rev_parse(worktree: Path, ref: str) -> str:
+    return (await git(worktree, "rev-parse", ref)).strip()
+
+
+async def fetch_base(worktree: Path, base: str) -> str:
+    """Fetch the base from origin and return its commit."""
+    await git(worktree, "fetch", "origin", base)
+    return await rev_parse(worktree, f"origin/{base}")
+
+
 async def dirty(worktree: Path) -> list[str]:
     return [line for line in (await git(worktree, "status", "--porcelain")).splitlines() if line.strip()]
 
@@ -61,6 +71,12 @@ async def push(worktree: Path, branch: str) -> None:
 
 async def delete_remote_branch(repo: Path, branch: str) -> None:
     await git(repo, "push", "origin", "--delete", branch, check=False)
+
+
+async def show_file(cwd: Path, ref: str, path: str) -> str | None:
+    """The file at `path` as it is at `ref`, or None if it doesn't exist there."""
+    res = await run(["git", "show", f"{ref}:{path}"], cwd, check=False)
+    return res.stdout if res.code == 0 else None
 
 
 async def changed_files(worktree: Path, base_ref: str, *, renames: bool = True) -> list[tuple[str, str]]:
