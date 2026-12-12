@@ -1,6 +1,7 @@
 """The orchestrator's web server: a JSON API, two SSE streams and the static UI.
 
     GET  /api/state                         jobs, queue, totals
+    GET  /api/denials                       every job's refused tool calls, grouped by pattern
     GET  /api/events                        SSE: job, run, issues and notice events
     GET  /api/jobs/{id}/runs/{run}/stream   SSE: one run's output, replayed then live
     GET  /api/jobs/{id}/files/{path}        a file the job wrote
@@ -78,6 +79,10 @@ def create_app(factory: Factory) -> FastAPI:
     @app.get("/api/state")
     async def state():
         return factory.snapshot()
+
+    @app.get("/api/denials")
+    async def denials():
+        return factory.denials()
 
     @app.get("/api/jobs/{job_id}")
     async def job(job_id: str):

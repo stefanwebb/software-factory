@@ -14,12 +14,16 @@ import tempfile
 import webbrowser
 from importlib import resources
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from . import __version__, costs, roles
+from . import __version__, costs, denials, roles
 from .config import (MIN_WATCH_INTERVAL, Config, ConfigError, Paths, check_escalate_paths, check_watch_interval,
                      find_repo, load)
 from .roles import ROLES
 from .sandbox import Sandbox
+
+if TYPE_CHECKING:
+    from .store import Store
 
 GITIGNORE = ("/factory/jobs/", "/factory/replays/", "/.worktrees/")
 LABELS = {
@@ -198,6 +202,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     config = load(find_repo(Path(args.repo) if args.repo else None))
     store = Store(config)
     store.load_all()
+    if args.denials:
+        return _print_denials(config, store)
     rows = [("job", "issue", "stage", "round", "pr", "tokens", "cost")]
     total = 0.0
     for job in store.jobs.values():
@@ -210,6 +216,31 @@ def cmd_status(args: argparse.Namespace) -> int:
     for r in rows:
         print("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip())
     print(f"total ${total:.2f} API-equivalent")
+    return 0
+
+
+def _plain(text: object) -> str:
+    """Text safe for a terminal: control characters (newlines, ESC, ...) become spaces."""
+    return re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", str(text))
+
+
+def _print_denials(config: Config, store: Store) -> int:
+    mode = config["permissions"].get("mode", "auto")
+    groups = denials.aggregate(store.jobs.values(), mode, denials.rules(config), Sandbox(config).secrets())
+    if not groups:
+        print("no denials recorded")
+        return 0
+    rows = [("count", "jobs", "kind", "pattern", "roles", "example")]
+    for g in groups:
+        example = _plain(g["example"])
+        rows.append((str(g["count"]), str(g["jobs"]), _plain(g["kind"]), _plain(g["pattern"]),
+                     _plain(",".join(g["roles"])), example if len(example) <= 60 else example[:59] + "…"))
+    widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+    for r in rows:
+        print("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip())
+    for g in groups:
+        if g["suggestion"]:
+            print(f"suggest: {_plain(g['pattern'])} → {_plain(g['suggestion'])}")
     return 0
 
 
@@ -348,6 +379,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("status", help="print jobs, stages and cost")
     p.add_argument("--repo")
+    p.add_argument("--denials", action="store_true",
+                   help="print every job's refused tool calls, grouped by pattern, with suggested config lines")
     p.set_defaults(func=cmd_status)
 
     p = sub.add_parser("replay", help="re-run a past job's issue from its starting commit and compare the two runs",
