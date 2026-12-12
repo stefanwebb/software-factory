@@ -94,6 +94,25 @@ never change, such as CI workflows (`.github/workflows/*`), lockfiles you
 manage by hand, or deployment config. The builder is told the list and
 reports BLOCKED if the spec can't be met without touching one.
 
+## Forbidden paths
+
+Protected paths let a branch add files, so a job can add an agent under
+`factory/agents/`. For files a branch may not even add, use `forbidden_paths`.
+The gate fails any branch that **adds, modifies, deletes or renames** a
+matching file. Rename detection is off, so moving a file in or out counts too:
+
+```toml factory/config.toml
+forbidden_paths = [".claude", ".claude/*", "*/.claude", "*/.claude/*"]
+```
+
+The default covers Claude Code's `.claude/` folders at any depth, because a new
+`.claude/settings.json` could carry hooks and permission rules. The bare
+`.claude` and `*/.claude` entries catch a `.claude` symlink pointing at another
+folder. Matching ignores case, so `.Claude/settings.json` fails too, as it would
+load on macOS's case-insensitive filesystem. Agents don't load these files
+anyway (`--setting-sources user`), so the gate stops a branch from shipping
+one. `[]` turns the check off. The builder is told the list.
+
 ## Reading a gate result
 
 Each gate run writes `round-<N>/checks.md`:
@@ -105,9 +124,13 @@ COMMIT: 3f2a91c…
 ## Summary
 - checks.sh failed with exit 1 in 14s
 - Protected paths: none changed
+- Forbidden paths: none changed
 - Commit 3f2a91c
 
 ## Protected paths
+None changed.
+
+## Forbidden paths
 None changed.
 
 ## checks.sh

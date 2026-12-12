@@ -28,10 +28,30 @@ def check_watch_interval(value: object) -> int:
     return value
 
 
+def _check_patterns(name: str, value: object) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(p, str) for p in value):
+        raise ConfigError(f"{name} must be a list of strings, got {value!r}")
+    return value
+
+
 def check_escalate_paths(value: object) -> list[str]:
     """escalate_paths is a list of fnmatch patterns (strings); [] turns it off."""
-    if not isinstance(value, list) or not all(isinstance(p, str) for p in value):
-        raise ConfigError(f"escalate_paths must be a list of strings, got {value!r}")
+    return _check_patterns("escalate_paths", value)
+
+
+def check_forbidden_paths(value: object) -> list[str]:
+    """forbidden_paths is a list of fnmatch patterns (strings); [] turns it off."""
+    return _check_patterns("forbidden_paths", value)
+
+
+def check_claude_extra_args(value: object) -> list[str]:
+    """[claude] extra_args is a list of strings that may not set --setting-sources (the factory always does)."""
+    if not isinstance(value, list) or not all(isinstance(a, str) for a in value):
+        raise ConfigError(f"[claude] extra_args must be a list of strings, got {value!r}")
+    for arg in value:
+        if arg == "--setting-sources" or arg.startswith("--setting-sources="):
+            raise ConfigError(f"[claude] extra_args may not contain {arg!r}: the factory always passes "
+                              "--setting-sources user")
     return value
 
 
@@ -112,6 +132,14 @@ class Config:
     @property
     def escalate_paths(self) -> list[str]:
         return check_escalate_paths(self.data.get("escalate_paths", []))
+
+    @property
+    def forbidden_paths(self) -> list[str]:
+        return check_forbidden_paths(self.data.get("forbidden_paths", []))
+
+    @property
+    def claude_extra_args(self) -> list[str]:
+        return check_claude_extra_args(self.data.get("claude", {}).get("extra_args", []))
 
     @property
     def base(self) -> str:

@@ -100,3 +100,19 @@ def test_doctor_validates_escalate_paths(sandbox, capsys, monkeypatch):
     cfg.write_text('escalate_paths = "uv.lock"\n' + cfg.read_text())
     assert cli.main(["doctor", "--repo", str(sandbox.repo)]) != 0
     assert "FAIL  escalate_paths: escalate_paths must be a list of strings" in capsys.readouterr().out
+
+
+def test_doctor_validates_forbidden_paths_and_claude_extra_args(sandbox, capsys, monkeypatch):
+    monkeypatch.setenv("FACTORY_SRT", "/nonexistent/srt")  # keep the sandbox self-test out of this
+    cfg = sandbox.repo / "factory" / "config.toml"
+    original = cfg.read_text()
+    cli.main(["doctor", "--repo", str(sandbox.repo)])
+    out = capsys.readouterr().out
+    assert "ok    forbidden_paths: 4 pattern(s)" in out and "ok    [claude] extra_args: none" in out
+    cfg.write_text('forbidden_paths = ".claude/*"\n' + original
+                   + '\n[claude]\nextra_args = ["--setting-sources", "project"]\n')
+    assert cli.main(["doctor", "--repo", str(sandbox.repo)]) != 0
+    out = capsys.readouterr().out
+    assert "FAIL  forbidden_paths: forbidden_paths must be a list of strings" in out
+    assert ("FAIL  [claude] extra_args: [claude] extra_args may not contain '--setting-sources': "
+            "the factory always passes --setting-sources user") in out

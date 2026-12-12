@@ -22,7 +22,7 @@ spec-writer → spec.md
         ▼
 builder → commits in .worktrees/<job>; the orchestrator pushes and opens a draft PR
         ▼            ▲
-gate ──── FAIL ──────┤  your factory/checks.sh, plus protected-path check
+gate ──── FAIL ──────┤  your factory/checks.sh, plus protected and forbidden path checks
         ▼ PASS       │
 reviewers ─ CHANGES ─┘  code (+ ux & ui for UI changes, + security), in parallel
         ▼ all PASS
@@ -110,6 +110,7 @@ the next refresh, and the factory replies on the PR once it's pushed.
 | `merge_method` | `squash` | for auto-merge |
 | `auto_merge` | `false` | merge APPROVEd PRs (after syncing and re-gating) |
 | `protected_paths` | checks, config, agents | files no job may modify |
+| `forbidden_paths` | `.claude/` | files no job may add, modify, delete or rename |
 | `[models]` | fable / opus | model per fixed role |
 | `[routing]`, `[surface_reviewers]` | | reviewers and their models by risk and surface |
 | `[budget]` | none | per-role `--max-budget-usd` cap |
@@ -157,7 +158,9 @@ cancelled or crash before finishing report tokens without a price.
   Local servers run inside the agent's sandbox. A remote server's host is
   opened only for the roles that use it.
 - The gate runs the main checkout's `checks.sh`, so a branch can't weaken
-  the checks it's judged by, and fails any branch touching `protected_paths`.
+  the checks it's judged by, and fails any branch touching `protected_paths`
+  or `forbidden_paths`. Reviewers and the approver take repo guidance from
+  the base, and no agent loads project or local Claude Code settings.
 - The server binds to localhost and refuses cross-origin or non-JSON writes.
 
 See [DESIGN.md](DESIGN.md) for how it works and why, and the full documentation in

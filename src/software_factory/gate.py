@@ -1,9 +1,11 @@
 """The deterministic gate: does the job's branch pass the repo's own checks?
 
 It runs the main checkout's factory/checks.sh inside the job's worktree, so a
-branch can't change the checks it is judged by, and fails any branch that
-modifies or deletes a protected path. The checks run the branch's own code
-(tests the builder wrote), so with [sandbox] on they run inside the sandbox.
+branch can't change the checks it is judged by. It also fails any branch that
+modifies or deletes a protected path, or adds, modifies, deletes or renames a
+forbidden one (by default anything under .claude/). The checks run the
+branch's own code (tests the builder wrote), so with [sandbox] on they run
+inside the sandbox.
 """
 
 from __future__ import annotations
@@ -29,6 +31,18 @@ async def protected_changes(config: Config, worktree: Path, base_ref: str) -> li
         if status != "A" and any(fnmatch.fnmatch(path, p) for p in config["protected_paths"]):
             hits.append(f"{status} {path}")
     return hits
+
+
+async def forbidden_changes(config: Config, worktree: Path, base_ref: str) -> list[str]:
+    """'<status> <path>' for each changed file matching forbidden_paths, whatever the change (renames as D + A).
+
+    Matching ignores case: on a case-insensitive filesystem (macOS by default) `.Claude/` is `.claude/`.
+    """
+    patterns = [p.lower() for p in config.forbidden_paths]
+    if not patterns:
+        return []
+    return [f"{status} {path}" for status, path in await gitops.changed_files(worktree, base_ref, renames=False)
+            if any(fnmatch.fnmatchcase(path.lower(), p) for p in patterns)]
 
 
 async def escalated_paths(config: Config, worktree: Path, base_ref: str) -> list[tuple[str, str, str]]:
@@ -88,8 +102,11 @@ async def gate(config: Config, job: dict, round_dir: Path, *, merge: bool, base_
     protected = await protected_changes(config, worktree, base_ref)
     for p in protected:
         emit(f"factory: protected path changed: {p}")
+    forbidden = await forbidden_changes(config, worktree, base_ref)
+    for p in forbidden:
+        emit(f"factory: forbidden path changed: {p}")
     code, log, seconds = await run_checks(config, worktree, emit, procs, launch)
-    verdict = "PASS" if code == 0 and not protected else "FAIL"
+    verdict = "PASS" if code == 0 and not protected and not forbidden else "FAIL"
     name = "merge-checks" if merge else "checks"
     round_dir.mkdir(parents=True, exist_ok=True)
     (round_dir / f"{name}.log").write_text(log + "\n")
@@ -97,11 +114,13 @@ async def gate(config: Config, job: dict, round_dir: Path, *, merge: bool, base_
     summary = [
         f"checks.sh {'passed' if code == 0 else f'failed with exit {code}'} in {seconds}s",
         "Protected paths: " + (f"changed: {', '.join(protected)}" if protected else "none changed"),
+        "Forbidden paths: " + (f"changed: {', '.join(forbidden)}" if forbidden else "none changed"),
         f"Commit {commit[:7]}" + (f", after syncing with origin/{job['base']}" if merge else ""),
     ]
     (round_dir / f"{name}.md").write_text(
         f"GATE: {verdict}\nCOMMIT: {commit}\n\n## Summary\n" + "\n".join(f"- {s}" for s in summary)
         + "\n\n## Protected paths\n" + ("\n".join(f"- {p}" for p in protected) if protected else "None changed.")
+        + "\n\n## Forbidden paths\n" + ("\n".join(f"- {p}" for p in forbidden) if forbidden else "None changed.")
         + f"\n\n## checks.sh\nExit {code} in {seconds}s. Last {TAIL} lines of {name}.log:\n\n```\n{tail}\n```\n"
     )
     return verdict

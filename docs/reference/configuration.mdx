@@ -31,8 +31,23 @@ so jobs can't change it.
 </ParamField>
 <ParamField path="protected_paths" type="string[]">
   Files no job may modify or delete. `fnmatch` patterns, where `*` also matches `/`.
-  The gate fails a branch that touches one. Adding new files is fine.
+  The gate fails a branch that touches one. Adding new files is fine, so a job
+  can add an agent under `factory/agents/`; use `forbidden_paths` for files a
+  branch may not even add.
   Default: `["factory/checks.sh", "factory/config.toml", "factory/agents/*", "factory/mcp.json"]`.
+</ParamField>
+<ParamField path="forbidden_paths" type="string[]">
+  Files no job may add, modify, delete or rename. `fnmatch` patterns, where `*`
+  also matches `/`. The gate fails a branch that touches one in any way, with
+  rename detection off so a move in or out counts. Matching ignores case, so
+  `.Claude/settings.json` counts too: macOS's default filesystem treats it as
+  `.claude/settings.json`. `checks.md` lists the hits under `## Forbidden paths`.
+  `[]` turns this off; anything but a list of strings stops the job at the gate
+  and fails `factory doctor`.
+  Default: `[".claude", ".claude/*", "*/.claude", "*/.claude/*"]`, since a new
+  `.claude/settings.json` could carry hooks and permission rules. The bare
+  `.claude` entries catch a branch that adds `.claude` as a symlink to another
+  folder.
 </ParamField>
 <ParamField path="escalate_paths" type="string[]">
   Files that always need a human. `fnmatch` patterns, where `*` also matches `/`.
@@ -201,6 +216,12 @@ step = 10
 binary = "claude"     # or set FACTORY_CLAUDE
 extra_args = []       # appended to every claude -p call
 ```
+
+Every agent runs with `--setting-sources user`, so no project or local Claude
+Code settings are loaded from its working directory. `extra_args` must be a
+list of strings without `--setting-sources` (as its own argument or as
+`--setting-sources=…`). Otherwise the agent run stops with an error before
+`claude` starts, and `factory doctor` reports `FAIL  [claude] extra_args`.
 
 ## [watch]
 
