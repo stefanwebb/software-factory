@@ -17,6 +17,7 @@ const S = {
   lastSeq: -1,
   file: null,
   actionKey: null,
+  queueLoad: "idle",  // idle | loading | failed | ok: the last queue refresh from GitHub
 };
 
 // ---- helpers -----------------------------------------------------------------
@@ -245,6 +246,12 @@ function issueCard(issue) {
     h("a", { class: "title", href: issue.url, target: "_blank", rel: "noopener", title: issue.title }, issue.title));
 }
 
+// What an empty Queue says: it depends on whether the issues have been read from GitHub yet.
+function queueEmpty() {
+  if (S.state && S.state.issues_at) return "No new issues.";
+  return S.queueLoad === "failed" ? "Couldn't load issues. Press Refresh queue to try again." : "Loading issues from GitHub…";
+}
+
 const cardsFor = (key, items) => (key === "queue" ? items.map(issueCard) : items.slice(0, key === "done" ? 30 : undefined).map(jobCard));
 
 // The front page: one column per bucket. Columns are built once so each keeps its scroll position.
@@ -267,7 +274,7 @@ function renderKanban(groups) {
     const items = groups[c.key];
     col.querySelector(".count").textContent = items.length;
     col.querySelector(".caption").textContent = captions[c.key] || "";
-    const empty = c.key === "queue" && !(st && st.issues_at) ? "Press Refresh queue to load issues." : c.empty;
+    const empty = c.key === "queue" ? queueEmpty() : c.empty;
     fill(col.querySelector(".column-body"), items.length ? cardsFor(c.key, items) : h("div", { class: "none" }, empty));
   }
 }
@@ -278,7 +285,7 @@ function renderRail(groups) {
     const c = COLUMNS.find((col) => col.key === key);
     const items = groups[key];
     return h("section", { class: "group" }, h("h2", {}, h("span", {}, c.title), h("span", {}, items.length)),
-      items.length ? cardsFor(key, items) : h("div", { class: "fine" }, c.empty));
+      items.length ? cardsFor(key, items) : h("div", { class: "fine" }, key === "queue" ? queueEmpty() : c.empty));
   };
   const board = $("board");
   const scroll = board.scrollTop;
@@ -693,9 +700,20 @@ $("run-queue").addEventListener("click", (e) => act(e.currentTarget, async () =>
   await api("POST", "/api/queue/run");  // the event stream carries the new state
   toast("Draining the queue.", "info");
 }));
-$("refresh").addEventListener("click", (e) => act(e.currentTarget, async () => {
-  await api("POST", "/api/queue/refresh");
-}));
+async function refreshQueue() {
+  S.queueLoad = "loading";
+  renderBoard();
+  try {
+    await api("POST", "/api/queue/refresh");  // the event stream carries the new issues
+    S.queueLoad = "ok";
+  } catch (e) {
+    S.queueLoad = "failed";
+    renderBoard();
+    throw e;
+  }
+}
+
+$("refresh").addEventListener("click", (e) => act(e.currentTarget, refreshQueue));
 
 setInterval(() => {
   document.querySelectorAll(".elapsed").forEach((el) => {
@@ -711,3 +729,4 @@ document.addEventListener("keydown", (e) => {
 
 route();
 connect();
+act($("refresh"), refreshQueue);  // load the queue from GitHub on every page load (not on reconnects)

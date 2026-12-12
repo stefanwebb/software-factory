@@ -50,6 +50,8 @@ the logo and <kbd>Esc</kbd> all return to the board.
   [watch mode](/reference/configuration#watch) a further stat shows the interval and the local time of the last
   successful queue check (`every 60s · watching · checked 14:02:31`). A failed check shows as a notice instead.
 - **Refresh queue**: re-reads open issues labelled `factory`. It also detects PRs merged on GitHub and marks their jobs merged.
+  The page does this by itself each time you open or reload it; the button does it again on demand. A refresh only
+  reads GitHub: it never starts jobs.
 - **Run queue**: drains the queue, keeping `concurrency` jobs running until nothing is left to start.
 
 ### Board
