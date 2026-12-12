@@ -4,26 +4,38 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Software factory</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#23211e" media="(prefers-color-scheme: dark)">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23c2410c'/%3E%3Cpath d='M8 24V14l5.5 4v-4l5.5 4V8h5v16z' fill='%23fff'/%3E%3C/svg%3E">
+  <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body data-view="board">
   <header class="topbar">
-    <a class="brand" href="#/" title="Back to the board">
+    <a class="brand" id="home" href="#/" title="Back to the board">
       <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><path d="M8 24V14l5.5 4v-4l5.5 4V8h5v16z"/></svg>
-      <div>
-        <h1>Software factory</h1>
-        <div class="repo" id="repo"></div>
-      </div>
+      <h1>Software factory</h1>
     </a>
+    <nav class="repos" id="repos" aria-label="Repositories"></nav>
     <div class="stats" id="stats"></div>
     <div class="top-actions">
       <span class="conn" id="conn" title="Connection to the factory server"><i></i></span>
-      <a href="#/denials" class="ghost" title="Refused tool calls across all jobs">Denials</a>
+      <button id="install" class="ghost" hidden title="Install the factory as an app on this computer">Install app</button>
+      <button id="bell" class="ghost bell" hidden aria-pressed="false">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5a4 4 0 0 0-4 4v2.6L2.6 11a.6.6 0 0 0 .5.9h9.8a.6.6 0 0 0 .5-.9L12 8.1V5.5a4 4 0 0 0-4-4zM6.3 13a1.8 1.8 0 0 0 3.4 0z"/></svg>
+        <span id="bell-text">Notify me</span>
+      </button>
+      <a id="denials-link" href="#/denials" class="ghost" title="Refused tool calls across all jobs">Denials</a>
       <button id="refresh" class="ghost">Refresh queue</button>
       <button id="run-queue" class="primary">Run queue</button>
     </div>
   </header>
+
+  <div class="down" id="down" role="status" hidden>
+    Not connected: the factory server on this computer isn't answering. Start it with <code>factory serve</code>;
+    this page reconnects by itself.
+  </div>
 
   <main class="kanban" id="kanban" aria-label="Board"></main>
 
@@ -33,6 +45,8 @@
   </div>
 
   <section class="denials" id="denials" aria-label="Denials" aria-live="polite"></section>
+
+  <section class="blank" id="blank" aria-live="polite"></section>
 
   <div class="toasts" id="toasts" role="status"></div>
   <script src="/static/app.js"></script>

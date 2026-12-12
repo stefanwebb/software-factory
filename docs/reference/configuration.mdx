@@ -222,13 +222,36 @@ Any value other than `0` or a whole number of at least 30 seconds stops
 `factory serve` with an error. `factory serve --watch [SECONDS]` overrides this
 setting.
 
-## [server]
+## The machine's settings
+
+There is one server per machine, so where it listens isn't a repository's
+setting. It lives in `~/.software-factory/config.toml`, an optional file you
+write by hand, next to the [list of repositories](/reference/cli#factory-add)
+and the agents' login token. A `[server]` table in a repository's
+`factory/config.toml` is ignored.
 
 ```toml
 [server]
 host = "127.0.0.1"
 port = 8765
+
+[notify]
+native = true
 ```
+
+<ParamField path="server.host" type="string" default="127.0.0.1">
+  Interface to bind; `factory serve --host` overrides it.
+</ParamField>
+<ParamField path="server.port" type="number" default="8765">
+  Port to listen on; `factory serve --port` overrides it. An installed app is tied to the address it was installed
+  from, so changing the port means installing it again.
+</ParamField>
+<ParamField path="notify.native" type="boolean" default="true">
+  Send a desktop notification when a job starts to need you and no open page is showing notifications of its own.
+  See [Notifications](/guides/web-ui#notifications).
+</ParamField>
+
+`FACTORY_HOME` moves the whole folder.
 
 ## A complete example
 

@@ -4,23 +4,43 @@ description: "Watch agents work live, read every file a job produced, and act on
 icon: "window-maximize"
 ---
 
-`factory serve` starts the orchestrator and its web UI at
-`http://localhost:8765`. It's a single page with no build step, kept up to
-date over server-sent events. Leave it open: the green "live" marker in the
-top bar means it's connected. It follows your system's light or dark theme.
+`factory serve` starts this machine's factory server and its web UI at
+`http://localhost:8765`. There is one server per machine, and its one page
+shows every repository on [the machine's list](/reference/cli#factory-add).
+It's a single page with no build step, kept up to date over server-sent
+events. Leave it open: the green "live" marker in the top bar means it's
+connected. It follows your system's light or dark theme.
 
 ```bash
 factory serve --open            # open the browser too
 factory serve --port 9000       # another port
-factory serve --repo ../other   # serve another repository
+factory serve --repo ../other   # put another repository on the list first
 ```
+
+## Repositories
+
+The top bar lists the repositories the server serves. The page shows one at a
+time: click a name to switch. Each name carries a count of that repository's
+jobs waiting on you, so you can see what needs you elsewhere without
+switching, and the window's title shows the total. The page remembers the
+repository you last looked at.
+
+A repository the server couldn't load (a broken `factory/config.toml`, a
+missing folder, or a sandbox that isn't set up) is struck through. Selecting
+it shows the reason and a **Try again** button in place of its board. With no
+repositories on the list, the page says how to add one.
+
+Run `factory init` or `factory add` in a repository and it appears straight
+away; `factory remove` takes it off.
 
 ## Layout
 
 ```mermaid title="The page"
 flowchart LR
     subgraph top["Top bar"]
+        repos["Repositories"]
         stats["Slots · waiting · tokens · spend"]
+        bell["Notify me"]
         den["Denials"]
         rq["Refresh queue"]
         run["Run queue"]
@@ -41,9 +61,10 @@ flowchart LR
     detail -->|"← Board, Esc or Back"| board
 ```
 
-The front page is the board. Clicking a card opens that job's view, which has
-its own address (`#/job/<job-id>`), so the browser's Back button, **← Board**,
-the logo and <kbd>Esc</kbd> all return to the board.
+The front page is the selected repository's board (`#/r/<repo>`). Clicking a
+card opens that job's view, which has its own address
+(`#/r/<repo>/job/<job-id>`), so the browser's Back button, **← Board**, the
+logo and <kbd>Esc</kbd> all return to the board.
 
 ### Top bar
 
@@ -136,10 +157,56 @@ yourself if you agree with it. See
 [Seeing denials](/security/permissions#seeing-denials) for what the kinds and
 suggestions mean. The logo returns to the board.
 
+## Notifications
+
+The page tells you when a job starts to need you: intake has a question, the
+approver escalated, a PR is approved and waiting for your merge, or a job
+stopped with an error. It does so for every repository, not only the one on
+screen.
+
+- **While a page is open:** press **Notify me** in the top bar and allow
+  notifications when the browser asks. From then on the page shows a desktop
+  notification, and clicking it opens the job. If you are looking at the page
+  when it happens, you get a message in the page instead. Press the button
+  again (**Notifying**) to turn it off.
+- **While no page is notifying:** the server sends the notification itself,
+  so closing the window doesn't cost you the news. On macOS it uses
+  `terminal-notifier` when that is installed (clicking then opens the job)
+  and `osascript` otherwise. Set `[notify] native = false` in the
+  [machine's settings](/reference/configuration#the-machines-settings) to
+  turn this off, or point `FACTORY_NOTIFY` at a command of your own, run as
+  `<command> <title> <body> <url>`, for example on Linux.
+
+A job that is already waiting when the server starts or the page loads is not
+announced again. A page counts as closed a few seconds after its window goes.
+
+## Install it as an app
+
+The page can be installed as a desktop app with its own window and Dock icon.
+
+- **Chrome and Edge:** press **Install app** in the top bar, or the install
+  icon in the address bar.
+- **Safari:** File → Add to Dock.
+
+The app's icon shows a badge with the number of jobs waiting on you, across
+every repository, where the browser supports it.
+
+The app is a window onto the server on this computer, not a copy of it. If the
+server isn't running when you open it, the app says so and shows the command
+to start it (`factory serve`), then loads by itself once the server is up.
+Nothing else is ever served from a cache.
+
+An installed app belongs to the address it was installed from:
+`http://localhost:8765` and `http://127.0.0.1:8765` are different apps, and so
+is another port. Notification permission follows the same rule.
+
 ## Remote access
 
 The server binds to `127.0.0.1` and checks the `Host` header, so only your
 machine can use it. Requests that change anything must be JSON and come from
 the page's own origin, so another website open in your browser can't drive the
 factory. To serve on another interface, pass `--host` (or set
-`[server] host`). Only do that on a network you trust: the UI has no login.
+`[server] host` in the [machine's settings](/reference/configuration#the-machines-settings)).
+Only do that on a network you trust: the UI has no login. Installing the app
+and its notifications need a secure origin, which `localhost` is and a plain
+`http://` address on another interface is not.

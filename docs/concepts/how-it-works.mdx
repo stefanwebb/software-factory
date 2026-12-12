@@ -60,7 +60,8 @@ flowchart TB
 | Gate | `gate.py` | Runs the main checkout's `factory/checks.sh` in the job's worktree, and checks protected paths. |
 | Sandbox | `sandbox.py` | A per-run `srt` profile and clean environment for every agent and gate run. |
 | State | `factory/jobs/<job>/` | `job.json`, every step's Markdown file, every run's raw log. |
-| UI | `static/` | Board, live console per run, files, usage, human actions. |
+| Server | `hub.py`, `server.py`, `machine.py` | One per machine: a `Factory` for every repository on the machine's list, behind one API and one page. |
+| UI | `static/` | Board, live console per run, files, usage, human actions; installable as an app, and it notifies you. |
 | Exit | The pull request | One per issue. Its description carries a summary and the usage table. |
 
 ## One job, end to end

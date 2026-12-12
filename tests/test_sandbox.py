@@ -90,10 +90,27 @@ async def test_missing_prerequisites_stop_the_job_before_any_agent(sandbox, monk
     assert sandbox.calls() == [] and job["runs"][0]["status"] == "error"
 
 
-def test_serve_refuses_to_start_without_the_sandbox(sandbox, monkeypatch, capsys):
+async def test_a_repository_without_the_sandbox_is_never_loaded(sandbox, monkeypatch, capsys):
+    from software_factory import machine
+    from software_factory.config import ConfigError
+    from software_factory.hub import Hub
+
     monkeypatch.setenv("FACTORY_SRT", "/nonexistent/srt")
-    assert cli.main(["serve", "--repo", str(sandbox.repo)]) == 1
-    assert "isn't installed" in capsys.readouterr().err
+    monkeypatch.setattr("uvicorn.run", lambda *args, **kwargs: None)
+    # The one server still starts, for the machine's other repositories, and says why this one is left out.
+    assert cli.main(["serve", "--repo", str(sandbox.repo)]) == 0
+    assert "repo can't be served" in (err := capsys.readouterr().err) and "isn't installed" in err
+
+    assert [r.name for r in machine.repos()] == ["repo"]
+    hub = Hub()
+    await hub.start()
+    try:
+        assert hub.factories == {} and "isn't installed" in hub.errors["repo"]
+        assert hub.snapshot()["repos"][0]["state"] is None
+        with pytest.raises(ConfigError, match="isn't installed"):
+            hub.get("repo")
+    finally:
+        await hub.stop()
 
 
 def test_token_command_saves_a_private_file(sandbox, monkeypatch, tmp_path):

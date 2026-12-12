@@ -55,6 +55,10 @@ factory doctor          # prerequisites, plus a self-test of the sandbox
 factory serve --open    # http://localhost:8765
 ```
 
+There is one server per machine. `factory init` puts the repository on its
+list, and every repository on the list shows up in the same page, which you
+can install as a desktop app. It notifies you when a job needs you.
+
 `factory init` guesses your checks from `pyproject.toml`, `package.json`,
 `Cargo.toml`, `go.mod` or a `Makefile`. Edit `factory/checks.sh` until it runs
 your real lint, typecheck, test and build commands and exits non-zero on any
@@ -69,7 +73,8 @@ prompt.
 
 ```
 factory init [--agents] [--force] [--no-labels]   set up the current repo
-factory serve [--port N] [--open]                 the orchestrator and its web UI
+factory serve [--port N] [--open]                 this machine's one server and its web UI
+factory add [PATH] | remove NAME | repos          the repositories that server serves
 factory status                                    jobs, stages, tokens and cost
 factory doctor [--checks]                         check claude, gh, origin, config, sandbox
 factory token                                     save the agents' login token (stdin or prompt)

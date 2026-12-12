@@ -53,6 +53,7 @@ button {
   border-radius: 8px;
   padding: 6px 13px;
   cursor: pointer;
+  white-space: nowrap;
   transition: border-color .12s, background .12s, filter .12s;
 }
 button:hover:not(:disabled) { border-color: var(--accent); }
@@ -79,16 +80,15 @@ textarea {
 .topbar {
   display: flex;
   align-items: center;
-  gap: 24px;
+  gap: 16px;
   padding: 10px 20px;
   background: var(--panel);
   border-bottom: 1px solid var(--border);
 }
-.brand { display: flex; align-items: center; gap: 11px; min-width: 0; color: inherit; }
+.brand { display: flex; align-items: center; gap: 11px; flex: none; color: inherit; }
 .brand:hover { text-decoration: none; }
 .logo { width: 34px; height: 34px; flex: none; border-radius: 9px; background: var(--accent); fill: var(--accent-ink); }
 .brand h1 { font-size: 15.5px; letter-spacing: -.01em; }
-.repo { color: var(--muted); font: 11.5px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 34vw; }
 .stats { display: flex; gap: 6px; margin-left: auto; }
 .stat { display: flex; flex-direction: column; padding: 4px 12px; border-radius: 8px; min-width: 76px; }
 .stat b { font-size: 15px; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
@@ -96,6 +96,59 @@ textarea {
 .stat.attention { background: var(--warn-bg); }
 .stat.attention b, .stat.attention span { color: var(--warn); }
 .top-actions { display: flex; align-items: center; gap: 8px; }
+
+/* the repository switcher */
+.repos { display: flex; gap: 4px; min-width: 0; flex: 0 1 auto; overflow-x: auto; scrollbar-width: none; padding-left: 14px; border-left: 1px solid var(--border); }
+.repos:empty { display: none; }
+.repo-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 8px;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.repo-tab:hover { background: var(--panel-2); color: var(--text); text-decoration: none; }
+.repo-tab.active { background: var(--accent-soft); color: var(--accent); }
+.repo-tab.broken { text-decoration: line-through; text-decoration-color: var(--bad); }
+.badge {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.badge.bad { background: var(--bad-bg); color: var(--bad); }
+
+/* notifications and installing */
+.bell { display: inline-flex; align-items: center; gap: 6px; }
+.bell svg { width: 14px; height: 14px; fill: currentColor; }
+.bell.on { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+[hidden] { display: none !important; }
+.down {
+  padding: 8px 20px;
+  background: var(--bad-bg);
+  color: var(--bad);
+  font-size: 13px;
+  font-weight: 550;
+  border-bottom: 1px solid var(--border);
+}
+.down code, .blank code { font: 12.5px var(--mono); padding: 1px 5px; border-radius: 5px; background: color-mix(in srgb, currentColor 12%, transparent); }
+
+/* no repositories yet, or one that couldn't be loaded */
+.blank { display: flex; }
+.blank .empty { max-width: 560px; }
+.blank h2 { font-size: 18px; color: var(--text); margin-bottom: 8px; }
+.blank p { margin: 0 0 10px; }
+.blank .why { color: var(--bad); white-space: pre-wrap; }
 .conn { display: inline-flex; align-items: center; gap: 6px; color: var(--bad); font-size: 12px; margin-right: 4px; }
 .conn i { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
 .conn::after { content: "offline"; }
@@ -103,9 +156,10 @@ textarea {
 .conn.live::after { content: "live"; }
 
 /* ---- the views: board, job, denials ---- */
-.kanban, .layout, .denials { flex: 1; min-height: 0; }
+.kanban, .layout, .denials, .blank { flex: 1; min-height: 0; }
 body[data-view="board"] .layout, body[data-view="job"] .kanban { display: none; }
 body:not([data-view="denials"]) .denials, body[data-view="denials"] .kanban, body[data-view="denials"] .layout { display: none; }
+body:not([data-view="blank"]) .blank, body[data-view="blank"] .kanban, body[data-view="blank"] .layout { display: none; }
 .top-actions a.ghost {
   font-weight: 550;
   border: 1px solid var(--border);
@@ -355,6 +409,9 @@ table.usage tfoot td { font-weight: 650; border-bottom: none; }
 .toast { background: var(--panel); border: 1px solid var(--border); border-left: 4px solid var(--bad); padding: 10px 14px; border-radius: 8px; max-width: 420px; box-shadow: var(--shadow-lift); font-size: 13px; }
 .toast.info { border-left-color: var(--accent); }
 
+@media (max-width: 1500px) {
+  .stats .stat:nth-child(3) { display: none; }  /* tokens: the repository tabs need the room more */
+}
 @media (max-width: 1100px) {
   .kanban { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(270px, 78vw); scroll-snap-type: x proximity; }
   .column { scroll-snap-align: start; }
@@ -365,6 +422,7 @@ table.usage tfoot td { font-weight: 650; border-bottom: none; }
   .board { max-height: 34vh; border-right: none; border-bottom: 1px solid var(--border); }
   .runs { width: 200px; }
   .stats { display: none; }
+  .bell span, #install { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }

@@ -251,13 +251,13 @@ def test_server_refuses_cross_origin_and_non_json(sandbox):
     app = create_app(sandbox.factory())
     with TestClient(app, base_url="http://localhost:8765") as client:
         assert client.get("/api/state").status_code == 200
-        assert client.post("/api/queue/refresh", content="x",
+        assert client.post("/api/repos/repo/queue/refresh", content="x",
                            headers={"content-type": "text/plain"}).status_code == 415
-        assert client.post("/api/queue/refresh", json={},
+        assert client.post("/api/repos/repo/queue/refresh", json={},
                            headers={"origin": "https://evil.example"}).status_code == 403
-        assert client.post("/api/jobs/x/merge", content="x",
+        assert client.post("/api/repos/repo/jobs/x/merge", content="x",
                            headers={"content-type": "text/plain"}).status_code == 415
-        assert client.post("/api/jobs/x/merge", json={},
+        assert client.post("/api/repos/repo/jobs/x/merge", json={},
                            headers={"origin": "https://evil.example"}).status_code == 403
         assert client.get("/api/state", headers={"host": "evil.example"}).status_code == 403
         assert client.get("/").status_code == 200
@@ -269,9 +269,9 @@ def test_page_load_refresh_reads_queue_without_starting_jobs(sandbox):
     app = create_app(sandbox.factory())
     with TestClient(app, base_url="http://localhost:8765") as client:
         assert client.get("/").status_code == 200
-        state = client.get("/api/state").json()
+        state = client.get("/api/repos/repo/state").json()
         assert state["issues_at"] is None and state["issues"] == []
-        r = client.post("/api/queue/refresh", json={})
+        r = client.post("/api/repos/repo/queue/refresh", json={})
         assert r.status_code == 200
         state = r.json()
         assert [i["number"] for i in state["issues"]] == [1] and state["issues_at"]
@@ -282,11 +282,11 @@ def test_page_load_refresh_failure_keeps_cached_queue(sandbox):
     sandbox.add_issue(1, "Add a feature file")
     app = create_app(sandbox.factory())
     with TestClient(app, base_url="http://localhost:8765", raise_server_exceptions=False) as client:
-        issues_at = client.post("/api/queue/refresh", json={}).json()["issues_at"]
+        issues_at = client.post("/api/repos/repo/queue/refresh", json={}).json()["issues_at"]
         sandbox.set_offline(True)
-        r = client.post("/api/queue/refresh", json={})
+        r = client.post("/api/repos/repo/queue/refresh", json={})
         assert r.status_code == 500 and "offline" in r.json()["error"]
-        state = client.get("/api/state").json()
+        state = client.get("/api/repos/repo/state").json()
         assert [i["number"] for i in state["issues"]] == [1] and state["issues_at"] == issues_at
 
 
@@ -296,8 +296,11 @@ def test_app_js_refreshes_queue_on_load():
     assert "Press Refresh queue to load issues." not in js
     assert "Loading issues from GitHub" in js
     lines = js.splitlines()
-    start = lines.index("connect();")
-    assert any(line.startswith('act($("refresh"), refreshQueue)') for line in lines[start + 1:])
+    # The queue is read once per page load, when the first list of repositories arrives: not on reconnects.
+    hub = lines[lines.index("function applyHub(hub) {"):lines.index("function onEvent(evt) {")]
+    assert "  const first = !S.booted;" in hub and "  if (first) loadQueue(true);" in hub
+    load = lines[lines.index("function loadQueue(always) {"):][:6]
+    assert any('act($("refresh"), refreshQueue)' in line for line in load)
     onopen = [line for line in lines if "es.onopen" in line or "es.onerror" in line]
     assert onopen and not any("refresh" in line.lower() for line in onopen)
 
@@ -309,20 +312,20 @@ async def test_server_serves_job_files_and_run_logs(sandbox):
     await settle(f)
     app = create_app(f)
     with TestClient(app, base_url="http://localhost:8765") as client:
-        info = client.get(f"/api/jobs/{job['id']}").json()
+        info = client.get(f"/api/repos/repo/jobs/{job['id']}").json()
         assert "spec.md" in info["files"] and info["totals"]["cost_usd"] == pytest.approx(0.05)
-        assert client.get(f"/api/jobs/{job['id']}/files/spec.md").text.startswith("# Spec:")
-        assert client.get(f"/api/jobs/{job['id']}/files/../../config.toml").status_code in (404, 409)
+        assert client.get(f"/api/repos/repo/jobs/{job['id']}/files/spec.md").text.startswith("# Spec:")
+        assert client.get(f"/api/repos/repo/jobs/{job['id']}/files/../../config.toml").status_code in (404, 409)
         log = f.run_log(job, job["runs"][0]["id"])
         kinds = [i["k"] for chunk in log for i in chunk["items"]]
         assert kinds[:3] == ["note", "system", "text"] and "done" in kinds
-        r = client.post(f"/api/jobs/{job['id']}/feedback", json={"text": ""})
+        r = client.post(f"/api/repos/repo/jobs/{job['id']}/feedback", json={"text": ""})
         assert r.status_code == 409 and "empty" in r.json()["error"]
-        assert client.post("/api/jobs/nope/merge", json={}).status_code == 409
+        assert client.post("/api/repos/repo/jobs/nope/merge", json={}).status_code == 409
         other = f.store.create({"number": 2, "title": "Escalated", "url": "u"})
         other["stage"] = "needs-human"
         f.store.save(other)
-        r = client.post(f"/api/jobs/{other['id']}/merge", json={})
+        r = client.post(f"/api/repos/repo/jobs/{other['id']}/merge", json={})
         assert r.status_code == 409 and "not approved" in r.json()["error"]
 
 
@@ -494,7 +497,7 @@ def test_denial_aggregate_old_format_job(sandbox):
     before = path.read_bytes()
     f = sandbox.factory()  # mode "auto" in the config, and the run has no permission_mode
     with TestClient(create_app(f), base_url="http://localhost:8765") as client:
-        data = client.get("/api/denials").json()
+        data = client.get("/api/repos/repo/denials").json()
     assert data["mode"] == "auto"
     assert {(g["kind"], g["pattern"]) for g in data["patterns"]} == {
         ("classifier", "Bash: uv run"), ("deny-rule", "Bash: git push")}

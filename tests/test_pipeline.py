@@ -131,7 +131,7 @@ async def test_denials_are_classified_and_aggregated(sandbox, capsys):
     assert TOKEN not in (f.job_dir(job) / "job.json").read_text()
 
     with TestClient(create_app(f), base_url="http://localhost:8765") as client:
-        res = client.get("/api/denials")
+        res = client.get("/api/repos/repo/denials")
     assert res.status_code == 200 and TOKEN not in res.text
     data = res.json()
     assert data["mode"] == "auto"
