@@ -28,6 +28,13 @@ def check_watch_interval(value: object) -> int:
     return value
 
 
+def check_escalate_paths(value: object) -> list[str]:
+    """escalate_paths is a list of fnmatch patterns (strings); [] turns it off."""
+    if not isinstance(value, list) or not all(isinstance(p, str) for p in value):
+        raise ConfigError(f"escalate_paths must be a list of strings, got {value!r}")
+    return value
+
+
 def _merge(base: dict, override: dict) -> dict:
     out = dict(base)
     for key, value in override.items():
@@ -97,6 +104,10 @@ class Config:
     @property
     def watch_interval(self) -> int:
         return check_watch_interval(self.data.get("watch", {}).get("interval", 0))
+
+    @property
+    def escalate_paths(self) -> list[str]:
+        return check_escalate_paths(self.data.get("escalate_paths", []))
 
     @property
     def base(self) -> str:

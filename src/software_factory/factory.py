@@ -27,6 +27,7 @@ from . import costs, gitops, roles
 from .bus import Bus
 from .claude import AgentError, RunOutcome, run_agent, view
 from .config import Config, check_watch_interval
+from .gate import escalated_paths
 from .gate import gate as run_gate
 from .github import GitHub, issue_markdown, replied_since_question
 from .sandbox import Launch, Sandbox
@@ -569,6 +570,13 @@ class Factory:
     async def _approve(self, job: dict) -> None:
         out = await self._agent(job, "approve", "approver", self.config.model("approver"),
                                 f"Task: decide on PR #{job['pr']} after round {job['round']}.", Path(job["worktree"]))
+        hits = await escalated_paths(self.config, Path(job["worktree"]), job["base"])
+        if hits:
+            (self.job_dir(job) / "decision.md").write_text(roles.forced_decision_md(out, hits))
+            self.note(job, f"escalation forced by escalate_paths ({len(hits)} file{'s' if len(hits) != 1 else ''}); "
+                           f"approver said {out['decision']}")
+            await self._to_needs_human(job)
+            return
         (self.job_dir(job) / "decision.md").write_text(roles.decision_md(out))
         if out["decision"] == "ESCALATE":
             self.note(job, "approver ESCALATE")

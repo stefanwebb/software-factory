@@ -228,11 +228,34 @@ def review_md(o: dict) -> str:
     return "\n".join(out) + "\n"
 
 
+def _criteria(o: dict) -> str:
+    return "\n".join(f"{i}. {c['criterion']}: {'met' if c['met'] else 'NOT met'}. {c['how']}"
+                     for i, c in enumerate(o["criteria"], 1)) or "(none listed)"
+
+
 def decision_md(o: dict) -> str:
-    criteria = "\n".join(f"{i}. {c['criterion']}: {'met' if c['met'] else 'NOT met'}. {c['how']}"
-                         for i, c in enumerate(o["criteria"], 1)) or "(none listed)"
     out = [o["decision"], "", "## Summary", _bullets(o["summary"]), "", "## Why", o["why"].strip(),
-           "", "## Acceptance criteria", criteria]
+           "", "## Acceptance criteria", _criteria(o)]
     if o["decision"] == "ESCALATE":
         out += ["", "## For the human", o["for_human"].strip() or "(not given)"]
+    return "\n".join(out) + "\n"
+
+
+def forced_decision_md(o: dict, hits: list[tuple[str, str, str]]) -> str:
+    """decision.md when the branch changes files in escalate_paths: ESCALATE whatever the approver decided."""
+    if o["decision"] == "ESCALATE":
+        approver = f"The approver also escalated: {o['for_human'].strip() or '(not given)'}"
+    else:
+        approver = f"The approver's own decision was {o['decision']}; its assessment is below."
+    out = ["ESCALATE", "", "## Summary",
+           f"- Escalation forced by `escalate_paths`: {len(hits)} changed file(s) need a human",
+           f"- Approver's decision: {o['decision']}", "",
+           "## For the human",
+           "Escalation forced by configuration: this branch changes files that match `escalate_paths` in "
+           "factory/config.toml, so a human must decide whatever the approver says.", "",
+           *(f"- `{status} {path}` (matches `{pattern}`)" for status, path, pattern in hits), "",
+           approver, "",
+           "## Approver's view", f"Decision: {o['decision']}", "",
+           "### Summary", _bullets(o["summary"]), "", "### Why", o["why"].strip(), "",
+           "### Acceptance criteria", _criteria(o)]
     return "\n".join(out) + "\n"

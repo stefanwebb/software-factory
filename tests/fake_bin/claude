@@ -5,6 +5,7 @@ Behaviour comes from $FAKE_CLAUDE_DIR/scenario.json: for each role, a list of
 outputs consumed one per call (the last one repeats). Keys starting with `_`
 control the fake: _action (commit | bad | dirty | leak | none), _sleep, _fail.
 `leak` commits the agents' login token, as a hostile builder might.
+_files ({path: contents}) makes the builder write those files too, next to feature.txt.
 Every call is logged to $FAKE_CLAUDE_DIR/calls.jsonl.
 """
 import json, os, subprocess, sys, time, uuid
@@ -86,11 +87,15 @@ def git(*a):
     subprocess.run(["git", *a], check=True, capture_output=True)
 
 action = out.pop("_action", None)
+files = out.pop("_files", {})
 if role == "builder" and action in ("commit", "bad", "dirty", "leak"):
     Path("feature.txt").write_text(("bad" if action == "bad" else "ok") + f" round {round_no} call {n}\n"
                                    + (os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "") if action == "leak" else ""))
+    for name, text in files.items():
+        Path(name).parent.mkdir(parents=True, exist_ok=True)
+        Path(name).write_text(text)
     if action != "dirty":
-        git("add", "feature.txt")
+        git("add", "feature.txt", *files)
         git("commit", "-q", "-m", f"feature round {round_no}")
 
 fail = out.pop("_fail", None)

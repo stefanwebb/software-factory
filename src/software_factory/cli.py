@@ -16,7 +16,8 @@ from importlib import resources
 from pathlib import Path
 
 from . import __version__, costs, roles
-from .config import MIN_WATCH_INTERVAL, Config, ConfigError, Paths, check_watch_interval, find_repo, load
+from .config import (MIN_WATCH_INTERVAL, Config, ConfigError, Paths, check_escalate_paths, check_watch_interval,
+                     find_repo, load)
 from .roles import ROLES
 from .sandbox import Sandbox
 
@@ -227,6 +228,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     except ConfigError as e:
         check("factory/config.toml", False, str(e))
         return 1
+    try:
+        patterns = check_escalate_paths(config.data.get("escalate_paths", []))
+        check("escalate_paths", True, f"{len(patterns)} pattern(s)" if patterns else "off (empty list)")
+    except ConfigError as e:
+        check("escalate_paths", False, str(e))
     claude = _out([config["claude"]["binary"], "--version"], repo)
     check("claude CLI", claude is not None, claude or "not found")
     check("gh authenticated", _out(["gh", "auth", "status"], repo) is not None)

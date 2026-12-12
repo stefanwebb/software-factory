@@ -50,9 +50,13 @@ async def delete_remote_branch(repo: Path, branch: str) -> None:
     await git(repo, "push", "origin", "--delete", branch, check=False)
 
 
-async def changed_files(worktree: Path, base: str) -> list[tuple[str, str]]:
-    """(status letter, original path) for each file the branch changes vs. the base."""
-    out = await git(worktree, "diff", "--name-status", f"origin/{base}...HEAD")
+async def changed_files(worktree: Path, base: str, *, renames: bool = True) -> list[tuple[str, str]]:
+    """(status letter, original path) for each file the branch changes vs. the base.
+
+    With renames=False a rename shows as a deletion of the old path plus an addition of the new one.
+    """
+    out = await git(worktree, "diff", "--name-status", *([] if renames else ["--no-renames"]),
+                    f"origin/{base}...HEAD")
     rows = []
     for line in out.splitlines():
         status, *paths = line.split("\t")
