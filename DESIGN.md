@@ -390,4 +390,5 @@ and the server-side notification covers the same case on the same machine.
   `tailscale serve <port>` (never `funnel`, never `--bg`) as a child it stops on exit; a port already served is
   left alone. The `Host` check then accepts exactly one more name, the machine's own tailnet name; the binding,
   `allow_remote` and the `Origin` check don't change. Any Tailscale failure prints one line and serving carries on
-  locally.
+  locally. With Funnel turned on anywhere in `tailscale serve status` it refuses to share, and the server refuses
+  any request carrying Tailscale's `Tailscale-Funnel-Request` header, so the page never reaches the public internet.

@@ -80,6 +80,8 @@ def create_app(target: Hub | Factory) -> FastAPI:
         if (host not in LOOPBACK and not (tailnet_host and host == tailnet_host)
                 and not getattr(app.state, "allow_remote", False)):
             return PlainTextResponse("forbidden host", status_code=403)
+        if "tailscale-funnel-request" in request.headers:  # Tailscale marks requests from the public internet
+            return PlainTextResponse("not served over Tailscale Funnel", status_code=403)
         if request.method not in ("GET", "HEAD", "OPTIONS"):
             origin = request.headers.get("origin")
             if origin and urlsplit(origin).netloc != request.headers.get("host"):

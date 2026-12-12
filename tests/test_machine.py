@@ -178,6 +178,8 @@ def test_serve_tailnet_leaves_an_existing_serve_alone(sandbox, monkeypatch, caps
     ("disconnected", "Tailscale isn't connected (BackendState: NeedsLogin)"),
     ("failing", "tailscale status failed: tailscale: failed to connect to local tailscaled"),
     ("serve-fails", "tailscale serve stopped at once: error: serve config denied"),
+    ("funnel:8799", "this machine has Tailscale Funnel turned on (public internet); turn it off to share"),
+    ("funnel:9000", "this machine has Tailscale Funnel turned on (public internet); turn it off to share"),
 ])
 def test_serve_tailnet_failures_only_print_a_line(sandbox, monkeypatch, capsys, tailscale, mode, reason):
     set_mode, calls = tailscale
@@ -193,6 +195,8 @@ def test_serve_tailnet_failures_only_print_a_line(sandbox, monkeypatch, capsys, 
         f"  tailnet: not shared: {reason}"]
     assert "ts.net" not in out and "warning" not in out
     assert started == [(None, False, None)]
+    if mode.startswith("funnel:"):  # with Funnel on, nothing is started either
+        assert calls() == [["status", "--json"], ["serve", "status", "--json"]]
 
 
 def test_serve_without_tailnet_never_calls_tailscale(sandbox, monkeypatch, capsys, tailscale):

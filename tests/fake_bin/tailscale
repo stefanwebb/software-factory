@@ -2,7 +2,8 @@
 """Stands in for `tailscale` ($FACTORY_TAILSCALE): records each call's arguments in $FAKE_TAILSCALE_LOG.
 
 $FAKE_TAILSCALE picks the mode: unset is connected with nothing served; `disconnected`; `serving:<port>`
-(something already serves that port); `failing` (every call fails); `serve-fails` (`serve <port>` fails at once).
+(something already serves that port); `funnel:<port>` (the same, with Funnel on); `failing` (every call
+fails); `serve-fails` (`serve <port>` fails at once).
 A started `serve <port>` runs until SIGTERM, then records ["stopped"].
 """
 import json, os, signal, sys, time
@@ -22,9 +23,12 @@ if args == ["status", "--json"]:
     state = "NeedsLogin" if mode == "disconnected" else "Running"
     print(json.dumps({"BackendState": state, "Self": {"DNSName": "mac.tail1234.ts.net."}}))
 elif args == ["serve", "status", "--json"]:
-    if mode.startswith("serving:"):
+    if mode.startswith(("serving:", "funnel:")):
         port = mode.split(":", 1)[1]
-        print(json.dumps({"Web": {"mac.tail1234.ts.net:443": {"Handlers": {"/": {"Proxy": f"http://127.0.0.1:{port}"}}}}}))
+        status = {"Web": {"mac.tail1234.ts.net:443": {"Handlers": {"/": {"Proxy": f"http://127.0.0.1:{port}"}}}}}
+        if mode.startswith("funnel:"):
+            status["AllowFunnel"] = {"mac.tail1234.ts.net:443": True}
+        print(json.dumps(status))
     else:
         print("{}")
 elif len(args) == 2 and args[0] == "serve":

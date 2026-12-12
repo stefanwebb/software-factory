@@ -429,6 +429,8 @@ def test_server_allows_only_the_tailnet_name(sandbox):
                            headers={"host": name, "origin": "https://evil.example"}).status_code == 403
         assert client.get("/api/state", headers={"host": "evil.example"}).status_code == 403
         assert client.get("/api/state", headers={"host": "other.tail1234.ts.net"}).status_code == 403
+        # Tailscale marks what comes in over Funnel (the public internet); that is never served.
+        assert client.get("/", headers={"host": name, "tailscale-funnel-request": "?1"}).status_code == 403
 
 
 def test_tailnet_reads_which_ports_are_already_served():
@@ -440,6 +442,8 @@ def test_tailnet_reads_which_ports_are_already_served():
                       "9444": {"TCPForward": "[::1]:8005"}}}
     assert tailnet.served_ports(status) == {8765, 8001, 8003, 8004, 8005}
     assert tailnet.served_ports({}) == set()
+    assert not tailnet.funnel_on(status) and not tailnet.funnel_on({"AllowFunnel": {"mac:443": False}})
+    assert tailnet.funnel_on({"AllowFunnel": {"mac:443": True}})
 
 
 def test_page_load_refresh_reads_queue_without_starting_jobs(sandbox):

@@ -109,13 +109,25 @@ def served_ports(status: dict) -> set[int]:
     return {port for port in map(_port, targets) if port is not None}
 
 
+def funnel_on(status: dict) -> bool:
+    """Whether `tailscale serve status --json` has Funnel (the public internet) turned on anywhere."""
+    allow = status.get("AllowFunnel")
+    return isinstance(allow, dict) and any(allow.values())
+
+
 def is_served(binary: str, port: int) -> bool:
+    """Whether something already serves `port` on the tailnet. Funnel turned on refuses sharing altogether:
+    the page has no login, and the tailnet name is the one extra Host it would answer to."""
     out = _run(binary, "serve", "status", "--json")
     try:
         status = json.loads(out) if out.strip() else None
     except ValueError:
         status = None
-    return isinstance(status, dict) and port in served_ports(status)
+    if not isinstance(status, dict):
+        return False
+    if funnel_on(status):
+        raise Unavailable("this machine has Tailscale Funnel turned on (public internet); turn it off to share")
+    return port in served_ports(status)
 
 
 @dataclass

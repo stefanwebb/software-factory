@@ -124,7 +124,8 @@ flowchart TB
     requests that change state unless they're JSON from the page's own origin,
     so other websites can't drive it. With `factory serve --tailnet` the
     `Host` check accepts one more name, the machine's own tailnet name, and
-    nothing else.
+    nothing else. It won't share while Tailscale Funnel is on, and it refuses any
+    request Tailscale marks as coming over Funnel (from the public internet).
   </Accordion>
 </AccordionGroup>
 

@@ -307,7 +307,9 @@ It runs `tailscale serve <port>` while the server is up and prints the address,
 - The server still binds to `127.0.0.1`. Tailscale forwards requests to it, and
   the `Host` check accepts exactly one extra name, this machine's tailnet name.
   Writes still have to come from the page's own origin.
-- It never uses `tailscale funnel`, so the page isn't on the public internet.
+- It never uses `tailscale funnel`, and it refuses to share while Funnel is turned on on this machine (it prints
+  why). The server also refuses any request Tailscale marks as coming over Funnel, so the page stays off the public
+  internet.
 - When the server stops, the `tailscale serve` it started stops too. If
   something already serves that port, it's left alone, now and on exit.
 - Because the address is HTTPS, installing the app and its notifications work
