@@ -292,6 +292,22 @@ async def test_server_serves_job_files_and_run_logs(sandbox):
         assert r.status_code == 409 and "not approved" in r.json()["error"]
 
 
+async def test_terminate_falls_back_when_killpg_is_refused(monkeypatch):
+    import asyncio
+    import os
+
+    from software_factory import proc
+
+    child = await asyncio.create_subprocess_exec("sleep", "30", start_new_session=True)
+
+    def refused(pid, sig):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(os, "killpg", refused)
+    await proc.terminate(child, grace=5)
+    assert child.returncode is not None
+
+
 # ---- cli ------------------------------------------------------------------------
 
 
