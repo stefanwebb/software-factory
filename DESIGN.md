@@ -315,8 +315,15 @@ GitHub's new-issue page pre-filled with the title, a quoted body and the
 queue label. The server builds that link, capped at 8000 characters. The
 factory never calls `gh` for a suggestion: an agent's text would otherwise
 become a labelled issue, and so the factory's next job, with no human reading
-it first. Submitting GitHub's page is that human step. Follow-ups are read
-from output that `_agent` has already redacted, and a replay records none.
+it first. Submitting GitHub's page is that human step. One click is a thin
+review, though, so the pre-filled body starts with a hidden
+`<!-- software-factory:follow-up -->` marker. `issue_markdown` then gives the
+issue an "Agent-written" section in `issue.md`, and intake's prompt treats
+such issues as untrusted: it checks their claims, asks rather than guesses,
+and rejects changes to the factory's own guardrails unless the operator asked
+for them. The marker can only lower trust, so anyone may add it. Follow-ups
+are read from output that `_agent` has already redacted, and a replay records
+none.
 
 ## Guardrails
 
