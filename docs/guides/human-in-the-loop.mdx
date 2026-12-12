@@ -54,15 +54,19 @@ flowchart LR
 
     You can also give feedback on the PR on GitHub: a conversation comment, a
     submitted review, or inline review comments. On the next **Refresh queue**
-    or **Run queue**, everything you wrote since the factory's last PR comment
-    is quoted into one `feedback-<k>.md` and starts the same kind of round.
-    Only your own `gh` login is trusted: comments from anyone else, the issue's
-    author included, are ignored, as are pending (unsubmitted) reviews. Each
-    comment or review is used at most once. Feedback written while the job is
-    running is not read until it next stops, and by then the factory's own
-    comment on the PR usually comes after it, so write it again once the job
-    is waiting. When the round has been pushed, the factory replies on the PR
-    with the builder's log.
+    or **Run queue**, everything you wrote that no round has used yet is quoted
+    into one `feedback-<k>.md` and starts the same kind of round. "Yet" is
+    measured in GitHub's time from the job's `feedback_since`: when the PR was
+    opened, then the newest item the last PR feedback round used, or the
+    `### Factory: feedback round <n> started` comment the factory posts on the
+    PR when you start a round from the UI (anything older is covered by what
+    you typed there). Only your own `gh` login is trusted: comments from anyone
+    else, the issue's author included, are ignored, as are pending
+    (unsubmitted) reviews. Each comment or review is used at most once.
+    Feedback written while the job is running isn't lost: it waits until the
+    job stops, then starts a round on the next refresh, even though the
+    factory has commented on the PR since. When the round has been pushed, the
+    factory replies on the PR with the builder's log.
   </Accordion>
   <Accordion title="Merge: land an approved PR" icon="code-merge">
     Asks for confirmation, then moves the job to `merging`. The factory
@@ -74,6 +78,14 @@ flowchart LR
     the job comes back to `approved` for you to press Merge again (with
     auto-merge on, it merges by itself). A second conflict, or a failing gate,
     sends the job to `needs-human` with the details.
+
+    If you've left PR feedback that no round has used yet, Merge is refused
+    and changes nothing: the message lists who wrote each item, what kind it
+    is and when, and the next queue refresh starts a round for it. Feedback
+    that arrives after you press Merge (or while an auto-merge runs) is
+    checked once more after the gate and before anything is pushed. If there
+    is any, the job doesn't merge but goes straight into a feedback round, and
+    merges only after a later approval finds nothing new.
 
     Merging the PR yourself on GitHub works too: the next queue refresh marks
     the job merged.

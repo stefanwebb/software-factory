@@ -76,6 +76,14 @@ change. The important fields:
   `review:<id>`, `inline:<id>`) already turned into feedback. They never start
   another round.
 </ResponseField>
+<ResponseField name="feedback_since" type="string | null">
+  A GitHub timestamp: PR feedback written at or after it, and not in
+  `pr_feedback_seen`, is pending. Set to the PR's creation time when the PR is
+  opened, to the newest used item's time when a round starts from PR feedback,
+  and to the time of the factory's round-start comment when a round starts
+  from the UI. Jobs from before it existed have none, and fall back to the
+  factory's last PR comment as the cutoff.
+</ResponseField>
 <ResponseField name="pr_feedback_reply_round" type="number | null">
   The round started from PR feedback whose reply comment hasn't been posted
   yet. Cleared once the round is pushed.

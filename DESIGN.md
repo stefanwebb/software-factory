@@ -152,11 +152,22 @@ approver's question on the PR and labels `factory:needs-human`. From either
 state, feedback in the UI starts another round with a fresh round budget, and
 reject closes the PR and removes the labels. Feedback can also be left on the
 PR: on the next queue refresh, comments, submitted reviews and inline review
-comments by the operator's `gh` login that are newer than the factory's last
-PR comment become one `feedback-<k>.md` and start the same round. Each item's
-id is recorded in `pr_feedback_seen`, so none starts two rounds, and once the
-round is pushed the builder's log is posted back on the PR. Feedback written
-while a job runs is read when it next stops. A PR merged on GitHub at any
+comments by the operator's `gh` login that are pending become one
+`feedback-<k>.md` and start the same round. Pending means written at or after
+the job's `feedback_since` and not yet in `pr_feedback_seen`. `feedback_since`
+is always a GitHub time, never the orchestrator's clock: the PR's `createdAt`
+when it is opened, the newest consumed item's time when a round starts from PR
+feedback, and the time of a `### Factory: feedback round <n> started` comment
+the factory posts when a round starts from the UI. The cutoff is inclusive so a
+same-second comment is never lost; `pr_feedback_seen` keeps any item from
+starting two rounds. Feedback written while a job runs is therefore picked up
+when it next stops, although the factory has commented since. Jobs from before
+`feedback_since` use the factory's last PR comment as the cutoff. Pending
+feedback also holds back a merge: the Merge button refuses (409, listing who
+wrote what and when), and `merging` checks again after the merge gate and
+before pushing, starting a feedback round in place of the merge if there is
+any. Once a PR feedback round is pushed, the builder's log is posted back on
+the PR. A PR merged on GitHub at any
 point ends its job on the next queue refresh; a PR closed without merging
 ends it as `rejected`, without commenting.
 

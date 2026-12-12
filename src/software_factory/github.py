@@ -85,7 +85,7 @@ class GitHub:
         return {"number": int(url.rstrip("/").rsplit("/", 1)[1]), "url": url}
 
     async def pr(self, number: int) -> dict:
-        return await self._json("pr", "view", str(number), "--json", "number,url,state,isDraft,body")
+        return await self._json("pr", "view", str(number), "--json", "number,url,state,isDraft,body,createdAt")
 
     async def edit_pr_body(self, number: int, body: str) -> None:
         await self._gh("pr", "edit", str(number), "--body-file", "-", input=body)
@@ -166,23 +166,33 @@ def _time(stamp: str) -> datetime:
 
 
 def pr_feedback(comments: list[dict], reviews: list[dict], inline: list[dict], operator: str,
-                seen: set[str] | list[str]) -> list[dict]:
-    """The operator's PR comments, reviews and inline comments since the factory's last comment (a marker comment
-    by the operator), oldest first.
+                seen: set[str] | list[str], *, since: str | None = None) -> list[dict]:
+    """The operator's PR comments, reviews and inline comments that count as new feedback, oldest first.
 
-    Takes the REST shapes `pr_comments`, `pr_reviews` and `pr_review_comments` return. An item whose key is
-    in `seen` was already turned into feedback and is never returned again.
+    With `since` (a GitHub time: the job's `feedback_since`), an item counts when it was written at or after it.
+    Without it (a job from before `feedback_since`), an item counts when it is newer than the factory's last
+    comment (a marker comment by the operator). Takes the REST shapes `pr_comments`, `pr_reviews` and
+    `pr_review_comments` return. An item whose key is in `seen` was already turned into feedback and is never
+    returned again.
     """
-    marks = [_time(c["created_at"]) for c in comments
-             if (c.get("user") or {}).get("login") == operator and (c.get("body") or "").startswith(MARKER)]
-    cutoff = max(marks, default=None)
+    if since is not None:
+        def too_old(at: str) -> bool:
+            return _time(at) < _time(since)
+    else:
+        marks = [_time(c["created_at"]) for c in comments
+                 if (c.get("user") or {}).get("login") == operator and (c.get("body") or "").startswith(MARKER)]
+        cutoff = max(marks, default=None)
+
+        def too_old(at: str) -> bool:
+            return cutoff is not None and _time(at) <= cutoff
+
     by_id = {r["id"]: r for r in reviews}
     items: list[dict] = []
 
     def add(key: str, kind: str, item: dict, at: str, state=None, path=None, line=None) -> None:
         body = item.get("body") or ""
         if ((item.get("user") or {}).get("login") != operator or body.startswith(MARKER) or key in seen
-                or (cutoff is not None and _time(at) <= cutoff)):
+                or too_old(at)):
             return
         items.append({"key": key, "kind": kind, "login": operator, "at": at, "body": body, "state": state,
                       "path": path, "line": line})
@@ -199,6 +209,21 @@ def pr_feedback(comments: list[dict], reviews: list[dict], inline: list[dict], o
         add(f"inline:{c['id']}", "inline", c, review.get("submitted_at") or c["created_at"],
             path=c.get("path"), line=c.get("line"))
     return sorted(items, key=lambda i: _time(i["at"]))
+
+
+def describe_feedback(items: list[dict], limit: int = 3) -> str:
+    """Who wrote each feedback item, what kind it is and when (never the bodies), for a refusal message."""
+    def one(i: dict) -> str:
+        if i["kind"] == "review":
+            kind = f"review ({i['state']})"
+        elif i["kind"] == "inline":
+            kind = f"inline comment on {i['path']}" + (f":{i['line']}" if i["line"] is not None else "")
+        else:
+            kind = "comment"
+        return f"@{i['login']} {kind} at {i['at']}"
+
+    text = ", ".join(one(i) for i in items[:limit])
+    return text + (f" and {len(items) - limit} more" if len(items) > limit else "")
 
 
 def pr_feedback_markdown(items: list[dict], k: int, pr: int, operator: str, stage: str) -> str:

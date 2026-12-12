@@ -104,13 +104,14 @@ elif group == "pr":
         url = f"https://github.com/acme/demo/pull/{number}"
         state["prs"][str(number)] = {"number": number, "url": url, "state": "OPEN", "isDraft": "--draft" in args,
                                      "head": opt("--head"), "base": opt("--base"), "title": opt("--title"),
-                                     "body": body(), "comments": [], "reviews": [], "review_comments": []}
+                                     "body": body(), "createdAt": stamp(), "comments": [], "reviews": [],
+                                     "review_comments": []}
         save()
         print(url)
     else:
         pr = state["prs"][args[2]]
         if cmd == "view":
-            out({k: pr[k] for k in ("number", "url", "state", "isDraft", "body")})
+            out({k: pr[k] for k in ("number", "url", "state", "isDraft", "body", "createdAt")})
         elif cmd == "edit":
             pr["body"] = body()
             pr["edits"] = pr.get("edits", 0) + 1
