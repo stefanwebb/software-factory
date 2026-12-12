@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import subprocess
 from importlib import resources
 from pathlib import Path
@@ -248,6 +249,21 @@ def test_the_page_can_be_installed_as_an_app(sandbox):
         assert "The factory isn't running" in offline.text and "<code id=\"cmd\">factory serve</code>" in offline.text
         # Shown from the cache while the server is down, so it must not need anything else from the server.
         assert "<link" not in offline.text and "src=" not in offline.text and "/api/ping" in offline.text
+
+
+def test_page_keeps_every_view_and_call_inside_a_repository():
+    js = STATIC.joinpath("app.js").read_text()
+    # Calls about jobs, issues, follow-ups and the queue go through repoPath(); only the machine's routes are spelled out.
+    assert set(re.findall(r'[`"](/api/[a-z/]*)', js)) == {"/api/repos/", "/api/repos/sync", "/api/events"}
+    # The dependency graph is a view of one repository, like its board, its jobs and its denials.
+    assert r"(?:\/(job)\/([^/]+)|\/(graph|denials))?$/" in js
+    assert "S.deps = r ? r.deps : NO_DEPS;" in js
+    assert not re.search(r'[`"]#/(job|graph|denials)', js)
+    # The repository tabs and the Board | Graph toggle share the bar under the top bar.
+    index = STATIC.joinpath("index.html").read_text()
+    bar = index[index.index('<div class="subbar"'):]
+    bar = bar[:bar.index("</div>")]
+    assert 'id="repos"' in bar and 'data-view="board"' in bar and 'data-view="graph"' in bar
 
 
 def test_page_script_registers_the_worker_and_notifies():

@@ -17,11 +17,6 @@
       <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><path d="M8 24V14l5.5 4v-4l5.5 4V8h5v16z"/></svg>
       <h1>Software factory</h1>
     </a>
-    <nav class="repos" id="repos" aria-label="Repositories"></nav>
-    <nav class="view-toggle" aria-label="View">
-      <a href="#/" data-view="board">Board</a>
-      <a href="#/graph" data-view="graph">Graph</a>
-    </nav>
     <div class="stats" id="stats"></div>
     <div class="top-actions">
       <span class="conn" id="conn" title="Connection to the factory server"><i></i></span>
@@ -35,6 +30,14 @@
       <button id="run-queue" class="primary">Run queue</button>
     </div>
   </header>
+
+  <div class="subbar" id="subbar" hidden>
+    <nav class="repos" id="repos" aria-label="Repositories"></nav>
+    <nav class="view-toggle" aria-label="View">
+      <a href="#/" data-view="board">Board</a>
+      <a href="#/graph" data-view="graph">Graph</a>
+    </nav>
+  </div>
 
   <div class="down" id="down" role="status" hidden>
     Not connected: the factory server on this computer isn't answering. Start it with <code>factory serve</code>;

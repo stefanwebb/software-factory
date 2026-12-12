@@ -19,7 +19,7 @@ factory serve --repo ../other   # put another repository on the list first
 
 ## Repositories
 
-The top bar lists the repositories the server serves. The page shows one at a
+A bar under the top bar lists the repositories the server serves. The page shows one at a
 time: click a name to switch. Each name carries a count of that repository's
 jobs waiting on you, so you can see what needs you elsewhere without
 switching, and the window's title shows the total. The page remembers the
@@ -38,13 +38,15 @@ away; `factory remove` takes it off.
 ```mermaid title="The page"
 flowchart LR
     subgraph top["Top bar"]
-        repos["Repositories"]
-        toggle["Board · Graph"]
         stats["Slots · waiting · tokens · spend"]
         bell["Notify me"]
         den["Denials"]
         rq["Refresh queue"]
         run["Run queue"]
+    end
+    subgraph sub["Under it"]
+        repos["Repositories"]
+        toggle["Board · Graph"]
     end
     subgraph board["Board (front page)"]
         queue["Queue · label factory"]
@@ -70,7 +72,7 @@ flowchart LR
 ```
 
 The front page has two views of the selected repository, switched with the
-**Board | Graph** control in the top bar: the board at `#/r/<repo>` and the
+**Board | Graph** control under the top bar: the board at `#/r/<repo>` and the
 [dependency graph](#graph) at `#/r/<repo>/graph`. Each has its own address, so
 Back and reload keep the view. The page remembers your last choice in the
 browser (`localStorage`): opening it with no address after the `#` shows that
@@ -91,9 +93,12 @@ Back button all return there. The logo always goes to the board.
   rejects jobs whose PR was closed without merging, and starts a round for new feedback you left on a waiting job's PR.
   The page does this by itself each time you open or reload it; the button does it again on demand. A refresh never
   starts a queued issue.
-- **Board | Graph**: switches the front page between the board and the [dependency graph](#graph).
 - **Denials**: opens the [Denials](#denials) page (`#/r/<repo>/denials`).
 - **Run queue**: drains the queue, keeping `concurrency` jobs running until nothing is left to start.
+
+The bar under the top bar holds the
+[repositories](#repositories) on the left and, on the right, **Board | Graph**, which switches the front page
+between the board and the [dependency graph](#graph).
 
 ### Board
 

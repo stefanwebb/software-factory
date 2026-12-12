@@ -176,9 +176,10 @@ function showRepo(name) {
   S.queueLoad = r ? r.queueLoad : "idle";
 }
 
-// The switcher in the top bar, and everything that counts what is waiting across repositories.
+// The switcher under the top bar, and everything that counts what is waiting across repositories.
 function renderRepos() {
   let total = 0;
+  $("subbar").hidden = !S.order.length;
   fill($("repos"), S.order.map((name) => {
     const r = S.repos[name];
     const n = waitingIn(r);
