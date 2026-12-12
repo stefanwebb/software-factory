@@ -478,6 +478,40 @@ def test_static_js_has_no_inner_html():
             assert bad not in js, f"{f.name} uses {bad}"
 
 
+def test_app_js_has_suggested_column_without_inner_html():
+    import re
+    from importlib import resources
+    js = resources.files("software_factory").joinpath("static/app.js").read_text()
+    columns = js[js.index("const COLUMNS = ["):]
+    columns = columns[:columns.index("];")]
+    assert re.findall(r'key: "(\w+)"', columns) == ["queue", "running", "waiting", "suggested", "done"]
+    assert '{ key: "suggested", title: "Suggested next steps", empty: "No suggestions." }' in columns
+    card = js[js.index("function suggestionCard("):]
+    card = card[:card.index("\n}\n")]
+    assert "window.open(f.file_url" in card and "innerHTML" not in card
+
+
+def test_follow_up_link_truncates():
+    from urllib.parse import parse_qs, urlsplit
+
+    from software_factory import followups
+    job = {"id": "007-x", "issue": 7, "issue_url": "https://github.com/acme/demo/issues/7", "pr": None,
+           "pr_url": None, "round": 1, "follow_ups": []}
+    followups.record(job, {"id": "03-builder"}, "builder",
+                     [{"title": "Long one", "body": "word " * 4000}, {"title": "Short one", "body": "Just this."}])
+    long_item, short_item = job["follow_ups"]
+    assert len(long_item["body"]) > 19_000
+
+    url = followups.issue_link(job, long_item, "factory")
+    assert len(url) <= followups.MAX_URL
+    body = parse_qs(urlsplit(url).query)["body"][0]
+    assert "runcated" in body and "factory/jobs/007-x/follow-ups.md" in body and "> word word" in body
+
+    short = parse_qs(urlsplit(followups.issue_link(job, short_item, "factory")).query)["body"][0]
+    assert "runcated" not in short and "follow-ups.md" not in short and short.endswith("> Just this.")
+    assert "Pull request" not in short
+
+
 def test_graph_layout_columns_and_strip():
     import shutil
     from importlib import resources

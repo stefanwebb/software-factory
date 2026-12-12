@@ -124,6 +124,9 @@ class ReplayFactory(Factory):
     async def _merge(self, job: dict) -> None:
         raise Refused("a replay never merges")
 
+    def _record_follow_ups(self, job: dict, run: dict, role: str, items: list) -> None:
+        pass  # a replay's suggestions would repeat the original's; nothing to file
+
     async def _cleanup(self, job: dict) -> None:
         if self.worktree_created:
             await super()._cleanup(job)

@@ -15,6 +15,8 @@ _no_output makes a successful run end with no structured output (and no Structur
 _output is used verbatim as the structured output, without the role's defaults. It may be any JSON;
 the StructuredOutput tool_use is sent only when it is an object.
 _files ({path: contents}) makes the builder write those files too, next to feature.txt.
+Builder, reviewer and approver outputs default to `"follow_ups": []`; set `follow_ups` in an entry to a list of
+{title, body} objects to return suggested follow-ups, as with any other field.
 _denials is a list of permission_denials entries ({tool_name, tool_use_id, tool_input}) for the
 result event; `{token}` anywhere in them becomes $CLAUDE_CODE_OAUTH_TOKEN. So does `{token}` in any
 string of the structured output, as an agent that read its own login might write it.
@@ -86,10 +88,12 @@ defaults = {
                     "spec": "## Goal\nAdd feature.txt.\n\n## Acceptance criteria\n1. feature.txt exists."},
     "builder": {"status": "READY", "summary": ["Added feature.txt"], "changes": "- feature.txt",
                 "acceptance": [{"criterion": "feature.txt exists", "met": True, "evidence": "ls"}],
-                "validation": "bash factory/checks.sh: pass", "log": "Built it.", "blocked": "", "_action": "commit"},
-    "reviewer": {"verdict": "PASS", "summary": ["Looks right"], "findings": [], "notes": ""},
+                "validation": "bash factory/checks.sh: pass", "log": "Built it.", "blocked": "", "follow_ups": [],
+                "_action": "commit"},
+    "reviewer": {"verdict": "PASS", "summary": ["Looks right"], "findings": [], "notes": "", "follow_ups": []},
     "approver": {"decision": "APPROVE", "summary": ["All criteria met"], "why": "Fine.",
-                 "criteria": [{"criterion": "feature.txt exists", "met": True, "how": "read it"}], "for_human": ""},
+                 "criteria": [{"criterion": "feature.txt exists", "met": True, "how": "read it"}], "for_human": "",
+                 "follow_ups": []},
 }
 key = "reviewer" if role.startswith("reviewer-") else role
 entries = scenario.get(role) or scenario.get(key) or [{}]
