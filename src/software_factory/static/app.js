@@ -16,6 +16,7 @@ const S = {
   lastSeq: -1,
   file: null,
   actionKey: null,
+  queueLoad: "idle",  // idle | loading | failed | ok: the last queue refresh from GitHub
 };
 
 // ---- helpers -----------------------------------------------------------------
@@ -182,7 +183,9 @@ function renderBoard() {
     group("Waiting on you", waiting, waiting.length ? waiting.map(jobCard) : h("div", { class: "fine" }, "Nothing waiting.")),
     group(`Queue · label “${S.state ? S.state.config.labels.queue : "factory"}”`, queued,
       queued.length ? queued.map(issueRow)
-        : h("div", { class: "fine" }, S.state && S.state.issues_at ? "No new issues." : "Press Refresh queue to load issues.")),
+        : h("div", { class: "fine" }, S.state && S.state.issues_at ? "No new issues."
+          : S.queueLoad === "failed" ? "Couldn't load issues. Press Refresh queue to try again."
+          : "Loading issues from GitHub…")),
     done.length ? group("Done", done, done.slice(0, 30).map(jobCard)) : null,
   ].filter(Boolean));
   board.scrollTop = scroll;
@@ -572,9 +575,20 @@ $("run-queue").addEventListener("click", (e) => act(e.currentTarget, async () =>
   await api("POST", "/api/queue/run");  // the event stream carries the new state
   toast("Draining the queue.", "info");
 }));
-$("refresh").addEventListener("click", (e) => act(e.currentTarget, async () => {
-  await api("POST", "/api/queue/refresh");
-}));
+async function refreshQueue() {
+  S.queueLoad = "loading";
+  renderBoard();
+  try {
+    await api("POST", "/api/queue/refresh");  // the event stream carries the new issues
+    S.queueLoad = "ok";
+  } catch (e) {
+    S.queueLoad = "failed";
+    renderBoard();
+    throw e;
+  }
+}
+
+$("refresh").addEventListener("click", (e) => act(e.currentTarget, refreshQueue));
 
 setInterval(() => {
   document.querySelectorAll(".elapsed").forEach((el) => {
@@ -583,3 +597,4 @@ setInterval(() => {
 }, 1000);
 
 connect();
+act($("refresh"), refreshQueue);  // load the queue from GitHub on every page load (not on reconnects)
