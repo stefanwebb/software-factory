@@ -353,7 +353,7 @@ class Factory:
         for i in self.issues:
             if i["number"] == number:
                 i["job"], i["blocked"] = job["id"], None
-        self._publish_issues()
+        self._publish_issues()  # the issue has left the queue; without this the page shows it until a refresh
         self._start(job)
         return job
 
