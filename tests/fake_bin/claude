@@ -21,7 +21,7 @@ string of the structured output, as an agent that read its own login might write
 A successful run sends its output as a StructuredOutput tool_use before the result, as the real CLI does.
 Every call is logged to $FAKE_CLAUDE_DIR/calls.jsonl.
 """
-import json, os, subprocess, sys, time, uuid
+import fcntl, json, os, subprocess, sys, time, uuid
 from pathlib import Path
 
 args = sys.argv[1:]
@@ -42,7 +42,18 @@ if "--disallowedTools" in args:
             break
         disallowed.append(a)
 
+def update(name, change):
+    """Read, change and rewrite a JSON file in $FAKE_CLAUDE_DIR under a lock: agents (reviewers) run at once."""
+    path = root / name
+    with (root / "state.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = json.loads(path.read_text()) if path.exists() else {}
+        result = change(data)
+        path.write_text(json.dumps(data))
+    return result
+
 with (root / "calls.jsonl").open("a") as f:
+    fcntl.flock(f, fcntl.LOCK_EX)  # a long line written by two agents at once could interleave
     f.write(json.dumps({"role": role, "session": session, "resume": bool(resume), "model": model,
                         "cwd": os.getcwd(), "prompt": prompt, "allowed": allowed, "disallowed": disallowed,
                         "mode": opt("--permission-mode"), "setting_sources": opt("--setting-sources"),
@@ -54,11 +65,12 @@ with (root / "calls.jsonl").open("a") as f:
                         "agents": json.loads(opt("--agents") or "{}")}) + "\n")
 
 scenario = json.loads((root / "scenario.json").read_text()) if (root / "scenario.json").exists() else {}
-counts_path = root / "counts.json"
-counts = json.loads(counts_path.read_text()) if counts_path.exists() else {}
-n = counts.get(role, 0)
-counts[role] = n + 1
-counts_path.write_text(json.dumps(counts))
+def count(counts):
+    n = counts.get(role, 0)
+    counts[role] = n + 1
+    return n
+
+n = update("counts.json", count)
 
 round_no, base = 1, "main"
 for line in prompt.splitlines():
@@ -131,12 +143,12 @@ if "_output" in entry:
 out = json.loads(json.dumps(out).replace("{token}", os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")))
 usage_now = {"inputTokens": 100, "outputTokens": 50, "cacheReadInputTokens": 1000,
              "cacheCreationInputTokens": 500, "costUSD": 0.01}
-sessions_path = root / "sessions.json"
-sessions = json.loads(sessions_path.read_text()) if sessions_path.exists() else {}
-prev = sessions.get(session, {k: 0 for k in usage_now})
-cumulative = {k: prev[k] + usage_now[k] for k in usage_now}
-sessions[session] = cumulative
-sessions_path.write_text(json.dumps(sessions))
+def add_usage(sessions):
+    prev = sessions.get(session, {k: 0 for k in usage_now})
+    sessions[session] = {k: prev[k] + usage_now[k] for k in usage_now}
+    return sessions[session]
+
+cumulative = update("sessions.json", add_usage)
 full_model = {"haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5",
               "fable": "claude-fable-5-2"}.get(model, model)
 result = {"type": "result", "subtype": "error_during_execution" if fail else "success", "is_error": bool(fail),
