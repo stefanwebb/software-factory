@@ -1,8 +1,8 @@
 """The orchestrator: drives every job through the pipeline.
 
     intake → spec → build → gate → review → approve → (merging) → merged
-                     ▲        │FAIL     │CHANGES
-                     └────────┴─────────┘   at most `max_rounds` rounds
+                     ▲        │FAIL     │CHANGES           │conflict (once)
+                     └────────┴─────────┴──────────────────┘   at most `max_rounds` rounds
 
 Each agent step is one headless `claude -p` run (see claude.py), inside the
 sandbox runtime when [sandbox] is on (see sandbox.py). The gate, pushing, the
@@ -34,6 +34,20 @@ from .store import RUNNING, TERMINAL, WAITING, Refused, Store, cancel, move, nex
 log = logging.getLogger("software_factory")
 
 PORT_OFFSETS = {"builder": 0, "reviewer-ux": 1, "reviewer-ui": 2}
+
+
+def _conflict_reason(reason: dict) -> dict | None:
+    """The merge-conflict build reason behind `reason` (itself, or a fixup's previous), if any."""
+    if reason.get("kind") == "conflict":
+        return reason
+    previous = reason.get("previous") or {}
+    return previous if previous.get("kind") == "conflict" else None
+
+
+def _conflict_md(c: dict) -> str:
+    """A conflict's paths as bullets, then git's output fenced."""
+    paths = "".join(f"- {p}\n" for p in c["paths"])
+    return (f"Conflicting paths:\n\n{paths}\n" if paths else "") + f"```\n{c['output']}\n```"
 
 
 def verdict_of(path: Path) -> str | None:
@@ -420,9 +434,20 @@ class Factory:
         if kind == "feedback":
             return (f"Build round {n}: a human gave feedback after the job stopped. Read {reason['file']} in the "
                     "job folder, and decision.md for context. Address the feedback, run the checks, commit.")
+        if kind == "conflict":
+            base, paths = reason["base"], "\n".join(f"- {p}" for p in reason["paths"])
+            return (f"Build round {n}: merge conflict. The job branch conflicts with origin/{base} in:\n{paths}\n"
+                    f"Run `git merge origin/{base}` (the ref is already fetched; you can't reach GitHub). Resolve "
+                    "every conflict so that both this job's change and the base's changes survive, run "
+                    "`bash factory/checks.sh`, then commit the merge (e.g. `git commit --no-edit`) and leave a "
+                    "clean tree. If the two sides can't both be kept without a human decision, report BLOCKED.")
         if kind == "fixup":
             problems = "\n".join(f"- {p}" for p in reason["problems"])
-            return (f"Build round {n}: the factory can't take your last turn yet:\n{problems}\n"
+            merge = ""
+            if c := _conflict_reason(reason):
+                merge = (f"This round merges origin/{c['base']} (conflicts in {', '.join(c['paths'])}). If that "
+                         "merge is unfinished, complete it: resolve the conflicts, `git add` them, commit.\n")
+            return (f"Build round {n}: the factory can't take your last turn yet:\n{problems}\n{merge}"
                     "Fix exactly this (commit your work on the job branch, leave a clean tree), then report again.")
         return (f"Build round {n}: you're resuming after the factory was interrupted. Check `git status` and "
                 "`git log` to see how far you got, then finish this round's work and commit.")
@@ -445,8 +470,9 @@ class Factory:
                 # The session couldn't be resumed (e.g. its transcript is gone): start a fresh builder.
                 session = job["builder_session"] = str(uuid.uuid4())
                 self.note(job, f"couldn't resume the builder session ({e}); starting a new one")
+                fresh = _conflict_reason(reason) or {"kind": "resume"}
                 out = await self._agent(job, "build", "builder", self.config.model("builder"),
-                                        self._build_task(job, {"kind": "resume"}), worktree, session)
+                                        self._build_task(job, fresh), worktree, session)
 
         entries = job.setdefault("build_log", {})
         entries[str(job["round"])] = out["log"].strip()
@@ -455,7 +481,10 @@ class Factory:
         job["build_summary"] = out["summary"]
 
         if out["status"] == "BLOCKED":
-            self._escalate(job, "The builder is blocked:\n\n" + (out["blocked"].strip() or "(no reason given)"))
+            why = "The builder is blocked:\n\n" + (out["blocked"].strip() or "(no reason given)")
+            if c := _conflict_reason(reason):
+                why += f"\n\nThis was the round to resolve a merge conflict with {c['base']}.\n\n" + _conflict_md(c)
+            self._escalate(job, why)
             await self._to_needs_human(job)
             return
 
@@ -566,8 +595,21 @@ class Factory:
             await self._mark_merged(job, "the PR was already merged")
             return
         conflict = await gitops.sync_with_base(worktree, job["base"])
+        if conflict and conflict.paths and not job.get("conflict_round_used"):
+            job["conflict_round_used"] = True
+            next_round(job)
+            job["round_limit"] = max(job["round_limit"], job["round"])
+            job["build_reason"] = {"kind": "conflict", "base": job["base"], "paths": conflict.paths,
+                                   "output": conflict.output.strip()[-3000:]}
+            move(job, "build")
+            shown = ", ".join(conflict.paths[:10]) + (", …" if len(conflict.paths) > 10 else "")
+            self.note(job, f"merge conflicts with {job['base']} in {shown}; "
+                           f"round {job['round']} for the builder to resolve it")
+            return
         if conflict:
-            self._escalate(job, f"The branch conflicts with {job['base']}:\n\n```\n{conflict.strip()[-3000:]}\n```")
+            again = "; the builder already had its conflict round" if conflict.paths else ""
+            self._escalate(job, f"The branch conflicts with {job['base']}{again}:\n\n"
+                                + _conflict_md({"paths": conflict.paths, "output": conflict.output.strip()[-3000:]}))
             await self._to_needs_human(job)
             return
         if await self._gate(job, merge=True) != "PASS":
@@ -644,6 +686,7 @@ class Factory:
         await self.gh.label_issue(job["issue"], remove=[labels["needs_human"] if job["stage"] == "needs-human"
                                                         else labels["approved"]])
         job["round_limit"] = job["round"] + self.config.max_rounds
+        job["conflict_round_used"] = False
         next_round(job)
         job["build_reason"] = {"kind": "feedback", "file": f"feedback-{k}.md"}
         move(job, "build")
@@ -657,6 +700,7 @@ class Factory:
             raise Refused(f"{job_id} has no PR to merge")
         login = await self.gh.login()
         await self.gh.label_issue(job["issue"], remove=[self.config.labels["approved"]])
+        job["conflict_round_used"] = False
         move(job, "merging")
         self.note(job, f"merge of PR #{job['pr']} requested by @{login}")
         self._start(job)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 from .proc import CommandError, run
@@ -61,14 +62,21 @@ async def changed_files(worktree: Path, base: str) -> list[tuple[str, str]]:
     return rows
 
 
-async def sync_with_base(worktree: Path, base: str) -> str | None:
-    """Merge the latest base into the branch. Returns the conflict output, or None."""
+@dataclass
+class Conflict:
+    output: str
+    paths: list[str]
+
+
+async def sync_with_base(worktree: Path, base: str) -> Conflict | None:
+    """Merge the latest base into the branch. Returns None, or the failed merge's output and unmerged paths."""
     await git(worktree, "fetch", "origin", base)
     try:
         await git(worktree, "merge", "--no-edit", f"origin/{base}")
     except CommandError as e:
+        unmerged = await git(worktree, "diff", "--name-only", "--diff-filter=U", check=False)
         await git(worktree, "merge", "--abort", check=False)
-        return e.output
+        return Conflict(e.output, sorted({line.strip() for line in unmerged.splitlines() if line.strip()}))
     return None
 
 
