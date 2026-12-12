@@ -31,7 +31,7 @@ from .gate import escalated_paths
 from .gate import gate as run_gate
 from .github import (MARKER, GitHub, _time, describe_feedback, issue_markdown, pr_feedback, pr_feedback_markdown,
                      replied_since_question)
-from .sandbox import Launch, Sandbox
+from .sandbox import REDACTED, Launch, Sandbox, redact, redact_data
 from .store import RUNNING, TERMINAL, WAITING, Refused, Store, cancel, move, next_round, now
 
 log = logging.getLogger("software_factory")
@@ -81,6 +81,7 @@ class Factory:
         self._background: set[asyncio.Task] = set()
         self.claude_bin = os.environ.get("FACTORY_CLAUDE") or config["claude"]["binary"]
         self.sandbox = Sandbox(config)
+        self.gh.secrets = self.sandbox.secrets
 
     # ---- state and events ---------------------------------------------------
 
@@ -300,7 +301,7 @@ class Factory:
             raise
         except Exception as e:  # noqa: BLE001 - every failure is shown on the job
             log.exception("%s failed in %s", job_id, job["stage"])
-            job["error"] = str(e) or type(e).__name__
+            job["error"] = redact(str(e) or type(e).__name__, self.sandbox.secrets())
             self.note(job, f"stopped in {job['stage']}: {job['error'][:300]}")
 
     def _header(self, job: dict, cwd: Path, role: str) -> str:
@@ -327,6 +328,19 @@ class Factory:
                            "not a bug to work around.")
         return "\n".join(lines) + "\n\n"
 
+    def _view(self, raw: dict) -> list[dict]:
+        """A run event's display items, with the agents' login token hidden (the raw log keeps it)."""
+        return redact_data(view(raw), self.sandbox.secrets())[0]
+
+    def _token_leak(self, job: dict, run: dict) -> None:
+        """A run's output held the agents' login token: record it and tell the operator. The job carries on."""
+        job.setdefault("token_leaks", []).append({"run": run["id"], "step": run["step"], "agent": run["agent"],
+                                                  "at": now()})
+        text = (f"run {run['id']} ({run['step']}, {run['agent']}): its output contained the agents' Claude login "
+                f"token, replaced with {REDACTED} everywhere. Revoke the token: claude setup-token, then factory token.")
+        self.note(job, text)
+        self.notice(f"{job['id']}: {text}")
+
     def _log_writer(self, job: dict, run: dict):
         path = self.job_dir(job) / run["log"]
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -336,7 +350,7 @@ class Factory:
             nonlocal seq
             with path.open("a") as f:
                 f.write(json.dumps(raw) + "\n")
-            items = view(raw)
+            items = self._view(raw)
             if items:
                 self.bus.publish({"type": "log", "job": job["id"], "run": run["id"], "seq": seq, "items": items})
             seq += 1
@@ -365,6 +379,7 @@ class Factory:
                          if r.get("session_id") == session and r.get("cumulative")), None)
         outcome = RunOutcome(session_id=session)
         emit = self._log_writer(job, run)
+        output, leaked = {}, False
         try:
             launch = await self._agent_launch(job, run, spec, cwd)
             emit({"type": "note", "text": f"$ {'srt … ' if launch else ''}claude -p --agent {role} --model {model} "
@@ -374,12 +389,14 @@ class Factory:
                             extra_args=self.config["claude"].get("extra_args", []), emit=emit,
                             procs=self.procs[job["id"]], outcome=outcome, previous_cumulative=previous,
                             launch=launch)
+            output, leaked = redact_data(outcome.output or {}, self.sandbox.secrets())
             run["status"] = "ok"
         except asyncio.CancelledError:
             run["status"] = "cancelled"
             raise
         except Exception as e:
-            run["status"], run["error"] = "error", str(e)
+            error = redact(str(e), self.sandbox.secrets())
+            run["status"], run["error"], leaked = "error", error, leaked or error != str(e)
             raise
         finally:
             run.update(ended=now(), usage=outcome.usage, cumulative=outcome.cumulative,
@@ -389,8 +406,10 @@ class Factory:
                                 for d in outcome.denials if isinstance(d, dict)])
             self.save(job)
             self.bus.publish({"type": "run", "job": job["id"], "run": run})
+            if leaked:
+                self._token_leak(job, run)
             await self._update_pr(job)
-        return outcome.output or {}
+        return output
 
     async def _agent_launch(self, job: dict, run: dict, spec: roles.AgentSpec, cwd: Path) -> Launch | None:
         if not self.sandbox.enabled:
@@ -419,7 +438,7 @@ class Factory:
             run["status"] = "cancelled"
             raise
         except Exception as e:
-            run["status"], run["error"] = "error", str(e)
+            run["status"], run["error"] = "error", redact(str(e), self.sandbox.secrets())
             raise
         finally:
             run["ended"] = now()
@@ -526,7 +545,8 @@ class Factory:
                     raise
                 # The session couldn't be resumed (e.g. its transcript is gone): start a fresh builder.
                 session = job["builder_session"] = str(uuid.uuid4())
-                self.note(job, f"couldn't resume the builder session ({e}); starting a new one")
+                self.note(job, f"couldn't resume the builder session "
+                               f"({redact(str(e), self.sandbox.secrets())}); starting a new one")
                 fresh = _conflict_reason(reason) or {"kind": "resume"}
                 out = await self._agent(job, "build", "builder", self.config.model("builder"),
                                         self._build_task(job, fresh), worktree, session)
@@ -982,7 +1002,7 @@ class Factory:
         if path.exists():
             for seq, line in enumerate(path.read_text().splitlines()):
                 try:
-                    items = view(json.loads(line))
+                    items = self._view(json.loads(line))
                 except json.JSONDecodeError:
                     continue
                 if items:
