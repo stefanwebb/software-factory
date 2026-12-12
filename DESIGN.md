@@ -16,7 +16,9 @@
 
 Stages: `intake → spec → build → gate → review → approve → (merging) → merged`,
 plus the waiting stages `needs-info`, `needs-human`, `approved`, `cancelled`
-and the terminal `rejected`. The legal moves are `TRANSITIONS` in `store.py`.
+and the terminal `rejected`. A merge conflict with the base sends `merging`
+back to `build` once, for the builder to resolve it. The legal moves are
+`TRANSITIONS` in `store.py`.
 
 ## Decisions
 
@@ -66,7 +68,7 @@ action is decided up front or by a classifier. Three layers:
    classifier approve or deny each action that isn't pre-approved; `dontAsk`
    denies it. Pre-approved in both: read-only tools, and for the builder,
    `Edit`/`Write` scoped to its worktree (`Edit(//abs/worktree/**)`), git
-   add/commit/restore/rm/mv, `checks.sh` and `builder_bash`.
+   add/commit/restore/rm/mv/merge, `checks.sh` and `builder_bash`.
 
 Denials are reported in `permission_denials` and shown on the run in the UI.
 Strict allowlists turned out to cost turns: agents tried shell one-liners,
@@ -142,6 +144,14 @@ approver's question on the PR and labels `factory:needs-human`. From either
 state, feedback in the UI starts another round with a fresh round budget, and
 reject closes the PR and removes the labels. A PR merged on GitHub at any
 point ends its job on the next queue refresh.
+
+When the sync with the base hits a merge conflict, the job doesn't go
+straight to a human: the builder gets one `conflict` round to merge
+`origin/<base>` and resolve it, and that round goes through gate, review and
+approve like any other. It runs even if the rounds are used up, but grants no
+more. A second conflict, a BLOCKED builder, or a failure with no rounds left
+goes to `needs-human`. Feedback or the Merge button give the job a fresh
+conflict round.
 
 **Restarts and failures.** Jobs in a running stage when the server stops are
 marked interrupted. A step that fails (agent error, budget cap, git refusal)

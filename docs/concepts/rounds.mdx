@@ -40,6 +40,7 @@ keeps it in `job.json` as `build_reason`:
 | `gate` | The gate failed | Read `round-<N>/checks.md` and `checks.log`, fix the cause, commit. |
 | `changes` | A reviewer asked for changes | Read every `review-*.md` in `round-<N>/` and address each finding in reviews whose verdict is CHANGES. |
 | `feedback` | You gave feedback | Read `feedback-<k>.md` (it overrides the spec and reviews) and `decision.md`. |
+| `conflict` | Merging hit a conflict with the base (once) | Run `git merge origin/<base>`, resolve the listed files keeping both sides' changes, run the checks, commit the merge. Report BLOCKED if both can't be kept. |
 | `fixup` | The builder left problems | Fix exactly these: wrong branch, uncommitted changes, no commits. |
 | `resume` | Interrupted mid-round | Check `git status` and `git log`, then finish this round. |
 
@@ -95,7 +96,9 @@ factory records only the part used by this run.
     product call. The question is posted on the PR.
   </Card>
   <Card title="Merging hits trouble" icon="code-merge">
-    The branch conflicts with the base, or the gate fails after syncing.
+    The gate fails after syncing, or the branch conflicts with the base again
+    after the builder's one `conflict` round. That round runs even when rounds
+    are used up, but grants no extra ones.
   </Card>
 </CardGroup>
 
