@@ -29,7 +29,8 @@ from .claude import AgentError, RunOutcome, run_agent, view
 from .config import Config, check_watch_interval
 from .gate import escalated_paths
 from .gate import gate as run_gate
-from .github import GitHub, issue_markdown, pr_feedback, pr_feedback_markdown, replied_since_question
+from .github import (GitHub, author_login, issue_markdown, pr_feedback, pr_feedback_markdown,
+                     replied_since_question)
 from .sandbox import Launch, Sandbox
 from .store import RUNNING, TERMINAL, WAITING, Refused, Store, cancel, move, next_round, now
 
@@ -164,7 +165,7 @@ class Factory:
         for i in sorted(issues, key=lambda i: i["number"]):
             job = self.store.by_issue(i["number"])
             self.issues.append({"number": i["number"], "title": i["title"], "url": i["url"],
-                                "author": i["author"]["login"], "job": job["id"] if job else None})
+                                "author": author_login(i), "job": job["id"] if job else None})
         self.issues_at = now()
         self.bus.publish({"type": "issues", "issues": self.issues, "issues_at": self.issues_at})
 

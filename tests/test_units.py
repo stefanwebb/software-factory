@@ -331,3 +331,47 @@ def test_resolve_watch(tmp_path):
     for bad in ("10", "abc", "45.5"):
         with pytest.raises(ConfigError):
             cli.resolve_watch(bad, on)
+
+
+# --- an author that GitHub no longer reports (#32) ---
+
+NO_AUTHOR_SHAPES = [{}, {"author": None}, {"author": {}}, {"author": {"login": ""}}, {"author": {"login": None}}]
+
+
+@pytest.mark.parametrize("item", NO_AUTHOR_SHAPES)
+def test_author_login_returns_none_when_github_reports_no_author(item):
+    assert github.author_login(item) is None
+
+
+def test_author_login_returns_the_login():
+    assert github.author_login({"author": {"login": "alice"}}) == "alice"
+    assert github.author_login({"author": {"login": "ghost"}}) == "ghost"
+
+
+@pytest.mark.parametrize("item", NO_AUTHOR_SHAPES)
+def test_an_authorless_comment_does_not_answer_the_factory(item):
+    issue = {"author": {"login": "alice"},
+             "comments": [{"author": {"login": "operator"}, "body": github.MARKER + "\nWhy?"},
+                          {**item, "body": "Because.", "createdAt": "2026-01-01T00:00:01Z"}]}
+    assert github.replied_since_question(issue, "operator") is False
+    assert github.replied_since_question({**issue, "comments": issue["comments"][::2]}, "operator") is False
+
+
+@pytest.mark.parametrize("item", NO_AUTHOR_SHAPES)
+def test_issue_markdown_leaves_an_authorless_comment_out(item):
+    issue = {"number": 3, "title": "Add it", "url": "https://github.com/acme/demo/issues/3",
+             "body": "Please add it.", "author": {"login": "alice"},
+             "comments": [{**item, "body": "hidden text", "createdAt": "2026-01-01T00:00:01Z"}]}
+    md = github.issue_markdown(issue, "operator")
+    assert "hidden text" not in md and "Opened by @alice." in md
+
+
+@pytest.mark.parametrize("item", NO_AUTHOR_SHAPES)
+def test_issue_markdown_says_the_author_account_was_deleted(item):
+    issue = {"number": 4, "title": "Gone", "url": "https://github.com/acme/demo/issues/4",
+             "body": "Old request.", **item,
+             "comments": [{"author": {"login": "operator"}, "body": "Keeping this.", "createdAt": "2026-01-01T00:00:01Z"},
+                          {"body": "from a stranger", "createdAt": "2026-01-01T00:00:02Z"}]}
+    md = github.issue_markdown(issue, "operator")
+    assert "deleted" in md.lower() and "keeping this" in md.lower()
+    assert "from a stranger" not in md and "Opened by @" not in md

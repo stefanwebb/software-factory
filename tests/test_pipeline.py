@@ -1031,3 +1031,31 @@ async def test_pr_closed_on_github_rejects_the_job(sandbox):
         assert not {"factory", "factory:approved"} & set(gh["issues"][str(n)]["labels"])
     assert "factory/" not in branches
     assert all(gh["prs"][str(j["pr"])]["comments"] == state["prs"][str(j["pr"])]["comments"] for j in (job, stuck))
+
+
+async def test_an_authorless_comment_does_not_stop_the_job(sandbox):
+    sandbox.add_issue(31, "Delete the stale flag")
+    state = sandbox.gh()
+    state["issues"]["31"]["comments"].append({"author": None, "body": "from a deleted account",
+                                              "createdAt": "2026-01-01T00:00:01Z"})
+    sandbox.gh_state.write_text(json.dumps(state))
+    sandbox.scenario(intake=[{"decision": "ACCEPT"}], build=[{"summary": "Removed it."}],
+                     gate={"passed": True}, reviewer={"decision": "APPROVE"})
+    f = sandbox.factory()
+    job = await f.run_issue(31)
+    await settle(f)
+    issue_md = (f.job_dir(job) / "issue.md").read_text()
+    assert "from a deleted account" not in issue_md
+    assert job["stage"] != "failed"
+
+
+async def test_a_queue_issue_whose_author_was_deleted_is_still_listed(sandbox):
+    sandbox.add_issue(32, "Still queued")
+    state = sandbox.gh()
+    state["issues"]["32"]["author"] = None
+    sandbox.gh_state.write_text(json.dumps(state))
+    f = sandbox.factory()
+    await f.refresh_issues()
+    await settle(f)
+    assert [i["number"] for i in f.issues] == [32]
+    assert f.issues[0]["author"] is None

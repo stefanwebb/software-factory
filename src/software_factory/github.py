@@ -121,26 +121,39 @@ def is_factory_comment(comment: dict) -> bool:
     return comment["body"].startswith(MARKER)
 
 
+def author_login(item: dict) -> str | None:
+    """The login that wrote an issue, a comment or a PR item, or None when GitHub reports no author.
+
+    Content from a deleted account arrives with no `author`, a null author, or an empty login; `gh` does not
+    normalise these, so nothing here may index into them.
+    """
+    author = item.get("author")
+    login = author.get("login") if isinstance(author, dict) else None
+    return login or None
+
+
 def replied_since_question(issue: dict, operator: str) -> bool:
     """Whether the author or operator commented after the factory's last comment."""
-    trusted = {issue["author"]["login"], operator}
+    author = author_login(issue)
+    trusted = {operator} | ({author} if author else set())
     asked, replied = False, False
     for c in issue["comments"]:
         if is_factory_comment(c):
             asked, replied = True, False
-        elif asked and c["author"]["login"] in trusted:
+        elif asked and author_login(c) in trusted:
             replied = True
     return replied
 
 
 def issue_markdown(issue: dict, operator: str) -> str:
     """issue.md: the issue and its trusted comments, quoted as data."""
-    author = issue["author"]["login"]
-    trusted = {author, operator}
+    author = author_login(issue)
+    trusted = {operator} | ({author} if author else set())
     lines = [
         f"# Issue #{issue['number']}: {issue['title']}",
         "",
-        f"Opened by @{author}. {issue['url']}",
+        f"Opened by @{author}. {issue['url']}" if author
+        else f"Opened by an account GitHub no longer reports (deleted). {issue['url']}",
         "",
         DATA_NOTE,
         "",
@@ -148,11 +161,11 @@ def issue_markdown(issue: dict, operator: str) -> str:
         "",
         quote(issue.get("body") or ""),
     ]
-    comments = [c for c in issue.get("comments", []) if c["author"]["login"] in trusted]
+    comments = [c for c in issue.get("comments", []) if author_login(c) in trusted]
     if comments:
         lines += ["", "## Comments"]
         for c in comments:
-            who = "the factory" if is_factory_comment(c) else f"@{c['author']['login']}"
+            who = "the factory" if is_factory_comment(c) else f"@{author_login(c)}"
             lines += ["", f"### {who}, {c['createdAt']}", "", quote(c["body"].removeprefix(MARKER))]
     return "\n".join(lines) + "\n"
 
