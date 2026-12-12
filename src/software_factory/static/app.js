@@ -18,6 +18,9 @@ const S = {
   file: null,
   actionKey: null,
   queueLoad: "idle",  // idle | loading | failed | ok: the last queue refresh from GitHub
+  deps: { edges: [], cycles: [] },  // `requires` edges between issues, and the cycles left out of them
+  view: "board",  // board | graph | job | denials
+  front: "board",  // board | graph: the front view last shown, where the job view's back link goes
 };
 
 // ---- helpers -----------------------------------------------------------------
@@ -29,6 +32,21 @@ function h(tag, attrs, ...children) {
     if (k === "class") el.className = v;
     else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
     else if (k === "dataset") Object.assign(el.dataset, v);
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children.flat(Infinity)) {
+    if (c === null || c === undefined || c === false) continue;
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+
+// h() for inline SVG: same attribute rules, strings only ever become text nodes.
+function svg(tag, attrs, ...children) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
     else el.setAttribute(k, v === true ? "" : v);
   }
   for (const c of children.flat(Infinity)) {
@@ -236,6 +254,19 @@ function blockerChip(b) {
   return h("span", { class: "pill blocked", title: b.reason }, text);
 }
 
+// A queued issue's Run button, on the board and in the graph: a blocked issue asks first.
+function runIssue(issue, button) {
+  const blocked = issue.blocked_by || [];
+  if (blocked.length) {
+    const why = blocked.map((b) => `#${b.issue} (${b.reason})`).join(", ");
+    if (!window.confirm(`#${issue.number} is blocked by ${why}. Run it anyway?`)) return;
+  }
+  return act(button, async () => {
+    const job = await api("POST", `/api/issues/${issue.number}/run`);
+    if (S.selected) selectJob(job.id);  // on the board or graph, the new job just appears
+  });
+}
+
 function issueCard(issue) {
   const blocked = issue.blocked_by || [];
   return h("div", { class: issue.blocked ? "card issue blocked" : "card issue" },
@@ -243,19 +274,7 @@ function issueCard(issue) {
       h("span", { class: "id" }, `#${issue.number}`),
       issue.author ? h("span", { class: "by" }, `@${issue.author}`) : null,
       h("span", { class: "spacer" }),
-      h("button", {
-        class: "small",
-        onclick: (e) => {
-          if (blocked.length) {
-            const why = blocked.map((b) => `#${b.issue} (${b.reason})`).join(", ");
-            if (!window.confirm(`#${issue.number} is blocked by ${why}. Run it anyway?`)) return;
-          }
-          return act(e.currentTarget, async () => {
-            const job = await api("POST", `/api/issues/${issue.number}/run`);
-            if (S.selected) selectJob(job.id);  // on the board, the new card just appears under Running
-          });
-        },
-      }, "Run")),
+      h("button", { class: "small", onclick: (e) => runIssue(issue, e.currentTarget) }, "Run")),
     h("a", { class: "title", href: issue.url, target: "_blank", rel: "noopener", title: issue.title }, issue.title),
     issue.blocked ? h("div", { class: "why" }, issue.blocked) : null,
     blocked.length ? h("div", { class: "blockers" }, blocked.map(blockerChip)) : null);}
@@ -303,7 +322,7 @@ function renderRail(groups) {
   };
   const board = $("board");
   const scroll = board.scrollTop;
-  fill(board, h("a", { class: "back", href: "#/" }, "← Board"),
+  fill(board, h("a", { class: "back", href: frontHash() }, S.front === "graph" ? "← Graph" : "← Board"),
     group("running"), group("waiting"), group("queue"), groups.done.length ? group("done") : null);
   board.scrollTop = scroll;
 }
@@ -311,20 +330,180 @@ function renderRail(groups) {
 function renderBoard() {
   renderStats();
   if (S.selected) renderRail(grouped());
+  else if (S.view === "graph") renderGraph();
   else renderKanban(grouped());
+}
+
+// ---- graph -----------------------------------------------------------------------
+
+// The graph's nodes by issue number: queued issues, unfinished jobs, then (faded) anything else an edge names.
+// An issue with a job is shown as its latest job.
+function graphNodes() {
+  const jobFor = {};
+  for (const job of Object.values(S.jobs)) {
+    if (!jobFor[job.issue] || job.id > jobFor[job.issue].id) jobFor[job.issue] = job;
+  }
+  const issueFor = Object.fromEntries(S.issues.map((i) => [i.number, i]));
+  const nodes = new Map();
+  const add = (n, faded) => {
+    if (!nodes.has(n)) nodes.set(n, { number: n, issue: issueFor[n] || null, job: jobFor[n] || null, faded });
+  };
+  for (const issue of S.issues) add(issue.number, false);
+  for (const job of Object.values(S.jobs)) if (bucket(job) !== "done") add(job.issue, false);
+  for (const e of S.deps.edges) {
+    add(e.requires, true);
+    add(e.issue, true);
+  }
+  return nodes;
+}
+
+function edgeText(e) {
+  const issue = S.issues.find((i) => i.number === e.issue);
+  const b = issue && (issue.blocked_by || []).find((x) => x.issue === e.requires);
+  return `#${e.issue} requires #${e.requires}${b ? `: ${b.reason}` : ""}`;
+}
+
+function graphNode(node, pos) {
+  const { number, issue, job, faded } = node;
+  const blocked = (issue && issue.blocked_by) || [];
+  const bare = faded && !job;  // only known as an edge's end: just its number
+  const open = job ? {
+    role: "button",
+    tabindex: "0",
+    onclick: () => selectJob(job.id),
+    onkeydown: (e) => { if (e.key === "Enter" && e.target === e.currentTarget) selectJob(job.id); },
+  } : {};
+  let title = null;
+  if (job) title = h("div", { class: "title", title: job.title }, job.title);
+  else if (issue) title = h("a", { class: "title", href: issue.url, target: "_blank", rel: "noopener", title: issue.title }, issue.title);
+  return h("div", {
+      class: `gnode ${job ? bucket(job) : "queue"}${faded ? " faded" : ""}`,
+      style: pos ? `left:${pos.x}px;top:${pos.y}px;width:${GRAPH_NODE_W}px;height:${GRAPH_NODE_H}px` : null,
+      dataset: { n: number },
+      ...open,
+    },
+    h("div", { class: "line1" },
+      h("span", { class: "id" }, `#${number}`),
+      h("span", { class: "spacer" }),
+      bare ? null : job ? stagePill(job) : h("span", { class: "pill" }, "queued"),
+      !job && issue ? h("button", { class: "small", onclick: (e) => runIssue(issue, e.currentTarget) }, "Run") : null),
+    bare ? null : title,
+    blocked.length ? h("div", { class: "blockers" }, blocked.map(blockerChip)) : null);
+}
+
+// The front page's other view: issues in columns by dependency depth, arrows from prerequisite to dependent.
+function renderGraph() {
+  const root = $("graph");
+  const { scrollLeft, scrollTop } = root;
+  const nodes = graphNodes();
+  const edges = S.deps.edges;
+  const layout = graphLayout([...nodes.keys()], edges);
+  const els = new Map();
+  const edgeEls = [];
+  const tipHint = "Hover over or tab to an arrow to read it.";
+  const tip = h("div", { class: "graph-tip", role: "status" }, tipHint);
+  const highlight = (n, on) => {
+    els.get(n).classList.toggle("hl", on);
+    for (const { e, el } of edgeEls) {
+      if (e.issue !== n && e.requires !== n) continue;
+      el.classList.toggle("hl", on);
+      els.get(e.issue === n ? e.requires : e.issue).classList.toggle("hl", on);
+    }
+  };
+  const nodeEl = (n, pos) => {
+    const el = graphNode(nodes.get(n), pos);
+    for (const [type, on] of [["mouseenter", true], ["mouseleave", false], ["focusin", true], ["focusout", false]]) {
+      el.addEventListener(type, () => highlight(n, on));
+    }
+    els.set(n, el);
+    return el;
+  };
+  const cards = layout.columns.flat().map((n) => nodeEl(n, layout.positions[n]));
+  const strip = layout.strip.map((n) => nodeEl(n, null));
+
+  const mid = GRAPH_GAP_X / 2;
+  const lines = edges.map((e) => {
+    const a = layout.positions[e.requires];
+    const b = layout.positions[e.issue];
+    const x1 = a.x + GRAPH_NODE_W;
+    const y1 = a.y + GRAPH_NODE_H / 2;
+    const x2 = b.x;
+    const y2 = b.y + GRAPH_NODE_H / 2;
+    const d = `M${x1} ${y1} C${x1 + mid} ${y1} ${x2 - mid} ${y2} ${x2} ${y2}`;
+    const text = edgeText(e);
+    const ends = (on) => {
+      el.classList.toggle("hl", on);
+      els.get(e.issue).classList.toggle("hl", on);
+      els.get(e.requires).classList.toggle("hl", on);
+      tip.textContent = on ? text : tipHint;
+    };
+    const el = svg("g", {
+        class: "edge", tabindex: "0", role: "img", "aria-label": text,
+        onmouseenter: () => ends(true), onmouseleave: () => ends(false), onfocus: () => ends(true), onblur: () => ends(false),
+      },
+      svg("title", {}, text),
+      svg("path", { class: "hit", d }),
+      svg("path", { class: "line", d }));
+    edgeEls.push({ e, el });
+    return el;
+  });
+  const arrow = (id) => svg("marker", { id, viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "7", markerHeight: "7",
+    orient: "auto-start-reverse" }, svg("path", { d: "M0 0L10 5L0 10z" }));
+
+  fill(root,
+    S.deps.cycles.map((c) => h("p", { class: "graph-note" },
+      `Dependency cycle among ${c.map((n) => `#${n}`).join(", ")}: those declarations are ignored.`)),
+    edges.length ? [
+      tip,
+      h("div", { class: "graph-canvas", style: `width:${layout.width}px;height:${layout.height}px` },
+        svg("svg", { width: layout.width, height: layout.height },
+          svg("defs", {}, arrow("graph-arrow"), arrow("graph-arrow-hl")), lines),
+        cards),
+    ] : h("div", { class: "graph-empty" }, "No dependencies between queued issues. A line ", h("code", {}, "Depends on #N"),
+      " or ", h("code", {}, "Blocked by #N"), " in an issue's body declares one."),
+    h("section", { class: "graph-strip", "aria-label": "Issues with no dependencies" },
+      h("h2", {}, "No dependencies"),
+      strip.length ? h("div", { class: "strip-nodes" }, strip)
+        : h("div", { class: "none" }, edges.length ? "Every issue here has a dependency." : queueEmpty())));
+  root.scrollLeft = scrollLeft;
+  root.scrollTop = scrollTop;
 }
 
 // ---- detail ----------------------------------------------------------------------
 
-// The address says which view is showing: #/ is the board, #/job/<id> is one job,
-// #/denials is every job's refused tool calls.
+// The address says which view is showing: #/ is the board, #/graph the dependency graph,
+// #/job/<id> is one job, #/denials is every job's refused tool calls.
 function selectJob(id) {
-  location.hash = id ? `#/job/${encodeURIComponent(id)}` : "#/";
+  location.hash = id ? `#/job/${encodeURIComponent(id)}` : frontHash();
+}
+
+const frontHash = () => (S.front === "graph" ? "#/graph" : "#/");
+
+// The last front view chosen, so an address with no hash opens it again. Without localStorage it's just not kept.
+function savedView() {
+  try {
+    return localStorage.getItem("factory.view") === "graph" ? "graph" : "board";
+  } catch {
+    return "board";
+  }
+}
+
+function saveView(view) {
+  try {
+    localStorage.setItem("factory.view", view);
+  } catch {
+    // not remembered
+  }
 }
 
 function route() {
+  if ((location.hash === "" || location.hash === "#") && savedView() === "graph") history.replaceState(null, "", "#/graph");
+  document.querySelectorAll(".view-toggle a").forEach((a) => {
+    if (a.getAttribute("href") === (location.hash === "#/graph" ? "#/graph" : "#/")) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  });
   if (location.hash === "#/denials") {
-    document.body.dataset.view = "denials";
+    document.body.dataset.view = S.view = "denials";
     renderDenials();
     return;
   }
@@ -335,7 +514,12 @@ function route() {
   } catch {
     id = null;
   }
-  document.body.dataset.view = id ? "job" : "board";
+  S.view = id ? "job" : location.hash === "#/graph" ? "graph" : "board";
+  document.body.dataset.view = S.view;
+  if (!id) {
+    S.front = S.view;
+    saveView(S.view);
+  }
   if (S.selected !== id) {
     S.selected = id;
     S.run = null;
@@ -352,7 +536,7 @@ function buildDetail() {
   const detail = $("detail");
   if (!job) {
     fill(detail, h("div", { class: "empty" }, S.state ? "There is no job with that id. " : "Loading… ",
-      h("a", { href: "#/" }, "Back to the board")));
+      h("a", { href: frontHash() }, S.front === "graph" ? "Back to the graph" : "Back to the board")));
     return;
   }
   const tabs = ["live", "files", "usage", "activity"];
@@ -715,6 +899,7 @@ function onEvent(evt) {
     S.state = evt.state;
     S.jobs = Object.fromEntries(evt.state.jobs.map((j) => [j.id, j]));
     S.issues = evt.state.issues;
+    S.deps = evt.state.dependencies || { edges: [], cycles: [] };
     renderBoard();
     if (S.selected && !$("d-title")) buildDetail();  // opened on a job's address before the state arrived
     else if (S.selected && S.jobs[S.selected]) renderDetail(false);
@@ -738,6 +923,7 @@ function onEvent(evt) {
     }
   } else if (evt.type === "issues") {
     S.issues = evt.issues;
+    S.deps = evt.dependencies || { edges: [], cycles: [] };
     if (S.state) S.state.issues_at = evt.issues_at;
     renderBoard();
   } else if (evt.type === "draining") {
@@ -792,6 +978,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && S.selected && !typing) selectJob(null);
 });
 
+S.front = savedView();  // where the back link goes if the page opens straight on a job
 route();
 connect();
 act($("refresh"), refreshQueue);  // load the queue from GitHub on every page load (not on reconnects)

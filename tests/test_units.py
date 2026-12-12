@@ -375,6 +375,46 @@ def test_app_js_issue_card_shows_blocked_reason_as_text():
     assert "innerHTML" not in body
 
 
+def test_server_serves_graph_js_before_app_js(sandbox):
+    app = create_app(sandbox.factory())
+    with TestClient(app, base_url="http://localhost:8765") as client:
+        assert client.get("/static/graph.js").status_code == 200
+        page = client.get("/").text
+        assert "/static/graph.js" in page and page.index("/static/graph.js") < page.index("/static/app.js")
+
+
+def test_static_js_has_no_inner_html():
+    from importlib import resources
+    files = [f for f in resources.files("software_factory").joinpath("static").iterdir() if f.name.endswith(".js")]
+    assert {f.name for f in files} >= {"app.js", "graph.js"}
+    for f in files:
+        js = f.read_text()
+        for bad in ("innerHTML", "outerHTML", "insertAdjacentHTML"):
+            assert bad not in js, f"{f.name} uses {bad}"
+
+
+def test_graph_layout_columns_and_strip():
+    import shutil
+    from importlib import resources
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    with resources.as_file(resources.files("software_factory").joinpath("static/graph.js")) as path:
+        script = (f"const {{ graphLayout }} = require({json.dumps(str(path))});"
+                  "console.log(JSON.stringify(["
+                  "graphLayout([1, 2, 3, 9], [{issue: 2, requires: 1}, {issue: 3, requires: 2}]),"
+                  "graphLayout([1, 2, 3], [{issue: 3, requires: 1}, {issue: 3, requires: 2}, {issue: 2, requires: 1}]),"
+                  "graphLayout([5], [{issue: 6, requires: 7}, {issue: 7, requires: 6}]),"
+                  "]));")
+        out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout
+    chain, diamond, cycle = json.loads(out)
+    assert chain["columns"] == [[1], [2], [3]] and chain["strip"] == [9]
+    assert set(chain["positions"]) == {"1", "2", "3"} and chain["positions"]["3"]["col"] == 2
+    assert chain["width"] > 0 and chain["height"] > 0
+    assert diamond["columns"] == [[1], [2], [3]] and diamond["strip"] == []
+    assert cycle["strip"] == [5] and sorted(n for col in cycle["columns"] for n in col) == [6, 7]
+
+
 def test_redact_data():
     from software_factory.sandbox import redact, redact_data
     secret = "s3cret-token-value"
