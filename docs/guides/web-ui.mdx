@@ -46,7 +46,7 @@ flowchart LR
     end
     subgraph sub["Under it"]
         repos["Repositories"]
-        toggle["Board · Graph"]
+        toggle["Board · Graph · Tests"]
     end
     subgraph board["Board (front page)"]
         queue["Queue · label factory"]
@@ -60,27 +60,34 @@ flowchart LR
         nodes["Issues and jobs in columns<br/>arrows from prerequisite to dependent"]
         strip["Issues with no dependencies"]
     end
+    subgraph testsview["Tests (…/tests)"]
+        setup["What is set up<br/>checks · path rules · reviewers · after approval"]
+        gone["How it has gone<br/>summary · every gate run"]
+    end
     subgraph detail["Job view"]
         list["Side list of every job"]
         head["Title · stage · issue / PR / branch<br/>progress · KPIs · banner · actions"]
         tabs["Live · Files · Usage · Activity"]
     end
-    board <-->|"Board · Graph toggle"| graphview
+    board <-->|"Board · Graph · Tests"| graphview
+    board <-->|"Board · Graph · Tests"| testsview
     board -->|click a card| detail
     graphview -->|click a node| detail
-    detail -->|"← Board / ← Graph, Esc or Back"| board
+    testsview -->|click a job| detail
+    detail -->|"← Board / ← Graph / ← Tests, Esc or Back"| board
 ```
 
-The front page has two views of the selected repository, switched with the
-**Board | Graph** control under the top bar: the board at `#/r/<repo>` and the
-[dependency graph](#graph) at `#/r/<repo>/graph`. Each has its own address, so
+The front page has three views of the selected repository, switched with the
+**Board | Graph | Tests** control under the top bar: the board at `#/r/<repo>`, the
+[dependency graph](#graph) at `#/r/<repo>/graph` and the [tests](#tests) at
+`#/r/<repo>/tests`. Each has its own address, so
 Back and reload keep the view. The page remembers your last choice in the
 browser (`localStorage`): opening it with no address after the `#` shows that
 view again, and so does switching to another repository. An address that
 names a view always wins.
 
 Clicking a card or node opens that job's view, which has its own address
-(`#/r/<repo>/job/<job-id>`). Its back link reads **← Board** or **← Graph**,
+(`#/r/<repo>/job/<job-id>`). Its back link reads **← Board**, **← Graph** or **← Tests**,
 whichever front view you came from, and it, <kbd>Esc</kbd> and the browser's
 Back button all return there. The logo always goes to the board.
 
@@ -97,8 +104,8 @@ Back button all return there. The logo always goes to the board.
 - **Run queue**: drains the queue, keeping `concurrency` jobs running until nothing is left to start.
 
 The bar under the top bar holds the
-[repositories](#repositories) on the left and, on the right, **Board | Graph**, which switches the front page
-between the board and the [dependency graph](#graph).
+[repositories](#repositories) on the left and, on the right, **Board | Graph | Tests**, which switches the front page
+between the board, the [dependency graph](#graph) and the [tests](#tests).
 
 ### Board
 
@@ -178,6 +185,34 @@ Declarations that form a cycle are ignored, and a note above the graph names
 the issues involved. With no dependencies at all, the graph says so and how
 to declare one; the issues still show in the strip below. The graph updates
 live, like the board.
+
+### Tests
+
+The Tests view shows what stands between an agent's change and a merge, and how
+the [gate](/guides/writing-checks) has gone so far. It only reads: nothing on the
+page runs checks or changes a setting. It loads each time you open it, so
+reopen it (or switch repository and back) to see new gate runs.
+
+**What is set up**
+
+- **Checks**: the `checks_timeout`, the commands in the main checkout's
+  `factory/checks.sh` (every line that isn't blank or a comment) and the whole
+  file. Without the file, the view says the gate has nothing to run.
+- **Path rules**: the `protected_paths`, `forbidden_paths` and `escalate_paths`
+  patterns, each with what it does. A list that isn't valid in
+  `factory/config.toml` shows its error instead.
+- **Reviewers**: the reviewers and models for each risk level (`[routing]`) and
+  each surface (`[surface_reviewers]`).
+- **After approval**: whether auto-merge is on, and the merge method. Either
+  way, merging through the factory syncs with the base and re-runs the gate first.
+
+**How it has gone**
+
+A summary (runs, pass rate, median duration and the jobs that failed most)
+above a table of every gate run, newest first: each job's `round-N/checks.md`
+(kind `build`) and `round-N/merge-checks.md` (kind `merge`). Each row links to
+the job, shows the round, the verdict and the seconds `checks.sh` took, and
+opens `checks.md` and `checks.log` in a new tab.
 
 ## Job view
 

@@ -37,6 +37,7 @@ curl -s http://localhost:8765/api/repos/my-app/jobs/001-add-a-power-operation | 
 | `GET` | `/api/repos/{repo}/jobs/{id}` | One job, plus `files`, the Markdown and log files it wrote |
 | `GET` | `/api/repos/{repo}/jobs/{id}/files/{path}` | One of those files, as plain text |
 | `GET` | `/api/repos/{repo}/denials` | Every job's refused tool calls, grouped: `{"mode", "patterns": [...]}` (below) |
+| `GET` | `/api/repos/{repo}/tests` | The checks, path rules, reviewers and merge behaviour, and every gate run: `{"checks", "paths", "reviewers", "merge", "history", "summary"}` (below) |
 
 `GET /api/repos/{repo}/denials` returns the configured permission `mode` and one entry per
 `(kind, pattern)`, most frequent first. It reads `job.json` files only and
@@ -80,6 +81,41 @@ merged PR) or `unknown` (GitHub lookup failed).
 latest denial's input, with the agents' token redacted; `suggestion` is a
 config line you could add, or `null`. See
 [Seeing denials](/security/permissions#seeing-denials).
+
+`GET /api/repos/{repo}/tests` backs the [Tests view](/guides/web-ui#tests). It reads
+`factory/checks.sh`, `factory/config.toml` and the job folders, and writes nothing:
+
+```json
+{
+  "checks": {"path": "factory/checks.sh", "present": true, "text": "#!/usr/bin/env bash\n…",
+             "commands": ["set -euo pipefail", "uv run pytest -q"], "timeout": 1800},
+  "paths": {"protected": {"patterns": ["factory/checks.sh"], "error": null},
+            "forbidden": {"patterns": [".claude", ".claude/*"], "error": null},
+            "escalate": {"patterns": [], "error": null}},
+  "reviewers": {"risk": {"entries": [{"name": "low", "reviewers": [{"reviewer": "code", "model": "haiku"}]}],
+                         "error": null},
+                "surface": {"entries": [], "error": null}},
+  "merge": {"auto_merge": false, "merge_method": "squash", "gate_on_merge": true},
+  "history": [
+    {"job": "004-add-x", "issue": 12, "title": "Add x", "round": 2, "kind": "build", "verdict": "PASS",
+     "exit": 0, "seconds": 41, "at": "2026-12-01T10:02:11Z", "md": "round-2/checks.md", "log": "round-2/checks.log"}
+  ],
+  "summary": {"runs": 1, "passed": 1, "failed": 0, "pass_rate": 1.0, "median_seconds": 41, "most_failed": []}
+}
+```
+
+- `checks.commands` is every line of `checks.sh` that isn't blank or a comment; a missing file gives
+  `present: false`, `text: null` and `commands: []`.
+- A path list or reviewer table that isn't valid gives `patterns: null` or `entries: []` with the reason
+  in `error`; the rest of the response is unaffected.
+- `gate_on_merge` is always `true`: merging through the factory (auto-merge or the Merge button) syncs with
+  the base and re-runs the gate first.
+- `history` has one entry per `round-N/checks.md` (`kind: "build"`) or `round-N/merge-checks.md`
+  (`kind: "merge"`), newest first by the file's modification time. `verdict`, `exit` and `seconds` are `null`
+  when the file doesn't say; `log` is `null` when there is no matching `.log`. `md` and `log` are paths for
+  `GET …/jobs/{id}/files/{path}`.
+- `summary.pass_rate` counts only runs with a known verdict (`null` when there are none); `most_failed`
+  lists up to five jobs with failed runs, most failures first.
 
 ## Act
 
