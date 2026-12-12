@@ -68,17 +68,24 @@ class Sandbox:
     def gh_calls(self) -> list[list[str]]:
         return self.gh().get("calls", [])
 
-    def add_issue(self, number: int, title: str, labels=("factory",), author="alice", body="Please add it.",
-                  label_events=True) -> None:
-        """An open issue; each initial label gets a label event by the operator unless `label_events` is off."""
+    def add_issue(self, number: int, title: str, labels=("factory",), author: str | None = "alice",
+                  body="Please add it.", label_events=True) -> None:
+        """An open issue; each initial label gets a label event by the operator unless `label_events` is off.
+
+        `author=None` is an issue whose author account was deleted."""
         state = self.gh()
         state["issues"][str(number)] = {
-            "number": number, "title": title, "body": body, "author": {"login": author},
+            "number": number, "title": title, "body": body, "author": {"login": author} if author else None,
             "labels": list(labels), "state": "OPEN", "url": f"https://github.com/acme/demo/issues/{number}",
             "comments": [], "edits": [],
             "label_events": [{"label": name, "actor": "operator", "at": self._stamp(state)}
                              for name in labels] if label_events else [],
         }
+        self.gh_state.write_text(json.dumps(state))
+
+    def set_labels(self, number: int, labels) -> None:
+        state = self.gh()
+        state["issues"][str(number)]["labels"] = list(labels)
         self.gh_state.write_text(json.dumps(state))
 
     def close_issue(self, number: int, merged_pr: int | None = None) -> None:
@@ -119,10 +126,11 @@ class Sandbox:
         state["offline"] = flag
         self.gh_state.write_text(json.dumps(state))
 
-    def comment_as(self, number: int, login: str, body: str) -> None:
+    def comment_as(self, number: int, login: str | None, body: str) -> None:
+        """A comment on an issue; `login=None` is one whose author account was deleted."""
         state = self.gh()
         state["issues"][str(number)]["comments"].append(
-            {"author": {"login": login}, "body": body, "createdAt": self._stamp(state), "includesCreatedEdit": False})
+            {"author": {"login": login} if login else None, "body": body, "createdAt": self._stamp(state), "includesCreatedEdit": False})
         self.gh_state.write_text(json.dumps(state))
 
     def edit_comment_as(self, number: int, index: int, body: str) -> None:
@@ -186,6 +194,21 @@ class Sandbox:
         f.sandbox.binary = str(FAKE_BIN / "srt")
         f.startup()
         return f
+
+
+def pytest_addoption(parser) -> None:
+    parser.addoption("--hostile", action="store_true",
+                     help="also run the hostile-input tests (tests/test_hostile.py), e.g. before a release")
+
+
+def pytest_collection_modifyitems(config, items) -> None:
+    """Hostile-input tests are slow pipeline runs: they run only on request, not in every job's gate."""
+    if config.getoption("--hostile"):
+        return
+    skip = pytest.mark.skip(reason="hostile-input tests run only with --hostile")
+    for item in items:
+        if "hostile" in item.keywords:
+            item.add_marker(skip)
 
 
 @pytest.fixture

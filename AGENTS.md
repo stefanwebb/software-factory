@@ -11,6 +11,8 @@ factory itself. Read `DESIGN.md` for how it works and why.
 - All checks (what the gate runs): `bash factory/checks.sh`
   - `uv run ruff check src tests --select F,E9`
   - `uv run pytest -q`
+- Hostile-input tests (skipped by default; run before a release):
+  `uv run pytest -q --hostile tests/test_hostile.py`
 - Run the UI against a repo: `uv run factory serve` from that repo's root.
 
 ## Layout

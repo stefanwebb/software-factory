@@ -29,8 +29,9 @@ from .claude import SETTING_SOURCES, AgentError, RunOutcome, run_agent, view
 from .config import Config, check_watch_interval
 from .gate import escalated_paths
 from .gate import gate as run_gate
-from .github import (CHANGED_HEADING, MARKER, GitHub, _time, after_marker, describe_feedback, is_factory_comment,
-                     issue_markdown, pr_feedback, pr_feedback_markdown, replied_since_question, unapproved_edits)
+from .github import (CHANGED_HEADING, MARKER, GitHub, _time, after_marker, author_login, describe_feedback,
+                     is_factory_comment, issue_markdown, pr_feedback, pr_feedback_markdown, replied_since_question,
+                     unapproved_edits)
 from .sandbox import REDACTED, Launch, Sandbox, redact, redact_data
 from .store import RUNNING, TERMINAL, WAITING, Refused, Store, cancel, move, next_round, now
 
@@ -182,7 +183,7 @@ class Factory:
         for i in issues:
             job = self.store.by_issue(i["number"])
             entries[i["number"]] = {"number": i["number"], "title": i["title"], "url": i["url"],
-                                    "author": i["author"]["login"], "job": job["id"] if job else None,
+                                    "author": author_login(i), "job": job["id"] if job else None,
                                     "blocked": self.blocked.get(i["number"])}
         edges = {(i["number"], n) for i in issues for n in deps.parse_requires(i["number"], i.get("body") or "")}
         found = deps.cycles(edges, set(entries))
