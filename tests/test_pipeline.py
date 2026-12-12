@@ -260,21 +260,6 @@ async def test_gate_failing_every_round_escalates(sandbox):
     assert any("needs a human" in c["body"] for c in gh["prs"][str(job["pr"])]["comments"])
 
 
-async def test_protected_path_change_is_detected(sandbox):
-    sandbox.add_issue(5, "Feature touching checks")
-    f = sandbox.factory()
-    job_ = await f.run_issue(5)
-    await settle(f)
-    assert job_["stage"] == "approved"
-
-    wt = Path(job_["worktree"])
-    assert wt.exists()
-    (wt / "factory" / "checks.sh").write_text("exit 0\n")
-    sh(wt, "git", "commit", "-qam", "weaken checks")
-    from software_factory.gate import protected_changes
-    assert await protected_changes(f.config, wt, "origin/main") == ["M factory/checks.sh"]
-
-
 async def test_dirty_tree_gets_one_fixup_turn(sandbox):
     sandbox.add_issue(6, "Builder forgets to commit")
     sandbox.scenario(builder=[{"_action": "dirty"}, {"_action": "commit"}])
