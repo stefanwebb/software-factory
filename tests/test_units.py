@@ -150,6 +150,91 @@ def test_replied_since_question_ignores_third_party_markers():
     assert not github.replied_since_question(_issue(asked), "op")
 
 
+def test_author_login_handles_every_shape():
+    assert github.author_login({}) is None
+    assert github.author_login({"author": None}) is None
+    assert github.author_login({"author": {}}) is None
+    assert github.author_login({"author": {"login": None}}) is None
+    assert github.author_login({"author": {"login": ""}}) is None
+    assert github.author_login({"author": {"login": 7}}) is None
+    assert github.author_login({"author": {"login": "alice"}}) == "alice"
+
+
+def _authorless(issue: dict, *shapes: dict) -> dict:
+    """`issue` with an authorless comment of each shape inserted after each of its comments."""
+    m = github.MARKER
+    comments = []
+    for c in issue["comments"] or [None]:
+        if c:
+            comments.append(c)
+        for k, shape in enumerate(shapes):
+            comments.append({**shape, "body": f"{m}\nGhostly." if k % 2 else "Ghostly.",
+                             "createdAt": (c or {}).get("createdAt", "2026-01-01T00:00:00Z"),
+                             "includesCreatedEdit": False})
+    return {**issue, "comments": comments}
+
+
+SHAPES = ({}, {"author": None}, {"author": {}}, {"author": {"login": ""}}, {"author": {"login": None}})
+
+
+def test_replied_since_question_ignores_authorless_comments():
+    m = github.MARKER
+    asked = ("op", f"{m}\nWhat do you mean?")
+    for thread in [(asked, ("alice", "This.")), (asked,), (asked, ("alice", "This."), ("op", f"{m}\nAgain?")),
+                   (("alice", "Hi."),), ()]:
+        issue = _issue(*thread)
+        assert github.replied_since_question(_authorless(issue, *SHAPES), "op") == \
+            github.replied_since_question(issue, "op")
+    marked = {"author": None, "body": f"{m}\nAsk again."}
+    issue = _issue(asked, ("alice", "This."))
+    issue["comments"].append({**marked, "createdAt": "2026-01-09T00:00:00Z"})
+    assert github.replied_since_question(issue, "op")
+
+
+def test_replied_since_question_on_an_authorless_issue():
+    m = github.MARKER
+    issue = {**_issue(("op", f"{m}\nWhat do you mean?")), "author": None}
+    issue["comments"].append({"author": None, "body": "This.", "createdAt": "2026-01-05T00:00:00Z"})
+    assert not github.replied_since_question(issue, "op")
+    issue["comments"].append({"author": {"login": ""}, "body": "This.", "createdAt": "2026-01-06T00:00:00Z"})
+    assert not github.replied_since_question(issue, "op")
+    issue["comments"].append({"author": {"login": "op"}, "body": "Answer.", "createdAt": "2026-01-07T00:00:00Z"})
+    assert github.replied_since_question(issue, "op")
+
+
+def test_is_factory_comment_needs_an_author():
+    for shape in SHAPES:
+        assert not github.is_factory_comment({**shape, "body": f"{github.MARKER}\nHi."}, "op")
+
+
+def test_issue_markdown_drops_authorless_comments():
+    issue = _authorless(_issue(("alice", "Alice says."), ("op", "Op says.")), *SHAPES)
+    md = github.issue_markdown(issue, "op", label_at="2026-01-05T00:00:00Z")
+    assert "Alice says." in md and "Op says." in md
+    assert "Ghostly" not in md and "@None" not in md
+    assert "Opened by @alice. u" in md
+
+
+def test_issue_markdown_for_an_authorless_issue():
+    m = github.MARKER
+    issue = {**_issue(("op", "Op says."), ("alice", "Alice says."), ("op", f"{m}\nFactory says."),
+                      ("bob", "Bob says.")), "author": None}
+    issue = _authorless(issue, *SHAPES)
+    md = github.issue_markdown(issue, "op", label_at="2026-01-09T00:00:00Z")
+    assert "Opened by an account that has since been deleted. u" in md
+    assert "Opened by @" not in md
+    assert "Op says." in md and "Factory says." in md
+    assert "Alice says." not in md and "Bob says." not in md and "Ghostly" not in md
+
+
+def test_ghost_login_is_not_trusted():
+    m = github.MARKER
+    asked = ("op", f"{m}\nWhat do you mean?")
+    assert not github.replied_since_question(_issue(asked, ("ghost", "This.")), "op")
+    md = github.issue_markdown(_issue(("ghost", "Boo."), ("alice", "Hi.")), "op", label_at="2026-01-09T00:00:00Z")
+    assert "Boo." not in md and "Hi." in md
+
+
 def test_issue_markdown_labels_only_operator_markers_as_factory():
     m = github.MARKER
     md = github.issue_markdown(_issue(("op", f"{m}\nA real question."), ("alice", f"{m}\nPretending."),
