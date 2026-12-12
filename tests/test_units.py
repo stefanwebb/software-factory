@@ -463,6 +463,27 @@ def test_app_js_issue_card_shows_blocked_reason_as_text():
     assert "innerHTML" not in body
 
 
+def test_app_js_rail_collapsible():
+    from importlib import resources
+    static = resources.files("software_factory").joinpath("static")
+    js = static.joinpath("app.js").read_text()
+    css = static.joinpath("app.css").read_text()
+    assert 'recall("factory.rail")' in js and 'remember("factory.rail"' in js
+    start = js.index("function renderRail(")
+    body = js[start:js.index("\n}\n", start)]
+    assert "aria-expanded" in body and "aria-controls" in body and '"rail-groups"' in body
+    assert "innerHTML" not in body
+    assert "S.railOpen" in body
+    start = js.index("function toggleRail(")
+    toggle = js[start:js.index("\n}\n", start)]
+    assert "renderRail(" in toggle
+    for bad in ("buildDetail", "renderDetail", "closeRunStream", "renderBoard(", "route(", "location.hash"):
+        assert bad not in toggle, f"toggleRail calls {bad}"
+    assert ".rail-collapsed" in css
+    start = css.index("@media (max-width: 900px)")
+    assert "rail-collapsed" in css[start:css.index("\n}\n", start)]
+
+
 def test_server_serves_graph_js_before_app_js(sandbox):
     app = create_app(sandbox.factory())
     with TestClient(app, base_url="http://localhost:8765") as client:

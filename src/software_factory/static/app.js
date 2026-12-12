@@ -117,6 +117,8 @@ function remember(key, value) {
   }
 }
 
+S.railOpen = recall("factory.rail") === "open";  // whether the job view's side list is expanded, for every repository
+
 async function act(button, fn) {
   const label = button.textContent;
   button.disabled = true;
@@ -535,9 +537,26 @@ function renderRail(groups) {
   };
   const board = $("board");
   const scroll = board.scrollTop;
-  fill(board, h("a", { class: "back", href: frontHash() }, S.front === "graph" ? "← Graph" : "← Board"),
-    group("running"), group("waiting"), group("queue"), groups.done.length ? group("done") : null);
+  const open = S.railOpen;
+  document.querySelector(".layout").classList.toggle("rail-collapsed", !open);
+  const label = open ? "Hide the job list" : "Show the job list";
+  fill(board,
+    h("div", { class: "rail-head" },
+      h("a", { class: "back", href: frontHash() }, S.front === "graph" ? "← Graph" : "← Board"),
+      h("button", { type: "button", class: "small ghost rail-toggle", "aria-expanded": String(open),
+        "aria-controls": "rail-groups", title: label, "aria-label": label, onclick: toggleRail }, open ? "«" : "»")),
+    // Collapsed, the groups stay empty, so live updates build no cards.
+    h("div", { id: "rail-groups", hidden: !open },
+      open ? [group("running"), group("waiting"), group("queue"), groups.done.length ? group("done") : null] : null));
   board.scrollTop = scroll;
+}
+
+// Expands or collapses the side list, leaving the open job and its run stream alone.
+function toggleRail() {
+  S.railOpen = !S.railOpen;
+  remember("factory.rail", S.railOpen ? "open" : "closed");
+  renderRail(grouped());
+  $("board").querySelector(".rail-toggle").focus();
 }
 
 function renderBoard() {

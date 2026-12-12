@@ -377,7 +377,12 @@ table.denials-table td.example .fine { margin: 4px 0 0; }
 /* ---- job view: side list and detail ---- */
 .layout { display: grid; grid-template-columns: minmax(300px, 360px) 1fr; }
 .board { border-right: 1px solid var(--border); overflow-y: auto; padding: 12px 12px 14px; background: var(--tray); }
-.board .back { display: inline-block; margin: 0 2px 12px; font-weight: 600; font-size: 13px; }
+.board .back { display: inline-block; margin: 0 2px; font-weight: 600; font-size: 13px; }
+.rail-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 12px; }
+.rail-toggle { font-size: 14px; line-height: 1.2; }
+.layout.rail-collapsed { grid-template-columns: auto 1fr; }
+.layout.rail-collapsed .board { padding: 12px 8px; overflow: hidden; }
+.layout.rail-collapsed .rail-head { flex-direction: column; align-items: flex-start; }
 .board .card { margin-bottom: 8px; }
 .board .card .title { -webkit-line-clamp: 1; }
 .board .cta .why { display: none; }
@@ -489,6 +494,9 @@ table.usage tfoot td { font-weight: 650; border-bottom: none; }
 @media (max-width: 900px) {
   .layout { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
   .board { max-height: 34vh; border-right: none; border-bottom: 1px solid var(--border); }
+  .layout.rail-collapsed { grid-template-columns: 1fr; }
+  .layout.rail-collapsed .board { max-height: none; }
+  .layout.rail-collapsed .rail-head { flex-direction: row; justify-content: flex-start; margin-bottom: 0; }
   .runs { width: 200px; }
   .stats { display: none; }
   .bell span, #install { display: none; }
