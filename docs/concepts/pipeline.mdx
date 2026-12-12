@@ -89,8 +89,10 @@ A few more moves aren't drawn, to keep the diagram readable:
 <AccordionGroup>
   <Accordion title="intake: should we build this?" icon="door-open">
     The intake agent runs read-only in the main checkout and reads
-    `issue.md`. That file holds the issue body plus comments from the issue's author and from you,
-    quoted as data. It decides:
+    `issue.md`. That file holds the issue body, your comments, and the issue author's comments posted
+    before the `factory` label (and never edited) or in reply to a NEEDS-INFO question, quoted as data. (An issue whose
+    body someone else edited after it was labelled isn't picked up until the label is re-applied.)
+    It decides:
 
     - **ACCEPT**, possibly as a smaller first slice (`rescoped: true`). It writes the `scope` the spec writer will follow. The orchestrator comments on the issue, creates the worktree on branch `factory/<job>`, and picks reviewers from the risk and surfaces.
     - **NEEDS-INFO**: asks the author the fewest questions that unblock the work, posts them on the issue and labels it `factory:needs-info`.
@@ -117,7 +119,8 @@ A few more moves aren't drawn, to keep the diagram readable:
   <Accordion title="gate: does it pass your checks?" icon="traffic-light">
     The orchestrator runs the **main checkout's** `factory/checks.sh` with the
     job's worktree as the working directory, inside the sandbox. It also
-    fails any branch that modifies or deletes a file under `protected_paths`.
+    fails any branch that modifies or deletes a file under `protected_paths`,
+    or adds, modifies, deletes or renames one under `forbidden_paths`.
     The result goes to `round-<N>/checks.md` and `checks.log`.
   </Accordion>
   <Accordion title="review: is it right?" icon="magnifying-glass">

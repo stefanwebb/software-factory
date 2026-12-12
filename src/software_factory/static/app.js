@@ -238,7 +238,7 @@ function blockerChip(b) {
 
 function issueCard(issue) {
   const blocked = issue.blocked_by || [];
-  return h("div", { class: "card issue" },
+  return h("div", { class: issue.blocked ? "card issue blocked" : "card issue" },
     h("div", { class: "line1" },
       h("span", { class: "id" }, `#${issue.number}`),
       issue.author ? h("span", { class: "by" }, `@${issue.author}`) : null,
@@ -257,8 +257,8 @@ function issueCard(issue) {
         },
       }, "Run")),
     h("a", { class: "title", href: issue.url, target: "_blank", rel: "noopener", title: issue.title }, issue.title),
-    blocked.length ? h("div", { class: "blockers" }, blocked.map(blockerChip)) : null);
-}
+    issue.blocked ? h("div", { class: "why" }, issue.blocked) : null,
+    blocked.length ? h("div", { class: "blockers" }, blocked.map(blockerChip)) : null);}
 
 // What an empty Queue says: it depends on whether the issues have been read from GitHub yet.
 function queueEmpty() {
