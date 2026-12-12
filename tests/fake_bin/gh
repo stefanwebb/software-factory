@@ -48,6 +48,15 @@ def next_id():
 group, cmd = args[0], args[1] if len(args) > 1 else None
 if group == "api" and cmd == "user":
     out({"login": state["login"]})
+elif group == "api" and cmd == "graphql":
+    # The issue_history query: an issue's label events and body edits.
+    number = [a.split("=", 1)[1] for a in opts("-F") if a.startswith("number=")][0]
+    issue = state["issues"][number]
+    out({"data": {"repository": {"issue": {
+        "timelineItems": {"nodes": [{"createdAt": e["at"], "actor": {"login": e["actor"]}, "label": {"name": e["label"]}}
+                                    for e in issue.get("label_events", [])]},
+        "userContentEdits": {"nodes": [{"editedAt": e["at"], "editor": {"login": e["editor"]} if e["editor"] else None}
+                                       for e in issue.get("edits", [])]}}}}})
 elif group == "api" and cmd.startswith("repos/{owner}/{repo}/"):
     # REST list endpoints, printed as `--paginate --jq .[]` would: one object per line.
     if "--paginate" not in args or opt("--jq") != ".[]":
@@ -90,6 +99,7 @@ elif group == "issue":
             for l in opts("--add-label"):
                 if l not in issue["labels"]:
                     issue["labels"].append(l)
+                    issue.setdefault("label_events", []).append({"label": l, "actor": state["login"], "at": stamp()})
             for l in opts("--remove-label"):
                 if l in issue["labels"]:
                     issue["labels"].remove(l)

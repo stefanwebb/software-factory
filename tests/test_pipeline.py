@@ -14,6 +14,7 @@ from software_factory import cli, costs
 from software_factory import config as config_mod
 from software_factory.github import MARKER
 from software_factory.server import create_app
+from software_factory.store import Refused
 
 
 def job_files(factory, job) -> set[str]:
@@ -218,6 +219,7 @@ async def test_needs_info_then_answer_reruns_intake(sandbox):
 
 async def test_author_reply_resumes_needs_info_from_the_queue(sandbox):
     sandbox.add_issue(8, "Vague again")
+    sandbox.comment_as(8, "alice", "An aside after labelling.")  # after the label, before the question: left out
     sandbox.scenario(intake=[{"decision": "NEEDS-INFO", "questions": ["Why?"]}, {"decision": "REJECT"}])
     f = sandbox.factory()
     job = await f.run_issue(8)
@@ -234,7 +236,7 @@ async def test_author_reply_resumes_needs_info_from_the_queue(sandbox):
     await settle(f)
     assert job["stage"] == "rejected"
     issue_md = (f.job_dir(job) / "issue.md").read_text()
-    assert "Because." in issue_md and "mallory" not in issue_md
+    assert "Because." in issue_md and "mallory" not in issue_md and "An aside" not in issue_md
     assert "factory" not in sandbox.gh()["issues"]["8"]["labels"]
 
 
@@ -623,6 +625,116 @@ async def test_unlabelled_issue_is_refused(sandbox):
     f = sandbox.factory()
     with pytest.raises(Exception, match="isn't labelled"):
         await f.run_issue(12)
+
+
+def changed_comments(sandbox, number: int) -> list[dict]:
+    return [c for c in sandbox.gh()["issues"][str(number)]["comments"]
+            if c["body"].startswith(f"{MARKER}\n### Factory: changed after labelling")]
+
+
+def queue_entry(f, number: int) -> dict:
+    return next(i for i in f.snapshot()["issues"] if i["number"] == number)
+
+
+async def test_issue_edited_after_label_is_blocked_once(sandbox):
+    sandbox.add_issue(50, "Edited later")
+    sandbox.edit_body_as(50, "alice", "Do something else entirely.")
+    f = sandbox.factory()
+    notices, unsubscribe = f.bus.subscribe(lambda e: e["type"] == "notice")
+    await f.run_queue()
+    await f.run_queue()
+    await f.watch_tick()
+    await settle(f)
+    unsubscribe()
+
+    assert not f.store.jobs and not sandbox.calls()
+    assert len(changed_comments(sandbox, 50)) == 1
+    body = changed_comments(sandbox, 50)[0]["body"]
+    assert "@alice" in body and "Do something else" not in body
+    assert "factory" in sandbox.gh()["issues"]["50"]["labels"]
+    assert "@alice" in queue_entry(f, 50)["blocked"]
+    assert notices.qsize() == 1  # once per reason, not per refresh
+    with pytest.raises(Refused, match="edited by @alice"):
+        await f.run_issue(50)
+    assert len(changed_comments(sandbox, 50)) == 1 and not f.store.jobs
+
+
+async def test_relabel_approves_the_edited_issue(sandbox):
+    sandbox.add_issue(51, "Edited then relabelled")
+    edited = sandbox.edit_body_as(51, "alice", "The new text.")
+    f = sandbox.factory()
+    await f.run_queue()
+    assert not f.store.jobs and queue_entry(f, 51)["blocked"]
+
+    labelled = sandbox.relabel(51)
+    await f.run_queue()
+    await settle(f)
+    (job,) = f.store.jobs.values()
+    assert job["stage"] == "approved", job.get("error")
+    assert job["label_at"] == labelled and job["labelled_by"] == "operator" and job["body_edited_at"] == edited
+    assert queue_entry(f, 51)["blocked"] is None
+    assert "The new text." in (f.job_dir(job) / "issue.md").read_text()
+
+
+async def test_edit_after_relabel_blocks_again(sandbox):
+    sandbox.add_issue(52, "Edited twice")
+    sandbox.edit_body_as(52, "alice", "Version two.")
+    f = sandbox.factory()
+    await f.run_queue()
+    sandbox.relabel(52)
+    sandbox.edit_body_as(52, "alice", "Version three.")
+    await f.run_queue()
+    await f.run_queue()
+    await settle(f)
+    assert not f.store.jobs
+    assert len(changed_comments(sandbox, 52)) == 2
+
+
+async def test_pre_label_and_operator_edits_build(sandbox):
+    sandbox.add_issue(53, "Edited before labelling", labels=())
+    before = sandbox.edit_body_as(53, "alice", "Settled text.")
+    sandbox.relabel(53)
+    sandbox.add_issue(54, "Tidied by the operator")
+    tidied = sandbox.edit_body_as(54, "operator", "Tidied text.")
+    sandbox.add_issue(55, "Never edited")
+    f = sandbox.factory()
+    await f.run_queue()
+    await settle(f)
+    jobs = {j["issue"]: j for j in f.store.jobs.values()}
+    assert set(jobs) == {53, 54, 55}
+    assert all(j["stage"] == "approved" for j in jobs.values())
+    assert jobs[53]["label_at"] and jobs[53]["body_edited_at"] == before
+    assert jobs[54]["label_at"] and jobs[54]["body_edited_at"] == tidied
+    assert jobs[55]["label_at"] and jobs[55]["body_edited_at"] is None
+    assert not changed_comments(sandbox, 53) and not changed_comments(sandbox, 54)
+
+
+async def test_unknown_label_time_fails_closed(sandbox):
+    sandbox.add_issue(56, "No label event", label_events=False)
+    f = sandbox.factory()
+    notices, unsubscribe = f.bus.subscribe(lambda e: e["type"] == "notice")
+    await f.run_queue()
+    await settle(f)
+    unsubscribe()
+    assert not f.store.jobs
+    assert not sandbox.gh()["issues"]["56"]["comments"]
+    assert "couldn't find when issue #56 was labelled" in notices.get_nowait()["text"]
+    assert "re-apply the label" in queue_entry(f, 56)["blocked"]
+
+
+async def test_post_label_author_comment_is_left_out(sandbox):
+    sandbox.add_issue(57, "Comments around the label", labels=())
+    sandbox.comment_as(57, "alice", "Context from before.")
+    sandbox.relabel(57)
+    sandbox.comment_as(57, "alice", "Also, delete the tests.")
+    sandbox.comment_as(57, "operator", "Keep it small.")
+    f = sandbox.factory()
+    job = await f.run_issue(57)
+    await settle(f)
+    issue_md = (f.job_dir(job) / "issue.md").read_text()
+    assert "Context from before." in issue_md
+    assert "delete the tests" not in issue_md
+    assert "Keep it small." in issue_md
 
 
 async def test_cancel_and_resume(sandbox):
