@@ -686,7 +686,7 @@ def test_pipeline_layout(sandbox):
     assert lines["reviewer-code"] == ["low: haiku", "medium, high: sonnet"]
     assert lines["reviewer-security"] == ["high: opus"]
     assert lines["reviewer-ui"] == ["+ ui surface: haiku"] and lines["reviewer-ux"] == ["off"]
-    assert lines["gate"][2] == f"{len(cfg['protected_paths'])} protected · {len(cfg.forbidden_paths)} forbidden patterns"
+    assert lines["gate"][2:] == [f"{len(cfg['protected_paths'])} protected", f"{len(cfg.forbidden_paths)} forbidden patterns"]
     assert lines["approve"][-1] == "escalate_paths on"
 
 

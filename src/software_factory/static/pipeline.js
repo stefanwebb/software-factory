@@ -2,7 +2,7 @@
 // and every edge's path. Pure: no DOM, no window, no S.
 "use strict";
 
-const PIPE_NODE_W = 190;
+const PIPE_NODE_W = 230;
 const PIPE_HEAD_H = 30;      // a box's title
 const PIPE_LINE_H = 18;      // each settings line
 const PIPE_CONTROLS_H = 26;  // the empty footer kept for future controls
@@ -19,7 +19,7 @@ function pipelineLines(step) {
   if (step.kind === "start") return [`label: ${step.queue_label}`];
   if (step.kind === "gate") {
     return [step.checks, `timeout ${step.checks_timeout}s`,
-      `${step.protected_paths} protected · ${step.forbidden_paths} forbidden patterns`];
+      `${step.protected_paths} protected`, `${step.forbidden_paths} forbidden patterns`];
   }
   if (step.kind === "reviewer") {
     if (step.off) return ["off"];
