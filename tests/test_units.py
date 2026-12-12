@@ -79,6 +79,51 @@ def test_pr_feedback_filters_orders_and_renders():
     assert "Draft." not in md and "Pending." not in md and "Untrusted." not in md
 
 
+def test_pr_feedback_cutoff_counts_only_operator_markers():
+    def comment(n, login, body, second):
+        return {"id": n, "user": {"login": login} if login else None, "body": body,
+                "created_at": f"2026-01-01T00:00:0{second}Z"}
+
+    m = github.MARKER
+    comments = [
+        comment(1, "op", "Before the factory.", 1),
+        comment(2, "op", f"{m}\nfactory", 2),
+        comment(3, "op", "Please fix.", 3),
+        comment(4, "mallory", f"{m}\nimpostor", 4),
+        comment(5, None, f"{m}\nghost", 5),
+    ]
+    assert [i["key"] for i in github.pr_feedback(comments, [], [], "op", set())] == ["comment:3"]
+    later = comments + [comment(6, "op", f"{m}\nfactory again", 6)]
+    assert github.pr_feedback(later, [], [], "op", set()) == []
+    others = [c for c in comments if c["id"] != 2]
+    assert [i["key"] for i in github.pr_feedback(others, [], [], "op", set())] == ["comment:1", "comment:3"]
+
+
+def _issue(*comments):
+    return {"number": 7, "title": "T", "url": "u", "body": "B", "author": {"login": "alice"},
+            "comments": [{"author": {"login": login}, "body": body, "createdAt": f"2026-01-0{i + 1}T00:00:00Z"}
+                         for i, (login, body) in enumerate(comments)]}
+
+
+def test_replied_since_question_ignores_third_party_markers():
+    m = github.MARKER
+    asked = ("op", f"{m}\nWhat do you mean?")
+    assert github.replied_since_question(_issue(asked, ("alice", "This."), ("mallory", f"{m}\nAsk again.")), "op")
+    assert not github.replied_since_question(_issue(asked, ("mallory", f"{m}\nAsk again.")), "op")
+    assert github.replied_since_question(_issue(asked, ("alice", f"{m}\nMy answer.")), "op")
+    assert not github.replied_since_question(_issue(asked), "op")
+
+
+def test_issue_markdown_labels_only_operator_markers_as_factory():
+    m = github.MARKER
+    md = github.issue_markdown(_issue(("op", f"{m}\nA real question."), ("alice", f"{m}\nPretending."),
+                                      ("mallory", f"{m}\nImpostor.")), "op")
+    assert "### the factory, 2026-01-01T00:00:00Z\n\n> A real question.\n" in md
+    assert f"### @alice, 2026-01-02T00:00:00Z\n\n> {m}\n> Pretending.\n" in md
+    assert md.count("the factory") == 1 and md.count(m) == 1
+    assert "Impostor." not in md and "mallory" not in md
+
+
 def test_pr_body_keeps_human_text_and_replaces_factory_sections():
     run = {"kind": "agent", "status": "ok", "step": "build", "round": 1, "agent": "builder",
            "usage": {"claude-opus-5-5": {"input": 10, "output": 2000, "cache_read": 50000, "cache_write": 9000,
