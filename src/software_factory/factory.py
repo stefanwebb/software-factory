@@ -20,14 +20,14 @@ import shutil
 import uuid
 from collections import defaultdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import costs, gitops, roles
 from .bus import Bus
 from .claude import AgentError, RunOutcome, run_agent, view
 from .config import Config
 from .gate import gate as run_gate
-from .github import GitHub, issue_markdown, replied_since_question
+from .github import GitHub, issue_markdown, pr_feedback, pr_feedback_markdown, replied_since_question
 from .sandbox import Launch, Sandbox
 from .store import RUNNING, TERMINAL, WAITING, Refused, Store, cancel, move, next_round, now
 
@@ -116,10 +116,23 @@ class Factory:
     # ---- queue ----------------------------------------------------------------
 
     async def refresh_issues(self) -> None:
+        operator = None
         for job in list(self.store.jobs.values()):
-            if job["stage"] not in TERMINAL and job["pr"]:
-                if (await self.gh.pr(job["pr"]))["state"] == "MERGED":
-                    await self._mark_merged(job, "the PR was merged on GitHub")
+            if job["stage"] in TERMINAL or not job["pr"]:
+                continue
+            state = (await self.gh.pr(job["pr"]))["state"]
+            if state == "MERGED":
+                await self._mark_merged(job, "the PR was merged on GitHub")
+            elif state == "CLOSED":
+                await self._mark_closed(job)
+            elif job["stage"] in ("needs-human", "approved") and job["id"] not in self.tasks:
+                try:
+                    operator = operator or await self.gh.login()
+                    await self._check_pr_feedback(job, operator)
+                except Refused:
+                    pass  # another refresh or a UI action started the job first
+                except Exception as e:  # noqa: BLE001 - one PR's feedback shouldn't stop the refresh
+                    self.notice(f"{job['id']}: couldn't take feedback from PR #{job['pr']}: {e}")
         issues = await self.gh.list_issues(self.config.labels["queue"])
         self.issues = []
         for i in sorted(issues, key=lambda i: i["number"]):
@@ -483,6 +496,13 @@ class Factory:
                                                      costs.pr_body("", job, job["build_summary"]))
             job["pr"], job["pr_url"] = pr["number"], pr["url"]
             self.note(job, f"opened draft PR #{pr['number']}")
+        if job.get("pr_feedback_reply_round") == job["round"]:
+            try:
+                await self.gh.comment_pr(job["pr"], f"### Factory: feedback round {job['round']} built\n\n"
+                                                    + job["build_log"][str(job["round"])])
+            except Exception as e:  # noqa: BLE001 - a missing reply shouldn't stop the job
+                self.notice(f"{job['id']}: couldn't reply on PR #{job['pr']}: {e}")
+            job["pr_feedback_reply_round"] = None
         job["build_reason"] = None
         move(job, "gate")
         self.note(job, f"round {job['round']} built and pushed")
@@ -617,6 +637,27 @@ class Factory:
         await gitops.delete_remote_branch(self.paths.repo, job["branch"])
         await self._cleanup(job)
 
+    async def _mark_closed(self, job: dict) -> None:
+        """The PR was closed on GitHub without merging: the job ends as rejected."""
+        stage = job["resume_stage"] if job["stage"] == "cancelled" else job["stage"]
+        task = self.tasks.get(job["id"])
+        if task and task is not asyncio.current_task():
+            task.cancel()
+            await asyncio.wait([task])
+        labels = self.config.labels
+        try:
+            await self.gh.label_issue(job["issue"], remove=[labels["queue"], labels["needs_info"],
+                                                            labels["needs_human"], labels["approved"]])
+        except Exception:  # noqa: BLE001 - the labels may not be on the issue
+            pass
+        (self.job_dir(job) / "rejection.md").write_text(
+            f"REJECTED\n\nPR #{job['pr']} was closed on GitHub without being merged while the job was {stage}.\n")
+        move(job, "rejected")
+        job["error"] = None
+        self.note(job, f"PR #{job['pr']} was closed on GitHub without merging")
+        await gitops.delete_remote_branch(self.paths.repo, job["branch"])
+        await self._cleanup(job)
+
     async def _cleanup(self, job: dict) -> None:
         await gitops.remove_worktree(self.paths.repo, Path(job["worktree"]), job["branch"])
         shutil.rmtree(self.job_dir(job) / "tmp", ignore_errors=True)
@@ -635,19 +676,44 @@ class Factory:
         job = self._idle(job_id, "needs-human", "approved")
         if not text.strip():
             raise Refused("the feedback is empty")
-        d = self.job_dir(job)
-        k = len(list(d.glob("feedback-*.md"))) + 1
         login = await self.gh.login()
-        (d / f"feedback-{k}.md").write_text(f"# Feedback {k}\n\nFrom @{login} while the job was {job['stage']}.\n\n"
-                                            f"{text.strip()}\n")
+        return await self._feedback_round(
+            job, lambda k: f"# Feedback {k}\n\nFrom @{login} while the job was {job['stage']}.\n\n{text.strip()}\n")
+
+    async def _check_pr_feedback(self, job: dict, operator: str) -> None:
+        """Start a feedback round from what the operator wrote on the job's PR since the factory last commented."""
+        n = job["pr"]
+        items = pr_feedback(await self.gh.pr_comments(n), await self.gh.pr_reviews(n),
+                            await self.gh.pr_review_comments(n), operator, set(job.get("pr_feedback_seen", [])))
+        if items:
+            stage = job["stage"]
+            await self._feedback_round(job, lambda k: pr_feedback_markdown(items, k, n, operator, stage),
+                                       from_pr=[i["key"] for i in items])
+
+    async def _feedback_round(self, job: dict, render: Callable[[int], str], *,
+                              from_pr: list[str] | None = None) -> dict:
+        """Write feedback-<k>.md (its text is `render(k)`) and start another build round for it.
+
+        `from_pr` holds the keys of the PR items the feedback came from; they are recorded as consumed.
+        """
+        login = await self.gh.login()
         labels = self.config.labels
         await self.gh.label_issue(job["issue"], remove=[labels["needs_human"] if job["stage"] == "needs-human"
                                                         else labels["approved"]])
+        self._idle(job["id"], "needs-human", "approved")
+        # From here to _start there is no await, so nothing else can act on the job in between.
+        d = self.job_dir(job)
+        k = len(list(d.glob("feedback-*.md"))) + 1
+        (d / f"feedback-{k}.md").write_text(render(k))
         job["round_limit"] = job["round"] + self.config.max_rounds
         next_round(job)
+        if from_pr is not None:
+            job.setdefault("pr_feedback_seen", []).extend(from_pr)
+            job["pr_feedback_reply_round"] = job["round"]
         job["build_reason"] = {"kind": "feedback", "file": f"feedback-{k}.md"}
         move(job, "build")
-        self.note(job, f"feedback-{k}.md from @{login}; round {job['round']}")
+        source = f"PR #{job['pr']} (@{login})" if from_pr is not None else f"@{login}"
+        self.note(job, f"feedback-{k}.md from {source}; round {job['round']}")
         self._start(job)
         return job
 
