@@ -122,7 +122,9 @@ flowchart TB
   <Accordion title="The server is local" icon="house-lock">
     The web server binds to localhost, checks the `Host` header, and refuses
     requests that change state unless they're JSON from the page's own origin,
-    so other websites can't drive it.
+    so other websites can't drive it. With `factory serve --tailnet` the
+    `Host` check accepts one more name, the machine's own tailnet name, and
+    nothing else.
   </Accordion>
 </AccordionGroup>
 
@@ -152,7 +154,12 @@ Be clear-eyed about what isn't covered:
   the token as the agent wrote it, on your local disk. The UI hides it when it
   shows a run's log, but the job's file route (`/api/repos/<repo>/jobs/<id>/files/runs/…`)
   serves the raw file, token included. Keep that in mind before serving on a
-  non-local `--host`.
+  non-local `--host` or sharing with `--tailnet`.
+- **`--tailnet` shares the page with everyone your tailnet lets reach this
+  machine.** The page has no login of its own, so anyone your tailnet's access
+  rules let through can run, merge and reject jobs, and read the raw run logs
+  (which can hold the agents' login token) through the job's file route. Check
+  who your tailnet's access rules let reach this machine before you use it.
 - **The builder can rewrite local git refs** other than its branch's, since it
   writes the shared git object and ref store. Only the job branch is ever pushed.
 - **A sandbox isn't a VM.** It shares the kernel, and reads outside your home

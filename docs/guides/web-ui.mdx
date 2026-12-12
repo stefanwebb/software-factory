@@ -290,3 +290,37 @@ factory. To serve on another interface, pass `--host` (or set
 Only do that on a network you trust: the UI has no login. Installing the app
 and its notifications need a secure origin, which `localhost` is and a plain
 `http://` address on another interface is not.
+
+### On your tailnet
+
+If the machine is on [Tailscale](https://tailscale.com), `factory serve --tailnet`
+shares the page with your tailnet over HTTPS, so you can answer agents or merge
+PRs from your phone or another computer:
+
+```bash
+factory serve --tailnet
+```
+
+It runs `tailscale serve <port>` while the server is up and prints the address,
+`https://<machine>.<tailnet>.ts.net/`. It differs from `--host`:
+
+- The server still binds to `127.0.0.1`. Tailscale forwards requests to it, and
+  the `Host` check accepts exactly one extra name, this machine's tailnet name.
+  Writes still have to come from the page's own origin.
+- It never uses `tailscale funnel`, so the page isn't on the public internet.
+- When the server stops, the `tailscale serve` it started stops too. If
+  something already serves that port, it's left alone, now and on exit.
+- Because the address is HTTPS, installing the app and its notifications work
+  there as they do on `localhost`. Notification links still point at the local
+  address.
+
+If Tailscale isn't installed or connected, or a `tailscale` call fails, `serve`
+prints one `tailnet: not shared: <reason>` line and carries on locally. It
+looks for `tailscale` in `FACTORY_TAILSCALE`, then on your `PATH`, then (on
+macOS) inside the Tailscale app.
+
+<Warning>
+  The page has no login of its own. Anyone your tailnet's access rules let
+  reach this machine can run, merge and reject jobs, and read the raw run logs.
+  See [Known limits](/security/overview#known-limits).
+</Warning>

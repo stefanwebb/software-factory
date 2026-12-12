@@ -39,7 +39,7 @@ machine: it serves every repository on [the machine's list](#factory-add), and
 you can run it from anywhere.
 
 ```bash
-factory serve [--repo PATH] [--host HOST] [--port N] [--open] [--watch [SECONDS]]
+factory serve [--repo PATH] [--host HOST] [--port N] [--open] [--tailnet] [--watch [SECONDS]]
 ```
 
 - Run inside a repository that has a `factory/` folder (or with `--repo`), it
@@ -65,6 +65,14 @@ It refuses a watch interval that isn't `0` or a whole number of at least 30 seco
 </ParamField>
 <ParamField path="--open" type="flag">
   Open the UI in your browser.
+</ParamField>
+<ParamField path="--tailnet" type="flag">
+  Also share the UI on this machine's Tailscale tailnet at `https://<machine>.<tailnet>.ts.net/`, by running
+  `tailscale serve <port>` while the server is up and stopping it on exit (never `tailscale funnel`). A port that is
+  already served is left alone. The binding and `--host` don't change; the `Host` check accepts this machine's tailnet
+  name as well. If Tailscale is missing, disconnected or fails, it prints one `tailnet: not shared: <reason>` line and
+  serves locally. With a server already running it only prints a hint. See
+  [Remote access](/guides/web-ui#on-your-tailnet).
 </ParamField>
 <ParamField path="--watch" type="number">
   Check every repository's queue on a timer, every `SECONDS` (at least 30), doing what **Run queue** does without a
@@ -248,3 +256,4 @@ argument is refused, because it would land in your shell history.
 | `FACTORY_CLAUDE` | The `claude` executable, instead of `[claude] binary`. |
 | `FACTORY_GH` | The `gh` executable. |
 | `FACTORY_SRT` | The `srt` executable, instead of `[sandbox] binary`. |
+| `FACTORY_TAILSCALE` | The `tailscale` executable for `factory serve --tailnet`, instead of the one on `PATH` or in the macOS app. |
