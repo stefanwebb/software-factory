@@ -3,11 +3,14 @@
 
 `pr merge` also fast-forwards the base branch on `origin` to the PR's pushed head.
 """
-import json, os, subprocess, sys
+import fcntl, json, os, subprocess, sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 path = Path(os.environ["FAKE_GH_STATE"])
+# Concurrent jobs run gh at the same time: hold a lock until exit so no run overwrites another's state.
+lock = open(path.with_suffix(".lock"), "w")
+fcntl.flock(lock, fcntl.LOCK_EX)
 state = json.loads(path.read_text())
 args = sys.argv[1:]
 state.setdefault("calls", []).append(args)
