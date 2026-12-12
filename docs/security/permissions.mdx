@@ -112,7 +112,7 @@ saved, and again whenever denials are shown.
 
 The **Denials** page in the [web UI](/guides/web-ui#denials),
 [`factory status --denials`](/reference/cli#factory-status) and
-[`GET /api/denials`](/reference/http-api) group the denials of every job by
+[`GET /api/repos/{repo}/denials`](/reference/http-api) group the denials of every job by
 kind and pattern, with a count, the jobs and roles, and the latest example.
 For a Bash pattern refused by `auto` or `dontAsk` they suggest a config line:
 

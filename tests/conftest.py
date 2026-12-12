@@ -211,6 +211,19 @@ def pytest_collection_modifyitems(config, items) -> None:
             item.add_marker(skip)
 
 
+@pytest.fixture(autouse=True)
+def machine_home(tmp_path: Path, monkeypatch) -> Path:
+    """Each test gets its own machine folder (the list of repositories lives there), a server port
+    nothing listens on, and a notifier that only records what it was asked to show."""
+    home = tmp_path / "factory-home"
+    home.mkdir()
+    (home / "config.toml").write_text("[server]\nport = 1\n")
+    monkeypatch.setenv("FACTORY_HOME", str(home))
+    monkeypatch.setenv("FACTORY_NOTIFY", str(FAKE_BIN / "notify"))
+    monkeypatch.setenv("FAKE_NOTIFY_LOG", str(tmp_path / "notifications.jsonl"))
+    return home
+
+
 @pytest.fixture
 def sandbox(tmp_path: Path, monkeypatch) -> Sandbox:
     origin, repo = tmp_path / "origin.git", tmp_path / "repo"

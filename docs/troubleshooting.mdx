@@ -11,10 +11,11 @@ run's console, and the files in `factory/jobs/<job>/`.
 ## Setup
 
 <AccordionGroup>
-  <Accordion title="factory serve: “agents run sandboxed, but: the sandbox runtime `srt` isn't installed”">
-    Install it with `npm install -g @anthropic-ai/sandbox-runtime`. On Linux, also
+  <Accordion title="“can't be served: agents run sandboxed, but the sandbox runtime `srt` isn't installed”">
+    `factory serve` prints this for a repository it won't load, and the page shows it in place of that
+    repository's board. Install it with `npm install -g @anthropic-ai/sandbox-runtime`. On Linux, also
     install `bubblewrap`, `socat` and `ripgrep`. Or set `[sandbox] enabled = false`
-    to run unsandboxed (not recommended).
+    to run unsandboxed (not recommended). Then press **Try again** on the page, or restart `factory serve`.
   </Accordion>
   <Accordion title="“sandboxed agents have no Claude login”">
     Run `claude setup-token` in a normal terminal, then `factory token` and paste the
@@ -100,8 +101,22 @@ Each run's exact profile is in `factory/jobs/<job>/sandbox/<run>.json`.
 
 <AccordionGroup>
   <Accordion title="The dot in the top bar isn't green">
-    The live connection dropped. The page reconnects by itself. If it doesn't,
-    check `factory serve` is still running and reload.
+    The live connection dropped, and a red bar under the top bar says so. The page reconnects by itself. If it
+    doesn't, check `factory serve` is still running and reload.
+  </Accordion>
+  <Accordion title="The app opens on “The factory isn't running”">
+    The installed app is a window onto the server on this computer, and the server isn't up. Run `factory serve`
+    in a terminal and leave it open; the app loads by itself within a few seconds.
+  </Accordion>
+  <Accordion title="A repository is missing from the page">
+    The server only shows repositories on this machine's list. Run `factory repos` to see it and `factory add`
+    inside the repository to put it there.
+  </Accordion>
+  <Accordion title="No notifications arrive">
+    The bell in the top bar must say **Notifying**, and macOS must allow notifications from your browser (or from
+    the installed app) in System Settings. Focus modes silence them. With no page open, the server sends them itself:
+    allow notifications from Script Editor, which is what macOS attributes them to unless `terminal-notifier` is
+    installed.
   </Accordion>
   <Accordion title="403 “forbidden host” or “cross-origin request refused”">
     The server only answers loopback hosts and same-origin, JSON writes. Use

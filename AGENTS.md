@@ -13,7 +13,9 @@ factory itself. Read `DESIGN.md` for how it works and why.
   - `uv run pytest -q`
 - Hostile-input tests (skipped by default; run before a release):
   `uv run pytest -q --hostile tests/test_hostile.py`
-- Run the UI against a repo: `uv run factory serve` from that repo's root.
+- Run the UI: `uv run factory serve`. One server serves every repository on the machine's list
+  (`factory repos`); started inside a repo, it adds that repo first. Don't point a second server at a
+  repo another server is running jobs for: starting up marks its running jobs as interrupted.
 
 ## Layout
 
@@ -24,16 +26,20 @@ factory itself. Read `DESIGN.md` for how it works and why.
 - `roles.py`: per-role tools, permission rules, JSON schemas, Markdown renderers
 - `prompts/*.md`: the agent prompts (`_common.md` goes into every agent)
 - `sandbox.py`: per-run `srt` sandbox profiles and environments for agents and the gate
+- `machine.py`: what belongs to the machine, not a repo: the list of repositories and the server's settings
+- `hub.py`: one `Factory` per listed repository, on one event bus; `notify.py`: desktop notifications
 - `deps.py`: `Depends on #N` declarations between queued issues, cycles, start order
 - `followups.py`: agents' suggested follow-ups: recording, de-duplication, `follow-ups.md`, the new-issue link
 - `gate.py`, `gitops.py`, `github.py`, `costs.py`, `server.py`, `cli.py`
-- `static/`: the vanilla-JS UI (no build step, no frameworks)
+- `static/`: the vanilla-JS UI (no build step, no frameworks), installable as an app: `manifest.webmanifest`,
+  `sw.js` (only ever serves `offline.html` when the server is down) and `icons/` (drawn by `scripts/make_icons.py`)
 - `templates/`: what `factory init` writes into a target repo
 - `docs/`: the Mintlify documentation site (`cd docs && npx mint dev` to preview);
   update it when behaviour it describes changes
 - `tests/`: pytest; `tests/fake_bin/{claude,gh}` simulate the CLIs, and
-  `conftest.py` builds a sandbox repo with a local bare `origin`; `fake_bin/srt`
-  records each sandbox profile and runs the command unsandboxed
+  `conftest.py` builds a sandbox repo with a local bare `origin` and gives each test its own machine folder;
+  `fake_bin/srt` records each sandbox profile and runs the command unsandboxed, and `fake_bin/notify` records
+  desktop notifications instead of showing them
 
 ## Conventions
 

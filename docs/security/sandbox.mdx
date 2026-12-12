@@ -97,9 +97,10 @@ factory doctor                                  # includes a sandbox self-test
 ```
 
 <Warning>
-  **No silent fallback.** If `srt` or the login is missing, `factory serve`
-  refuses to start, and a job that reaches an agent step stops with an
-  error. Agents never run unsandboxed by accident.
+  **No silent fallback.** If `srt` or the login is missing, the server doesn't
+  load that repository: `factory serve` says why when it starts and the page
+  shows it in place of the board. A job that reaches an agent step without
+  them stops with an error. Agents never run unsandboxed by accident.
 </Warning>
 
 ## Configure it

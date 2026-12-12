@@ -5,13 +5,14 @@
 | Piece | Where | Job |
 |---|---|---|
 | Queue | GitHub issues labelled `factory` | what to build |
-| Orchestrator | `factory.py`, served by `server.py` | the pipeline as a state machine; every git and GitHub side effect |
+| Orchestrator | `factory.py`, one per repository | the pipeline as a state machine; every git and GitHub side effect |
+| Server | `hub.py`, `server.py`, `machine.py` | one per machine: every listed repository's orchestrator behind one API and one page |
 | Agents | `prompts/*.md` + `roles.py` | one headless `claude -p` per step; each returns a typed verdict |
 | Runner | `claude.py` | builds the command, streams stream-json to disk and the browser, extracts usage |
 | Gate | `gate.py` | runs the main checkout's `factory/checks.sh` in the worktree; protected and forbidden paths |
 | Sandbox | `sandbox.py` | per-run `srt` profiles for agents and the gate; clean environment |
 | State | `factory/jobs/<job>/` in the target repo | `job.json`, every step's Markdown file, every run's raw log |
-| UI | `static/` | board, live console per run, files, usage, human actions |
+| UI | `static/` | board, live console per run, files, usage, human actions; installable as an app; notifications |
 | Exit | the PR | one per issue; its description carries the usage table |
 
 Stages: `intake → spec → build → gate → review → approve → (merging) → merged`,
@@ -76,7 +77,7 @@ rule matched, else `allowlist` in `dontAsk` or `classifier` in `auto`) and a
 short `pattern` (the tool name, or `Bash: <command words>` such as
 `Bash: uv run`), and redacts the agents' token before the input is cut to 300
 characters. The run stores its `permission_mode`. The Denials page
-(`#/denials`), `GET /api/denials` and `factory status --denials` group every
+(`#/r/<repo>/denials`), `GET /api/repos/<repo>/denials` and `factory status --denials` group every
 job's denials by kind and pattern, with a suggested `builder_bash` or
 `extra_tools` line for Bash patterns the mode refused. Old records are
 classified on read; nothing rewrites `job.json` or the config. Strict allowlists turned out to cost turns: agents tried shell one-liners,
@@ -324,6 +325,44 @@ and rejects changes to the factory's own guardrails unless the operator asked
 for them. The marker can only lower trust, so anyone may add it. Follow-ups
 are read from output that `_agent` has already redacted, and a replay records
 none.
+
+**One server per machine.** The page is meant to be one app you leave open,
+so one server serves every repository instead of one each. The list of
+repositories is the machine's (`~/.software-factory/repos.json`, edited by
+`factory add` / `remove` and by `init`), and so is where the server listens.
+Everything else stays where it was: each repository has its own
+`factory/config.toml`, jobs, worktrees, `concurrency` and `Factory` object,
+and no repository's state is stored outside it. `hub.py` holds the factories
+and gives each a view of one shared event bus that tags what it publishes
+with the repository's name; the API puts the name in the path
+(`/api/repos/<repo>/…`), and one event stream carries everything, so the page
+can count and announce what is waiting in repositories it isn't showing. A
+repository that can't be loaded (broken config, missing folder, no sandbox)
+stays on the hub with the reason and the rest carry on; that is also how "no
+sandbox, no agents" is kept now that the server no longer refuses to start.
+Starting a server marks a repository's running jobs as interrupted, so a
+second `factory serve` never starts one: it finds the first on the port, has
+it re-read the list, and exits.
+
+**Installable, and only as a window.** A manifest, icons and a service worker
+make the page installable as a desktop app. The service worker does one thing:
+when a navigation fails because the server isn't running, it answers with a
+cached page that says so and how to start it. It caches nothing else, because
+a stale board is worse than none. The page still has no build step: the icons
+are committed PNGs drawn by `scripts/make_icons.py`.
+
+**Someone is told when a job needs them, once.** A job "needs you" when it
+enters `needs-info`, `needs-human` or `approved`, or stops with an error
+(`notify.needs_you`, mirrored by `needsYou` in the page; a test holds the two
+together). An open page announces it with the browser's Notification API and
+says so when it connects (`/api/events?notify=1`). While at least one such
+page is connected the server stays quiet; otherwise `notify.py` shows a
+desktop notification itself (macOS: `terminal-notifier` or `osascript`, or
+whatever `$FACTORY_NOTIFY` names). Issue titles are untrusted, so the text is
+only ever passed as arguments, never put inside a script. What was already
+waiting at startup is not announced again. Web push to a closed app was left
+out: it needs an encryption library, against the standard-library-only rule,
+and the server-side notification covers the same case on the same machine.
 
 ## Guardrails
 

@@ -70,6 +70,7 @@ def verdict_of(path: Path) -> str | None:
 class Factory:
     def __init__(self, config: Config, gh: GitHub | None = None, watch: int | None = None):
         self.config = config
+        self.name = config.paths.repo.name  # how the server's addresses and events refer to this repository
         self.watch_interval = config.watch_interval if watch is None else check_watch_interval(watch)
         self.watcher: asyncio.Task | None = None
         self.watch_sleep = asyncio.sleep
@@ -117,6 +118,7 @@ class Factory:
     def snapshot(self) -> dict:
         jobs = sorted(self.store.jobs.values(), key=lambda j: j["id"])
         return {
+            "name": self.name,
             "repo": str(self.paths.repo),
             "config": {k: self.config[k] for k in ("concurrency", "max_rounds", "base_branch", "auto_merge")}
                       | {"labels": self.config.labels, "sandbox": self.sandbox.enabled, "watch": self.watch_interval},

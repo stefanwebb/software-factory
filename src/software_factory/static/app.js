@@ -1,4 +1,5 @@
-// Software factory UI: a board of jobs and a live view of each headless Claude run.
+// Software factory UI: a board of jobs and a live view of each headless Claude run, for every
+// repository the machine's one server looks after.
 "use strict";
 
 const RUNNING = ["intake", "spec", "build", "gate", "review", "approve", "merging"];
@@ -6,6 +7,11 @@ const WAITING = ["needs-info", "needs-human", "approved", "cancelled"];
 const STEPS = ["intake", "spec", "build", "gate", "review", "approve", "merge"];
 
 const S = {
+  repos: {},     // name → { name, path, error, state, jobs, issues, deps, queueLoad }, for every repository on the list
+  order: [],     // their names, in the list's order
+  repo: null,    // the one being shown; state, jobs, issues, deps and queueLoad below are always its
+  booted: false, // whether the server has told us the list yet
+  es: null,
   state: null,
   jobs: {},
   issues: [],
@@ -19,7 +25,7 @@ const S = {
   actionKey: null,
   queueLoad: "idle",  // idle | loading | failed | ok: the last queue refresh from GitHub
   deps: { edges: [], cycles: [] },  // `requires` edges between issues, and the cycles left out of them
-  view: "board",  // board | graph | job | denials
+  view: "board",  // board | graph | job | denials | blank (no repository to show)
   front: "board",  // board | graph: the front view last shown, where the job view's back link goes
   openSuggestions: new Set(),  // `jobId/id` of suggestion Details left open, and "handled" for the disclosure
 };
@@ -94,6 +100,23 @@ async function api(method, path, body) {
   return data;
 }
 
+// localStorage, where it is allowed.
+function recall(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function remember(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // private windows may refuse; the choice then lasts until the page closes
+  }
+}
+
 async function act(button, fn) {
   const label = button.textContent;
   button.disabled = true;
@@ -123,6 +146,133 @@ function verdictPill(name, verdict) {
   const cls = { PASS: "ok", CHANGES: "warn", FAIL: "bad", invalid: "bad" }[verdict] || "";
   const mark = { PASS: "✓", CHANGES: "✗", FAIL: "✗", pending: "…" }[verdict] || "?";
   return h("span", { class: `pill ${cls}`, title: `${name}: ${verdict}` }, `${name} ${mark}`);
+}
+
+// ---- repositories ---------------------------------------------------------------
+
+// One server looks after every repository on this machine's list. The page keeps all of their
+// state, so it can count and announce what is waiting anywhere, and shows one at a time.
+const repoPath = (path, name = S.repo) => `/api/repos/${encodeURIComponent(name)}${path}`;
+const here = (rest = "", name = S.repo) => `#/r/${encodeURIComponent(name || "")}${rest}`;
+const NO_DEPS = { edges: [], cycles: [] };
+const waitingIn = (r) => Object.values(r.jobs).filter((job) => bucket(job) === "waiting").length;
+
+function showRepo(name) {
+  if (S.repo !== name) {
+    S.repo = name;
+    S.selected = null;
+    S.run = null;
+    S.file = null;
+    S.actionKey = null;
+    closeRunStream();
+    fill($("detail"));
+    if (name) remember("factory.repo", name);
+  }
+  const r = S.repos[name];
+  S.state = r ? r.state : null;
+  S.jobs = r ? r.jobs : {};
+  S.issues = r ? r.issues : [];
+  S.deps = r ? r.deps : NO_DEPS;
+  S.queueLoad = r ? r.queueLoad : "idle";
+}
+
+// The switcher under the top bar, and everything that counts what is waiting across repositories.
+function renderRepos() {
+  let total = 0;
+  $("subbar").hidden = !S.order.length;
+  fill($("repos"), S.order.map((name) => {
+    const r = S.repos[name];
+    const n = waitingIn(r);
+    total += n;
+    return h("a", {
+        class: `repo-tab${name === S.repo ? " active" : ""}${r.error ? " broken" : ""}`,
+        href: here(frontRest(), name),
+        title: r.error ? `${r.path}\n${r.error}` : r.path,
+        "aria-current": name === S.repo ? "page" : null,
+      },
+      name,
+      n ? h("span", { class: "badge", title: `${n} waiting on you` }, n) : null,
+      r.error ? h("span", { class: "badge bad" }, "!") : null);
+  }));
+  $("home").href = here();
+  $("denials-link").href = here("/denials");
+  document.querySelectorAll(".view-toggle a").forEach((a) => {
+    a.href = here(a.dataset.view === "graph" ? "/graph" : "");
+    if (a.dataset.view === S.front) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  });
+  document.title = total ? `(${total}) Software factory` : "Software factory";
+  if (navigator.setAppBadge) (total ? navigator.setAppBadge(total) : navigator.clearAppBadge()).catch(() => {});
+}
+
+// What shows instead of a board: there are no repositories, or the selected one couldn't be loaded.
+function renderBlank() {
+  const r = S.repos[S.repo];
+  const retry = h("button", { onclick: (e) => act(e.currentTarget, () => api("POST", "/api/repos/sync")) }, "Try again");
+  fill($("blank"), r
+    ? h("div", { class: "empty" },
+        h("h2", {}, `${r.name} couldn't be loaded`),
+        h("p", { class: "why" }, r.error || "The server gave no reason."),
+        h("p", { class: "fine" }, r.path),
+        h("p", {}, "Fix that, then ", retry, " or take it off the list with ", h("code", {}, `factory remove ${r.name}`), "."))
+    : h("div", { class: "empty" },
+        h("h2", {}, "No repositories yet"),
+        h("p", {}, "In a repository, run ", h("code", {}, "factory init"), " to set it up, or ",
+          h("code", {}, "factory add"), " if it already has a factory/ folder. It appears here straight away.")));
+}
+
+// Read the shown repository's queue from GitHub: on every page load, and the first time a repository is shown.
+function loadQueue(always) {
+  const r = S.repos[S.repo];
+  if (!r || !r.state || r.queueLoad === "loading") return;
+  if (always || (!r.state.issues_at && r.queueLoad === "idle")) act($("refresh"), refreshQueue);
+}
+
+// ---- notifications --------------------------------------------------------------
+
+// Why a job needs a person, or null. notify.py has the same rule for the server's own notifications,
+// which it sends only while no page that notifies is connected.
+function needsYou(job) {
+  if (stopped(job)) return "Stopped: resume to continue";
+  if (job.stage === "approved") return `Approved: PR #${job.pr} is ready to merge`;
+  return { "needs-info": "Intake has a question for the author", "needs-human": "Needs your decision" }[job.stage] || null;
+}
+
+const canNotify = () => "Notification" in window;
+const notifying = () => canNotify() && Notification.permission === "granted" && recall("factory.notify") !== "off";
+
+// Called for every change to a job, in any repository: say so when it has just started to need a person.
+function announce(repo, before, job) {
+  const reason = needsYou(job);
+  if (!reason || (before && needsYou(before) === reason)) return;
+  const text = `#${job.issue} ${job.title}: ${reason}`;
+  if (document.visibilityState === "visible" && document.hasFocus()) {
+    toast(S.order.length > 1 ? `${repo} · ${text}` : text, "info");  // already looking at the page
+    return;
+  }
+  if (!notifying()) return;
+  const note = new Notification(`Software factory · ${repo}`, { body: text, tag: `${repo}/${job.id}`, icon: "/static/icons/icon-192.png" });
+  note.onclick = () => {
+    window.focus();
+    location.hash = here(`/job/${encodeURIComponent(job.id)}`, repo);
+    note.close();
+  };
+}
+
+function renderBell() {
+  if (!canNotify()) return;
+  const bell = $("bell");
+  const state = Notification.permission === "denied" ? "blocked" : notifying() ? "on" : "off";
+  bell.hidden = false;
+  bell.disabled = state === "blocked";
+  bell.classList.toggle("on", state === "on");
+  bell.setAttribute("aria-pressed", String(state === "on"));
+  $("bell-text").textContent = { on: "Notifying", off: "Notify me", blocked: "Notifications blocked" }[state];
+  bell.title = {
+    on: "This page tells you when a job needs you. Click to turn that off.",
+    off: "Get a desktop notification when a job needs you, while this page is open.",
+    blocked: "Your browser is blocking notifications from this page; allow them in its site settings.",
+  }[state];
 }
 
 // ---- board ---------------------------------------------------------------------
@@ -208,8 +358,11 @@ function callToAction(job) {
 
 function renderStats() {
   const st = S.state;
-  if (!st) return;
-  $("repo").textContent = st.repo;
+  $("refresh").disabled = $("run-queue").disabled = !st;
+  if (!st) {
+    fill($("stats"));
+    return;
+  }
   const jobs = Object.values(S.jobs);
   const slots = jobs.filter((j) => RUNNING.includes(j.stage)).length;
   const waiting = jobs.filter((j) => bucket(j) === "waiting").length;
@@ -276,7 +429,7 @@ function runIssue(issue, button) {
     if (!window.confirm(`#${issue.number} is blocked by ${why}. Run it anyway?`)) return;
   }
   return act(button, async () => {
-    const job = await api("POST", `/api/issues/${issue.number}/run`);
+    const job = await api("POST", repoPath(`/issues/${issue.number}/run`));
     if (S.selected) selectJob(job.id);  // on the board or graph, the new job just appears
   });
 }
@@ -291,7 +444,8 @@ function issueCard(issue) {
       h("button", { class: "small", onclick: (e) => runIssue(issue, e.currentTarget) }, "Run")),
     h("a", { class: "title", href: issue.url, target: "_blank", rel: "noopener", title: issue.title }, issue.title),
     issue.blocked ? h("div", { class: "why" }, issue.blocked) : null,
-    blocked.length ? h("div", { class: "blockers" }, blocked.map(blockerChip)) : null);}
+    blocked.length ? h("div", { class: "blockers" }, blocked.map(blockerChip)) : null);
+}
 
 // What an empty Queue says: it depends on whether the issues have been read from GitHub yet.
 function queueEmpty() {
@@ -309,9 +463,9 @@ function keptDetails(key, attrs, ...children) {
 }
 
 const setFollowUp = (job, f, status) =>
-  api("POST", `/api/jobs/${encodeURIComponent(job.id)}/follow-ups/${encodeURIComponent(f.id)}`, { status });
+  api("POST", repoPath(`/jobs/${encodeURIComponent(job.id)}/follow-ups/${encodeURIComponent(f.id)}`), { status });
 
-const jobLink = (job) => h("a", { class: "source", href: `#/job/${encodeURIComponent(job.id)}`, title: job.title },
+const jobLink = (job) => h("a", { class: "source", href: here(`/job/${encodeURIComponent(job.id)}`), title: job.title },
   `#${job.issue} · ${job.title}`);
 
 // One open follow-up an agent suggested: file it as a pre-filled GitHub issue, or dismiss it.
@@ -539,54 +693,65 @@ function renderGraph() {
 
 // ---- detail ----------------------------------------------------------------------
 
-// The address says which view is showing: #/ is the board, #/graph the dependency graph,
-// #/job/<id> is one job, #/denials is every job's refused tool calls.
+// The address says what is showing: #/r/<repo> is that repository's board, #/r/<repo>/graph its
+// dependency graph, #/r/<repo>/job/<id> one of its jobs, and #/r/<repo>/denials every refused tool call in it.
 function selectJob(id) {
-  location.hash = id ? `#/job/${encodeURIComponent(id)}` : frontHash();
+  location.hash = id ? here(`/job/${encodeURIComponent(id)}`) : frontHash();
 }
 
-const frontHash = () => (S.front === "graph" ? "#/graph" : "#/");
+// The front view last shown, board or graph: where a job's back link goes, and what a repository's tab opens.
+const frontRest = () => (S.front === "graph" ? "/graph" : "");
+const frontHash = () => here(frontRest());
 
-// The last front view chosen, so an address with no hash opens it again. Without localStorage it's just not kept.
-function savedView() {
-  try {
-    return localStorage.getItem("factory.view") === "graph" ? "graph" : "board";
-  } catch {
-    return "board";
-  }
-}
-
-function saveView(view) {
-  try {
-    localStorage.setItem("factory.view", view);
-  } catch {
-    // not remembered
-  }
-}
+// The front view last chosen, so an address that names no view opens it again.
+const savedView = () => (recall("factory.view") === "graph" ? "graph" : "board");
 
 function route() {
-  if ((location.hash === "" || location.hash === "#") && savedView() === "graph") history.replaceState(null, "", "#/graph");
-  document.querySelectorAll(".view-toggle a").forEach((a) => {
-    if (a.getAttribute("href") === (location.hash === "#/graph" ? "#/graph" : "#/")) a.setAttribute("aria-current", "page");
-    else a.removeAttribute("aria-current");
-  });
-  if (location.hash === "#/denials") {
-    document.body.dataset.view = S.view = "denials";
-    renderDenials();
-    return;
-  }
-  const m = location.hash.match(/^#\/job\/([^/]+)$/);
+  let name = null;
   let id = null;
+  let view = null;
+  const m = location.hash.match(/^#\/r\/([^/]+)(?:\/(job)\/([^/]+)|\/(graph|denials))?$/);
+  const old = location.hash.match(/^#\/(?:job\/([^/]+)|(graph|denials))$/);  // an address from before there were repositories
   try {
-    id = m ? decodeURIComponent(m[1]) : null;
+    if (m) {
+      name = decodeURIComponent(m[1]);
+      if (m[2]) id = decodeURIComponent(m[3]);
+    } else if (old && old[1]) {
+      id = decodeURIComponent(old[1]);
+    }
   } catch {
     id = null;
   }
-  S.view = id ? "job" : location.hash === "#/graph" ? "graph" : "board";
-  document.body.dataset.view = S.view;
-  if (!id) {
-    S.front = S.view;
-    saveView(S.view);
+  if (id) view = "job";
+  else if (m) view = m[4] || "board";
+  else view = (old && old[2]) || savedView();  // no view in the address: the front view last chosen
+
+  if (S.booted && !S.repos[name]) {  // no repository in the address, or one that isn't on the list
+    if (name) [id, view] = [null, savedView()];
+    const last = recall("factory.repo");
+    name = S.repos[last] ? last : S.order[0] || null;
+  }
+  showRepo(name);
+  if (S.booted) {
+    const r = S.repos[name];
+    if (!r || !r.state) [id, view] = [null, "blank"];
+    const rest = view === "job" ? `/job/${encodeURIComponent(id)}` : view === "graph" || view === "denials" ? `/${view}` : "";
+    if (name && location.hash !== here(rest)) history.replaceState(null, "", here(rest));
+  }
+  S.view = document.body.dataset.view = view;
+  if (view === "board" || view === "graph") {
+    S.front = view;
+    remember("factory.view", view);
+  }
+  renderRepos();
+  if (view === "blank") {
+    renderStats();
+    renderBlank();
+    return;
+  }
+  if (view === "denials") {
+    renderDenials();
+    return;
   }
   if (S.selected !== id) {
     S.selected = id;
@@ -597,6 +762,7 @@ function route() {
     buildDetail();
   }
   renderBoard();
+  loadQueue(false);
 }
 
 function buildDetail() {
@@ -677,7 +843,7 @@ async function renderBanner(job) {
     if (el.dataset.key === key) return;
     el.dataset.key = key;
     try {
-      const text = await api("GET", `/api/jobs/${job.id}/files/${file}`);
+      const text = await api("GET", repoPath(`/jobs/${job.id}/files/${file}`));
       const section = job.stage === "needs-human" ? "## For the human" : "## Questions";
       const body = text.includes(section) ? text.split(section)[1].split("\n## ")[0].trim() : text.split("\n").slice(1).join("\n").trim();
       fill(el, h("div", { class: "banner info" },
@@ -709,7 +875,7 @@ function renderActions(job) {
   if (S.actionKey === key) return;
   S.actionKey = key;
   const el = $("d-actions");
-  const post = (path, body) => api("POST", `/api/jobs/${job.id}/${path}`, body);
+  const post = (path, body) => api("POST", repoPath(`/jobs/${job.id}/${path}`), body);
   const btn = (label, path, cls) => h("button", { class: cls || "", onclick: (e) => act(e.currentTarget, () => post(path)) }, label);
   const rejectToggle = () => {
     const holder = h("div", { class: "action-form", style: "display:none" });
@@ -839,7 +1005,7 @@ function openRun(runId, keepFollow) {
   $("console-title").textContent = run ? `${run.agent} · ${run.step} · ${run.session_id || run.id}` : runId;
   fill($("console"), );
   renderRuns(job);
-  const es = new EventSource(`/api/jobs/${encodeURIComponent(job.id)}/runs/${encodeURIComponent(runId)}/stream`);
+  const es = new EventSource(repoPath(`/jobs/${encodeURIComponent(job.id)}/runs/${encodeURIComponent(runId)}/stream`));
   es.onmessage = (m) => {
     const evt = JSON.parse(m.data);
     if (evt.type === "log") {
@@ -877,11 +1043,11 @@ async function renderFiles(job) {
   const list = h("div", { class: "file-list" });
   const view = h("pre", { class: "file-view" }, "Select a file.");
   fill(body, h("div", { class: "pane" }, h("div", { class: "files" }, list, view)));
-  const info = await api("GET", `/api/jobs/${job.id}`);
+  const info = await api("GET", repoPath(`/jobs/${job.id}`));
   const show = async (f) => {
     S.file = f;
     list.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.f === f));
-    view.textContent = await api("GET", `/api/jobs/${job.id}/files/${f}`);
+    view.textContent = await api("GET", repoPath(`/jobs/${job.id}/files/${f}`));
   };
   fill(list, ...info.files.map((f) => h("button", { dataset: { f }, onclick: () => show(f) }, f)));
   if (!info.files.length) list.append(h("div", { class: "fine" }, "No files yet."));
@@ -934,7 +1100,7 @@ async function renderDenials() {
   fill(el, h("div", { class: "empty" }, "Loading…"));
   let data;
   try {
-    data = await api("GET", "/api/denials");
+    data = await api("GET", repoPath("/denials"));
   } catch (e) {
     fill(el, h("div", { class: "empty" }, `Couldn't load the denials: ${e.message}`));
     return;
@@ -956,24 +1122,69 @@ async function renderDenials() {
         h("td", { class: "n" }, fmtN(g.jobs)),
         h("td", {}, g.roles.join(", ")),
         h("td", { class: "example" }, h("code", { title: g.example }, short(g.example)),
-          g.example_job ? h("div", { class: "fine" }, h("a", { href: `#/job/${encodeURIComponent(g.example_job)}` }, g.example_job)) : null),
+          g.example_job ? h("div", { class: "fine" }, h("a", { href: here(`/job/${encodeURIComponent(g.example_job)}`) }, g.example_job)) : null),
         h("td", { class: "suggestion" }, g.suggestion || "—"))))) : h("div", { class: "empty" }, "No denials recorded.")));
 }
 
 // ---- live updates ------------------------------------------------------------------------
 
+// The server's list of repositories with each one's state: sent when the stream opens (so also
+// after every reconnect) and whenever the list changes.
+function applyHub(hub) {
+  const first = !S.booted;
+  const repos = {};
+  for (const item of hub.repos) {
+    const was = S.repos[item.name];
+    const jobs = item.state ? Object.fromEntries(item.state.jobs.map((j) => [j.id, j])) : {};
+    if (was && was.state) for (const job of Object.values(jobs)) announce(item.name, was.jobs[job.id], job);
+    repos[item.name] = {
+      name: item.name, path: item.path, error: item.error, state: item.state, jobs,
+      issues: item.state ? item.state.issues : [], deps: (item.state && item.state.dependencies) || NO_DEPS,
+      queueLoad: was ? was.queueLoad : "idle",
+    };
+  }
+  S.repos = repos;
+  S.order = hub.repos.map((r) => r.name);
+  S.booted = true;
+  route();
+  if (S.selected && document.body.dataset.view === "job") {
+    if (!$("d-title")) buildDetail();  // opened on a job's address before the state arrived
+    else renderDetail(false);
+  }
+  if (first) loadQueue(true);
+}
+
 function onEvent(evt) {
+  if (evt.type === "hub") {
+    applyHub(evt.hub);
+    return;
+  }
+  if (evt.type === "notice") {
+    toast(evt.repo && S.order.length > 1 ? `${evt.repo}: ${evt.text}` : evt.text, evt.level);
+    return;
+  }
+  const r = S.repos[evt.repo];
+  if (!r || !r.state) return;
+  const shown = evt.repo === S.repo && document.body.dataset.view !== "blank";
   if (evt.type === "state") {
-    S.state = evt.state;
-    S.jobs = Object.fromEntries(evt.state.jobs.map((j) => [j.id, j]));
-    S.issues = evt.state.issues;
-    S.deps = evt.state.dependencies || { edges: [], cycles: [] };
+    const before = r.jobs;
+    r.state = evt.state;
+    r.jobs = Object.fromEntries(evt.state.jobs.map((j) => [j.id, j]));
+    r.issues = evt.state.issues;
+    r.deps = evt.state.dependencies || NO_DEPS;
+    for (const job of Object.values(r.jobs)) announce(r.name, before[job.id], job);
+    renderRepos();
+    if (!shown) return;
+    showRepo(r.name);
     renderBoard();
-    if (S.selected && !$("d-title")) buildDetail();  // opened on a job's address before the state arrived
+    if (S.selected && !$("d-title")) buildDetail();
     else if (S.selected && S.jobs[S.selected]) renderDetail(false);
   } else if (evt.type === "job") {
-    const prev = S.jobs[evt.job.id];
-    S.jobs[evt.job.id] = evt.job;
+    const prev = r.jobs[evt.job.id];
+    r.jobs[evt.job.id] = evt.job;
+    announce(r.name, prev, evt.job);
+    renderRepos();
+    if (!shown) return;
     renderBoard();
     if (S.selected === evt.job.id) {
       if (!prev || !$("d-title")) buildDetail();
@@ -981,24 +1192,24 @@ function onEvent(evt) {
       maybeFollow(evt.job);
     }
   } else if (evt.type === "run") {
-    const job = S.jobs[evt.job];
+    const job = r.jobs[evt.job];
     if (!job) return;
-    const i = job.runs.findIndex((r) => r.id === evt.run.id);
+    const i = job.runs.findIndex((run) => run.id === evt.run.id);
     if (i >= 0) job.runs[i] = evt.run; else job.runs.push(evt.run);
-    if (S.selected === evt.job && S.tab === "live") {
+    if (shown && S.selected === evt.job && S.tab === "live") {
       renderRuns(job);
       maybeFollow(job);
     }
   } else if (evt.type === "issues") {
-    S.issues = evt.issues;
-    S.deps = evt.dependencies || { edges: [], cycles: [] };
-    if (S.state) S.state.issues_at = evt.issues_at;
+    r.issues = evt.issues;
+    r.deps = evt.dependencies || NO_DEPS;
+    r.state.issues_at = evt.issues_at;
+    if (!shown) return;
+    showRepo(r.name);
     renderBoard();
   } else if (evt.type === "draining") {
-    if (S.state) S.state.draining = evt.draining;
-    renderStats();
-  } else if (evt.type === "notice") {
-    toast(evt.text, evt.level);
+    r.state.draining = evt.draining;
+    if (shown) renderStats();
   }
 }
 
@@ -1008,31 +1219,82 @@ function maybeFollow(job) {
   if (latest.id !== S.run && latest.status === "running") openRun(latest.id, true);
 }
 
+// One stream carries every repository's events. `notify=1` tells the server this page shows its own
+// notifications, so the server only sends desktop ones while no such page is connected.
 function connect() {
-  const es = new EventSource("/api/events");
-  es.onopen = () => $("conn").classList.add("live");
-  es.onerror = () => $("conn").classList.remove("live");
+  if (S.es) S.es.close();
+  const es = new EventSource(`/api/events${notifying() ? "?notify=1" : ""}`);
+  es.onopen = () => { $("conn").classList.add("live"); $("down").hidden = true; };
+  es.onerror = () => { $("conn").classList.remove("live"); $("down").hidden = false; };
   es.onmessage = (m) => onEvent(JSON.parse(m.data));
+  S.es = es;
 }
 
 $("run-queue").addEventListener("click", (e) => act(e.currentTarget, async () => {
-  await api("POST", "/api/queue/run");  // the event stream carries the new state
+  await api("POST", repoPath("/queue/run"));  // the event stream carries the new state
   toast("Draining the queue.", "info");
 }));
+
 async function refreshQueue() {
-  S.queueLoad = "loading";
-  renderBoard();
+  const r = S.repos[S.repo];
+  if (!r) return;
+  const set = (value) => {
+    r.queueLoad = value;
+    if (S.repo === r.name) {
+      S.queueLoad = value;
+      renderBoard();
+    }
+  };
+  set("loading");
   try {
-    await api("POST", "/api/queue/refresh");  // the event stream carries the new issues
-    S.queueLoad = "ok";
+    await api("POST", repoPath("/queue/refresh", r.name));  // the event stream carries the new issues
+    set("ok");
   } catch (e) {
-    S.queueLoad = "failed";
-    renderBoard();
+    set("failed");
     throw e;
   }
 }
 
 $("refresh").addEventListener("click", (e) => act(e.currentTarget, refreshQueue));
+
+$("bell").addEventListener("click", async () => {
+  if (notifying()) {
+    remember("factory.notify", "off");
+  } else {
+    if (Notification.permission !== "granted" && (await Notification.requestPermission()) !== "granted") {
+      renderBell();
+      return;
+    }
+    remember("factory.notify", "on");
+    new Notification("Software factory", { body: "Notifications are on. You'll hear when a job needs you.",
+                                           tag: "factory-hello", icon: "/static/icons/icon-192.png" });
+  }
+  renderBell();
+  connect();  // tell the server whether this page notifies now
+});
+
+// ---- installing as an app ----------------------------------------------------------------
+
+// The service worker only shows static/offline.html when the server isn't running (see sw.js).
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+
+let installPrompt = null;
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  installPrompt = e;
+  $("install").hidden = false;
+});
+window.addEventListener("appinstalled", () => {
+  installPrompt = null;
+  $("install").hidden = true;
+});
+$("install").addEventListener("click", async () => {
+  if (!installPrompt) return;
+  installPrompt.prompt();
+  await installPrompt.userChoice;
+  installPrompt = null;
+  $("install").hidden = true;
+});
 
 setInterval(() => {
   document.querySelectorAll(".elapsed").forEach((el) => {
@@ -1046,7 +1308,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && S.selected && !typing) selectJob(null);
 });
 
+renderBell();
 S.front = savedView();  // where the back link goes if the page opens straight on a job
 route();
-connect();
-act($("refresh"), refreshQueue);  // load the queue from GitHub on every page load (not on reconnects)
+connect();  // the first list of repositories it delivers also loads the shown one's queue from GitHub

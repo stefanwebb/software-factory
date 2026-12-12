@@ -117,7 +117,7 @@ async def test_token_in_output_is_redacted_everywhere(sandbox):
     items = json.dumps(f.run_log(job, builder["id"]))
     assert TOKEN not in items and "[redacted]" in items
     with TestClient(create_app(f), base_url="http://localhost:8765") as client:
-        res = client.get(f"/api/jobs/{job['id']}")
+        res = client.get(f"/api/repos/repo/jobs/{job['id']}")
     assert res.status_code == 200 and TOKEN not in res.text
     # The raw run log stays as the agent wrote it, on local disk.
     assert TOKEN in (folder / builder["log"]).read_text()
@@ -229,7 +229,7 @@ async def test_denials_are_classified_and_aggregated(sandbox, capsys):
     assert TOKEN not in (f.job_dir(job) / "job.json").read_text()
 
     with TestClient(create_app(f), base_url="http://localhost:8765") as client:
-        res = client.get("/api/denials")
+        res = client.get("/api/repos/repo/denials")
     assert res.status_code == 200 and TOKEN not in res.text
     data = res.json()
     assert data["mode"] == "auto"
@@ -1915,21 +1915,21 @@ async def test_follow_up_status_api_and_no_gh(sandbox):
 
     with TestClient(create_app(f), base_url="http://localhost:8765") as client:
         for status in ("filed", "dismissed", "open"):
-            res = client.post(f"/api/jobs/{job['id']}/follow-ups/{fid}", json={"status": status})
+            res = client.post(f"/api/repos/repo/jobs/{job['id']}/follow-ups/{fid}", json={"status": status})
             assert res.status_code == 200, res.text
             assert res.json()["follow_ups"][0]["status"] == status
             assert f.store.get(job["id"])["follow_ups"][0]["status"] == status
             disk, md = on_disk()
             assert disk == status and f"{status} · builder" in md
-        client.post(f"/api/jobs/{job['id']}/follow-ups/{fid}", json={"status": "dismissed"})
-        for url, status in ((f"/api/jobs/999-nope/follow-ups/{fid}", "filed"),
-                            (f"/api/jobs/{job['id']}/follow-ups/nope-1", "filed"),
-                            (f"/api/jobs/{job['id']}/follow-ups/{fid}", "bogus")):
+        client.post(f"/api/repos/repo/jobs/{job['id']}/follow-ups/{fid}", json={"status": "dismissed"})
+        for url, status in ((f"/api/repos/repo/jobs/999-nope/follow-ups/{fid}", "filed"),
+                            (f"/api/repos/repo/jobs/{job['id']}/follow-ups/nope-1", "filed"),
+                            (f"/api/repos/repo/jobs/{job['id']}/follow-ups/{fid}", "bogus")):
             res = client.post(url, json={"status": status})
             assert res.status_code == 409, url
             assert f.store.get(job["id"])["follow_ups"][0]["status"] == "dismissed"
             assert on_disk()[0] == "dismissed"
-        assert client.post(f"/api/jobs/{job['id']}/follow-ups/{fid}", content="x",
+        assert client.post(f"/api/repos/repo/jobs/{job['id']}/follow-ups/{fid}", content="x",
                            headers={"content-type": "text/plain"}).status_code == 415
     assert len(sandbox.gh_calls()) == before
 

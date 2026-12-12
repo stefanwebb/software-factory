@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Software factory isn't running</title>
+  <meta name="theme-color" content="#f4f2ee" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#121110" media="(prefers-color-scheme: dark)">
+  <!-- This page is shown from the service worker's cache when the server is down, so it carries
+       everything it needs: no stylesheet, script or image is fetched. -->
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: light-dark(#f4f2ee, #121110);
+      --panel: light-dark(#ffffff, #23211e);
+      --border: light-dark(#dcd8cf, #33302b);
+      --text: light-dark(#1d1b18, #ece9e3);
+      --muted: light-dark(#6d675e, #a09a8f);
+      --accent: light-dark(#c2410c, #ff8a4c);
+      --accent-ink: light-dark(#ffffff, #1f1008);
+      --code: light-dark(#191713, #0c0b0a);
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background: var(--bg);
+      color: var(--text);
+      font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    }
+    main { max-width: 520px; width: 100%; background: var(--panel); border: 1px solid var(--border); border-radius: 16px; padding: 28px 30px 24px; }
+    .logo { width: 44px; height: 44px; border-radius: 11px; background: var(--accent); fill: var(--accent-ink); }
+    h1 { margin: 16px 0 6px; font-size: 21px; letter-spacing: -.01em; }
+    p { margin: 0 0 14px; color: var(--muted); }
+    ol { margin: 0 0 16px; padding-left: 20px; }
+    li { margin-bottom: 8px; }
+    .cmd { display: flex; align-items: center; gap: 10px; margin-top: 6px; padding: 10px 12px; border-radius: 9px; background: var(--code); }
+    .cmd code { flex: 1; color: #f5f2ec; font: 14px ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+    button { font: inherit; font-weight: 550; border-radius: 8px; padding: 6px 13px; cursor: pointer; border: 1px solid var(--border); background: var(--panel); color: var(--text); }
+    button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+    .cmd button { padding: 3px 10px; font-size: 13px; }
+    .foot { display: flex; align-items: center; gap: 12px; margin-top: 18px; }
+    .status { color: var(--muted); font-size: 13px; }
+    .status::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 7px; border-radius: 50%; background: var(--accent); animation: pulse 1.4s infinite; }
+    @keyframes pulse { 50% { opacity: .3; } }
+    @media (prefers-reduced-motion: reduce) { .status::before { animation: none; } }
+    small { display: block; margin-top: 14px; color: var(--muted); font-size: 12.5px; }
+    small code { font: 12px ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+  </style>
+</head>
+<body>
+  <main>
+    <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><path d="M8 24V14l5.5 4v-4l5.5 4V8h5v16z"/></svg>
+    <h1>The factory isn't running</h1>
+    <p>This app is a window onto the factory server on this computer, and that server isn't answering.</p>
+    <ol>
+      <li>Open a terminal.</li>
+      <li>Start the server:
+        <div class="cmd"><code id="cmd">factory serve</code><button id="copy" type="button">Copy</button></div>
+      </li>
+      <li>Leave that terminal open. This page loads the factory by itself once the server is up.</li>
+    </ol>
+    <div class="foot">
+      <button class="primary" id="retry" type="button">Try again</button>
+      <span class="status" id="status" role="status">Checking every few seconds…</span>
+    </div>
+    <small>If the command isn't found, run it the way you installed the factory, for example
+      <code>uv run factory serve</code> from its folder. One server serves every repository on this
+      computer's list; <code>factory repos</code> shows the list.</small>
+  </main>
+  <script>
+    "use strict";
+    // Ask the server whether it is back; a successful answer means the real page can load.
+    async function check() {
+      try {
+        const res = await fetch("/api/ping", { cache: "no-store" });
+        if (res.ok) location.reload();
+      } catch {
+        // still down
+      }
+    }
+    document.getElementById("retry").addEventListener("click", () => {
+      document.getElementById("status").textContent = "Checking…";
+      check().then(() => { document.getElementById("status").textContent = "Still not running. Checking every few seconds…"; });
+    });
+    document.getElementById("copy").addEventListener("click", async (e) => {
+      try {
+        await navigator.clipboard.writeText(document.getElementById("cmd").textContent);
+        e.currentTarget.textContent = "Copied";
+      } catch {
+        e.currentTarget.textContent = "Select and copy";
+      }
+    });
+    setInterval(check, 3000);
+  </script>
+</body>
+</html>

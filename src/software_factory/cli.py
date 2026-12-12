@@ -11,12 +11,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 import webbrowser
 from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import __version__, costs, denials, roles
+from . import __version__, costs, denials, machine, roles
 from .config import (MIN_WATCH_INTERVAL, Config, ConfigError, Paths, check_claude_extra_args, check_escalate_paths,
                      check_forbidden_paths, check_watch_interval, find_repo, load)
 from .roles import ROLES
@@ -154,6 +156,9 @@ def cmd_init(args: argparse.Namespace) -> int:
           "     `npm install -g @anthropic-ai/sandbox-runtime`, run `claude setup-token`, and save\n"
           "     the token with `factory token`. Then check everything with: factory doctor\n"
           "  5. Label an issue `factory`, then run: factory serve")
+    listed, added = machine.add(repo)
+    print(f"\n{'Added' if added else 'Already on'} this machine's list of repositories as `{listed.name}`. "
+          "One `factory serve` serves every repository on it.")
     return 0
 
 
@@ -171,28 +176,113 @@ def resolve_watch(flag: str | None, config: Config) -> int:
     return check_watch_interval(value)
 
 
+def _local(port: int, path: str, *, post: bool = False) -> dict | None:
+    """Ask the factory server on this machine, if there is one. None when nothing answers as one."""
+    request = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=b"{}" if post else None,
+                                     headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=3) as response:
+            data = json.loads(response.read())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def running_server(port: int) -> dict | None:
+    """The factory server already listening on `port`, as its /api/ping answer; None if there isn't one."""
+    answer = _local(port, "/api/ping")
+    return answer if answer and answer.get("app") == "software-factory" else None
+
+
+def tell_server() -> None:
+    """After the list changed: have a running server re-read it, so nothing needs restarting."""
+    port = machine.settings()["server"]["port"]
+    if running_server(port) and _local(port, "/api/repos/sync", post=True) is not None:
+        print("The running server picked up the change.")
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
 
-    from .factory import Factory
+    from .hub import Hub, usable
     from .server import create_app
 
-    config = load(find_repo(Path(args.repo) if args.repo else None))
-    interval = resolve_watch(args.watch, config)
-    if problems := Sandbox(config).problems():
-        print("factory: agents run sandboxed, but:\n" + "\n".join(f"  - {p}" for p in problems), file=sys.stderr)
-        return 1
-    host = args.host or config["server"]["host"]
-    port = args.port or config["server"]["port"]
-    app = create_app(Factory(config, watch=interval))
-    app.state.allow_remote = host not in ("127.0.0.1", "localhost", "::1")
-    url = f"http://{'localhost' if not app.state.allow_remote else host}:{port}/"
-    print(f"Software factory for {config.paths.repo}\n  {url}")
-    if interval:
-        print(f"  watching the queue every {interval}s")
+    settings = machine.settings()
+    host = args.host or settings["server"]["host"]
+    port = args.port or settings["server"]["port"]
+    if args.watch:
+        resolve_watch(args.watch, None)  # a bad interval is refused before anything starts
+
+    # Started inside a repository (or with --repo), it puts that repository on the list first.
+    here = Path(args.repo) if args.repo else None
+    try:
+        root = find_repo(here)
+    except ConfigError:
+        if args.repo:
+            raise
+        root = None
+    if root and (args.repo or Paths(root).config.exists()):
+        repo, added = machine.add(root)
+        if added:
+            print(f"Added {repo.name} ({repo.path}) to this machine's list.")
+
+    remote = host not in ("127.0.0.1", "localhost", "::1")
+    url = f"http://{host if remote else 'localhost'}:{port}/"
+    if running_server(port):
+        _local(port, "/api/repos/sync", post=True)
+        print(f"The factory is already running on this machine:\n  {url}")
+        if args.open:
+            webbrowser.open(url)
+        return 0
+
+    listed = machine.repos()
+    print(f"Software factory\n  {url}")
+    if not listed:
+        print("  no repositories yet: run `factory init` or `factory add` in one")
+    for r in listed:
+        try:
+            usable(r)
+            print(f"  serving {r.name} ({r.path})")
+        except ConfigError as e:
+            print(f"factory: {r.name} can't be served: {e}", file=sys.stderr)
+    if args.watch not in (None, "0"):
+        print("  watching every queue" + (f" every {args.watch}s" if args.watch else ""))
+    hub = Hub(watch=(lambda config: resolve_watch(args.watch, config)) if args.watch is not None else None,
+              url=url, notify=bool(settings["notify"]["native"]))
+    app = create_app(hub)
+    app.state.allow_remote = remote
     if args.open:
         webbrowser.open(url)
-    uvicorn.run(app, host=host, port=port, log_level="info")
+    # An open page holds its event stream for as long as it likes; without a limit, stopping the server
+    # (Ctrl+C, or a restart to pick up an upgrade) would wait for every page and app window to close.
+    uvicorn.run(app, host=host, port=port, log_level="info", timeout_graceful_shutdown=3)
+    return 0
+
+
+def cmd_add(args: argparse.Namespace) -> int:
+    repo, added = machine.add(Path(args.path) if args.path else None)
+    print(f"{'Added' if added else 'Already listed:'} {repo.name} ({repo.path})")
+    if added:
+        tell_server()
+    return 0
+
+
+def cmd_remove(args: argparse.Namespace) -> int:
+    repo = machine.remove(args.name)
+    print(f"Removed {repo.name} ({repo.path}) from the list. Its factory/ folder and jobs are untouched.")
+    tell_server()
+    return 0
+
+
+def cmd_repos(args: argparse.Namespace) -> int:
+    listed = machine.repos()
+    if not listed:
+        print("no repositories listed; run `factory init` or `factory add` in one")
+        return 0
+    width = max(len(r.name) for r in listed)
+    for r in listed:
+        note = "" if Paths(r.path).config.exists() else "  (no factory/config.toml there)"
+        print(f"{r.name.ljust(width)}  {r.path}{note}")
     return 0
 
 
@@ -378,14 +468,30 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-labels", action="store_true", help="don't create the GitHub labels")
     p.set_defaults(func=cmd_init)
 
-    p = sub.add_parser("serve", help="start the orchestrator web UI")
-    p.add_argument("--repo", help="repository path (default: the current one)")
-    p.add_argument("--host")
-    p.add_argument("--port", type=int)
+    p = sub.add_parser("serve", help="start this machine's factory server and web UI",
+                       description="Starts the one server for this machine. It serves every repository on the "
+                                   "machine's list (see `factory repos`). Run inside a repository that has a "
+                                   "factory/ folder, it adds that repository to the list first. If the server is "
+                                   "already running it says so and exits.")
+    p.add_argument("--repo", help="a repository to put on the list before starting")
+    p.add_argument("--host", help="default: [server] host in ~/.software-factory/config.toml, or 127.0.0.1")
+    p.add_argument("--port", type=int, help="default: [server] port in ~/.software-factory/config.toml, or 8765")
     p.add_argument("--open", action="store_true", help="open the UI in a browser")
     p.add_argument("--watch", nargs="?", const="", metavar="SECONDS",
-                   help="check the queue on a timer (default: [watch] interval, or 60); 0 turns it off")
+                   help="check every repository's queue on a timer, overriding each one's [watch] interval "
+                        "(bare: its own interval, or 60); 0 turns it off")
     p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser("add", help="put a repository on the list this machine's server serves")
+    p.add_argument("path", nargs="?", help="a path inside the repository (default: the current one)")
+    p.set_defaults(func=cmd_add)
+
+    p = sub.add_parser("remove", help="take a repository off the list (nothing in it is touched)")
+    p.add_argument("name", help="its name from `factory repos`, or its path")
+    p.set_defaults(func=cmd_remove)
+
+    p = sub.add_parser("repos", help="list the repositories this machine's server serves")
+    p.set_defaults(func=cmd_repos)
 
     p = sub.add_parser("status", help="print jobs, stages and cost")
     p.add_argument("--repo")

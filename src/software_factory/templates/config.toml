@@ -171,7 +171,3 @@ extra_args = []
 # A watch tick never retries a job that stopped with an error: click Resume.
 [watch]
 interval = 0
-
-[server]
-host = "127.0.0.1"
-port = 8765
