@@ -2,7 +2,7 @@
 "use strict";
 
 const GRAPH_NODE_W = 230;
-const GRAPH_NODE_H = 112;
+const GRAPH_NODE_H = 124;
 const GRAPH_GAP_X = 72;
 const GRAPH_GAP_Y = 20;
 const GRAPH_PAD = 16;
