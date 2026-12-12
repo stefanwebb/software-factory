@@ -1157,14 +1157,17 @@ const jobFileLink = (job, path, label) => h("a", {
 async function renderTests() {
   const el = $("tests");
   fill(el, h("div", { class: "empty" }, "Loading…"));
+  const repo = S.repo;
   let data;
   try {
     data = await api("GET", repoPath("/tests"));
   } catch (e) {
-    fill(el, h("div", { class: "empty" }, `Couldn't load the tests: ${e.message}`));
+    if (document.body.dataset.view === "tests" && S.repo === repo) {
+      fill(el, h("div", { class: "empty" }, `Couldn't load the tests: ${e.message}`));
+    }
     return;
   }
-  if (document.body.dataset.view !== "tests") return;
+  if (document.body.dataset.view !== "tests" || S.repo !== repo) return;  // another view or repository since
   const { checks, paths, reviewers, merge, history, summary } = data;
   const jobLink = (j) => h("a", { href: here(`/job/${encodeURIComponent(j.job)}`) }, j.job);
   const reviewerRows = (part) => part.error ? [h("tr", {}, h("td", { colspan: 2 }, part.error))]

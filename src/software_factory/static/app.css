@@ -199,6 +199,7 @@ table.denials-table td.example .fine { margin: 4px 0 0; }
 .tests dl.rules dt .fine { font-weight: normal; }
 .tests dl.rules dd { margin: 2px 0 0 16px; display: flex; flex-wrap: wrap; gap: 6px; }
 .tests table.tests-reviewers th { text-align: left; }
+.tests table.tests-reviewers td { white-space: normal; }
 .tests table.tests-history td { vertical-align: top; white-space: normal; }
 
 /* ---- kanban board ---- */
