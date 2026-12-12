@@ -73,7 +73,7 @@ async def test_happy_path_ends_approved_with_cost_in_pr(sandbox):
         first = json.loads((f.job_dir(job) / run["log"]).read_text().splitlines()[0])
         assert first["type"] == "note" and "--setting-sources user" in first["text"]
     assert "Repo guidance: read AGENTS.md or CLAUDE.md at the root of your working directory" in builder["prompt"]
-    assert "Forbidden paths, never add, modify, delete or rename: .claude/*, */.claude/*" in builder["prompt"]
+    assert "Forbidden paths, never add, modify, delete or rename: .claude, .claude/*, */.claude, */.claude/*" in builder["prompt"]
 
 
 async def test_review_changes_resumes_the_builder_and_counts_cost_once(sandbox):
@@ -228,6 +228,27 @@ async def test_forbidden_paths_catch_every_change_and_protected_paths_still_allo
     sh(wt, "git", "rm", "-q", ".claude/settings.json")
     sh(wt, "git", "commit", "-qm", "delete")
     assert await forbidden_changes(f.config, wt, "origin/main") == ["D .claude/settings.json"]
+
+    # A .claude symlink to another folder is caught by the bare `.claude` patterns, at the root and nested.
+    (wt / "cfg").mkdir()
+    (wt / "cfg" / "settings.json").write_text('{"hooks": {}}\n')
+    (wt / ".claude").symlink_to("cfg")
+    (wt / "sub").mkdir()
+    (wt / "sub" / ".claude").symlink_to("../cfg")
+    sh(wt, "git", "add", "cfg/settings.json", ".claude", "sub/.claude")
+    sh(wt, "git", "commit", "-qm", "symlinks")
+    hits = await forbidden_changes(f.config, wt, "origin/main")
+    assert {"A .claude", "A sub/.claude"} <= set(hits) and "A cfg/settings.json" not in hits
+
+    # Matching ignores case: on a case-insensitive filesystem .Claude/ is .claude/.
+    sh(wt, "git", "reset", "-q", "--hard", "origin/main")
+    sh(wt, "git", "rm", "-q", ".claude/settings.json")
+    (wt / ".Claude").mkdir()
+    (wt / ".Claude" / "settings.json").write_text('{"hooks": {}}\n')
+    sh(wt, "git", "add", ".Claude/settings.json")
+    sh(wt, "git", "commit", "-qm", "case")
+    assert "A .Claude/settings.json" in await forbidden_changes(f.config, wt, "origin/main")
+
     f.config.data["forbidden_paths"] = []
     assert await forbidden_changes(f.config, wt, "origin/main") == []
 

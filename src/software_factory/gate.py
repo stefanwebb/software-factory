@@ -34,12 +34,15 @@ async def protected_changes(config: Config, worktree: Path, base_ref: str) -> li
 
 
 async def forbidden_changes(config: Config, worktree: Path, base_ref: str) -> list[str]:
-    """'<status> <path>' for each changed file matching forbidden_paths, whatever the change (renames as D + A)."""
-    patterns = config.forbidden_paths
+    """'<status> <path>' for each changed file matching forbidden_paths, whatever the change (renames as D + A).
+
+    Matching ignores case: on a case-insensitive filesystem (macOS by default) `.Claude/` is `.claude/`.
+    """
+    patterns = [p.lower() for p in config.forbidden_paths]
     if not patterns:
         return []
     return [f"{status} {path}" for status, path in await gitops.changed_files(worktree, base_ref, renames=False)
-            if any(fnmatch.fnmatch(path, p) for p in patterns)]
+            if any(fnmatch.fnmatchcase(path.lower(), p) for p in patterns)]
 
 
 async def escalated_paths(config: Config, worktree: Path, base_ref: str) -> list[tuple[str, str, str]]:

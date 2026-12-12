@@ -34,8 +34,10 @@ protected_paths = [
 # Files no job may add, modify, delete or rename (fnmatch patterns; `*` also
 # matches `/`). The gate fails a branch that touches one in any way. A new
 # .claude/settings.json on a branch could carry hooks and permission rules,
-# so unlike protected_paths, adding one fails too. `[]` turns this off.
-forbidden_paths = [".claude/*", "*/.claude/*"]
+# so unlike protected_paths, adding one fails too. The bare `.claude` entries
+# catch a `.claude` symlink, and matching ignores case (`.Claude/` counts), as
+# macOS's filesystem does. `[]` turns this off.
+forbidden_paths = [".claude", ".claude/*", "*/.claude", "*/.claude/*"]
 
 # Files that always need a human (fnmatch patterns; `*` also matches `/`).
 # A job may add, change, delete or rename them, but if its branch touches one

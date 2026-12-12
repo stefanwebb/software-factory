@@ -102,13 +102,16 @@ The gate fails any branch that **adds, modifies, deletes or renames** a
 matching file. Rename detection is off, so moving a file in or out counts too:
 
 ```toml factory/config.toml
-forbidden_paths = [".claude/*", "*/.claude/*"]
+forbidden_paths = [".claude", ".claude/*", "*/.claude", "*/.claude/*"]
 ```
 
 The default covers Claude Code's `.claude/` folders at any depth, because a new
-`.claude/settings.json` could carry hooks and permission rules. Agents don't
-load these files anyway (`--setting-sources user`), so the gate stops a branch
-from shipping one. `[]` turns the check off. The builder is told the list.
+`.claude/settings.json` could carry hooks and permission rules. The bare
+`.claude` and `*/.claude` entries catch a `.claude` symlink pointing at another
+folder. Matching ignores case, so `.Claude/settings.json` fails too, as it would
+load on macOS's case-insensitive filesystem. Agents don't load these files
+anyway (`--setting-sources user`), so the gate stops a branch from shipping
+one. `[]` turns the check off. The builder is told the list.
 
 ## Reading a gate result
 

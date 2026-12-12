@@ -39,11 +39,15 @@ so jobs can't change it.
 <ParamField path="forbidden_paths" type="string[]">
   Files no job may add, modify, delete or rename. `fnmatch` patterns, where `*`
   also matches `/`. The gate fails a branch that touches one in any way, with
-  rename detection off so a move in or out counts. `checks.md` lists the hits
-  under `## Forbidden paths`. `[]` turns this off; anything but a list of
-  strings stops the job at the gate and fails `factory doctor`.
-  Default: `[".claude/*", "*/.claude/*"]`, since a new `.claude/settings.json`
-  could carry hooks and permission rules.
+  rename detection off so a move in or out counts. Matching ignores case, so
+  `.Claude/settings.json` counts too: macOS's default filesystem treats it as
+  `.claude/settings.json`. `checks.md` lists the hits under `## Forbidden paths`.
+  `[]` turns this off; anything but a list of strings stops the job at the gate
+  and fails `factory doctor`.
+  Default: `[".claude", ".claude/*", "*/.claude", "*/.claude/*"]`, since a new
+  `.claude/settings.json` could carry hooks and permission rules. The bare
+  `.claude` entries catch a branch that adds `.claude` as a symlink to another
+  folder.
 </ParamField>
 <ParamField path="escalate_paths" type="string[]">
   Files that always need a human. `fnmatch` patterns, where `*` also matches `/`.
