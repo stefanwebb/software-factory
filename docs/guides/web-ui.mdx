@@ -20,6 +20,7 @@ factory serve --repo ../other   # serve another repository
 ```mermaid title="The page"
 flowchart LR
     subgraph top["Top bar"]
+        toggle["Board · Graph"]
         stats["Slots · waiting · tokens · spend"]
         den["Denials"]
         rq["Refresh queue"]
@@ -32,18 +33,32 @@ flowchart LR
         done["Done"]
         queue --- running --- waiting --- done
     end
+    subgraph graphview["Graph (#/graph)"]
+        nodes["Issues and jobs in columns<br/>arrows from prerequisite to dependent"]
+        strip["Issues with no dependencies"]
+    end
     subgraph detail["Job view"]
         list["Side list of every job"]
         head["Title · stage · issue / PR / branch<br/>progress · KPIs · banner · actions"]
         tabs["Live · Files · Usage · Activity"]
     end
+    board <-->|"Board · Graph toggle"| graphview
     board -->|click a card| detail
-    detail -->|"← Board, Esc or Back"| board
+    graphview -->|click a node| detail
+    detail -->|"← Board / ← Graph, Esc or Back"| board
 ```
 
-The front page is the board. Clicking a card opens that job's view, which has
-its own address (`#/job/<job-id>`), so the browser's Back button, **← Board**,
-the logo and <kbd>Esc</kbd> all return to the board.
+The front page has two views, switched with the **Board | Graph** control in
+the top bar: the board at `#/` and the [dependency graph](#graph) at
+`#/graph`. Each has its own address, so Back and reload keep the view. The
+page remembers your last choice in the browser (`localStorage`), and opening
+it with no address after the `#` shows that view again; an explicit `#/` or
+`#/graph` always wins.
+
+Clicking a card or node opens that job's view, which has its own address
+(`#/job/<job-id>`). Its back link reads **← Board** or **← Graph**, whichever
+front view you came from, and it, <kbd>Esc</kbd> and the browser's Back button
+all return there. The logo always goes to the board.
 
 ### Top bar
 
@@ -54,6 +69,7 @@ the logo and <kbd>Esc</kbd> all return to the board.
   rejects jobs whose PR was closed without merging, and starts a round for new feedback you left on a waiting job's PR.
   The page does this by itself each time you open or reload it; the button does it again on demand. A refresh never
   starts a queued issue.
+- **Board | Graph**: switches the front page between the board and the [dependency graph](#graph).
 - **Denials**: opens the [Denials](#denials) page (`#/denials`).
 - **Run queue**: drains the queue, keeping `concurrency` jobs running until nothing is left to start.
 
@@ -85,6 +101,37 @@ Hover a chip to see why it blocks. **Run queue** skips these cards. Their
 **Run** button still works, but first asks you to confirm, naming the
 blockers (for example `#30 is blocked by #31 (waiting for #31 to be merged).
 Run it anyway?`).
+
+### Graph
+
+The graph shows the queue as [dependencies](/concepts/pipeline#dependencies-between-issues):
+each arrow runs from an issue to one that requires it (`Depends on #N` or
+`Blocked by #N` in the dependent's body). Columns go left to right by depth:
+issues that need nothing come first, and each other issue sits one column
+after its deepest prerequisite. Within a column, issues are ordered by number.
+The area scrolls both ways when the graph is bigger than the window.
+
+- **Nodes** are the queued issues and every job that isn't merged or rejected.
+  A node shows the issue number, the title (in full on hover), its stage (or
+  `queued`) and the same `blocked by #N` chips as the board, coloured like the
+  board's columns. Click a job's node, or focus it and press <kbd>Enter</kbd>,
+  to open the job. A queued issue's node has the same **Run** button as its
+  card, including the confirmation when it's blocked, and its title links to
+  the issue.
+- **Faded nodes** are issues an arrow names that are neither queued nor in
+  progress: a merged or rejected job shows its title and stage, and an issue
+  the factory has no job for shows only its number.
+- **Arrows** read `#B requires #A`, plus the reason it still blocks when it
+  does. Hover over or <kbd>Tab</kbd> to an arrow to see that text in the line
+  above the graph. Hovering or focusing a node highlights its arrows and
+  neighbours.
+- **No dependencies**, below the graph, lists the issues and jobs with no
+  arrows at all.
+
+Declarations that form a cycle are ignored, and a note above the graph names
+the issues involved. With no dependencies at all, the graph says so and how
+to declare one; the issues still show in the strip below. The graph updates
+live, like the board.
 
 ## Job view
 
