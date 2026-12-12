@@ -16,7 +16,7 @@ from importlib import resources
 from pathlib import Path
 
 from . import __version__, costs, roles
-from .config import ConfigError, Paths, find_repo, load
+from .config import MIN_WATCH_INTERVAL, Config, ConfigError, Paths, check_watch_interval, find_repo, load
 from .roles import ROLES
 from .sandbox import Sandbox
 
@@ -152,6 +152,20 @@ def cmd_init(args: argparse.Namespace) -> int:
     return 0
 
 
+def resolve_watch(flag: str | None, config: Config) -> int:
+    """The watch interval: `--watch N` wins, a bare `--watch` uses the config's or 60, no flag uses the config's."""
+    if flag is None:
+        return config.watch_interval
+    if flag == "":
+        return config.watch_interval or 60
+    try:
+        value = int(flag)
+    except ValueError:
+        raise ConfigError(f"[watch] interval must be 0 (off) or at least {MIN_WATCH_INTERVAL} seconds, "
+                          f"got {flag}") from None
+    return check_watch_interval(value)
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
 
@@ -159,15 +173,18 @@ def cmd_serve(args: argparse.Namespace) -> int:
     from .server import create_app
 
     config = load(find_repo(Path(args.repo) if args.repo else None))
+    interval = resolve_watch(args.watch, config)
     if problems := Sandbox(config).problems():
         print("factory: agents run sandboxed, but:\n" + "\n".join(f"  - {p}" for p in problems), file=sys.stderr)
         return 1
     host = args.host or config["server"]["host"]
     port = args.port or config["server"]["port"]
-    app = create_app(Factory(config))
+    app = create_app(Factory(config, watch=interval))
     app.state.allow_remote = host not in ("127.0.0.1", "localhost", "::1")
     url = f"http://{'localhost' if not app.state.allow_remote else host}:{port}/"
     print(f"Software factory for {config.paths.repo}\n  {url}")
+    if interval:
+        print(f"  watching the queue every {interval}s")
     if args.open:
         webbrowser.open(url)
     uvicorn.run(app, host=host, port=port, log_level="info")
@@ -292,6 +309,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--host")
     p.add_argument("--port", type=int)
     p.add_argument("--open", action="store_true", help="open the UI in a browser")
+    p.add_argument("--watch", nargs="?", const="", metavar="SECONDS",
+                   help="check the queue on a timer (default: [watch] interval, or 60); 0 turns it off")
     p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("status", help="print jobs, stages and cost")

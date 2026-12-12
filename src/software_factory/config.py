@@ -14,10 +14,18 @@ from pathlib import Path
 from typing import Any
 
 FIXED_ROLES = ("intake", "spec-writer", "builder", "approver")
+MIN_WATCH_INTERVAL = 30
 
 
 class ConfigError(Exception):
     pass
+
+
+def check_watch_interval(value: object) -> int:
+    """A watch interval is 0 (off) or a whole number of seconds, at least MIN_WATCH_INTERVAL."""
+    if isinstance(value, bool) or not isinstance(value, int) or (value != 0 and value < MIN_WATCH_INTERVAL):
+        raise ConfigError(f"[watch] interval must be 0 (off) or at least {MIN_WATCH_INTERVAL} seconds, got {value}")
+    return value
 
 
 def _merge(base: dict, override: dict) -> dict:
@@ -85,6 +93,10 @@ class Config:
     @property
     def max_rounds(self) -> int:
         return int(self.data["max_rounds"])
+
+    @property
+    def watch_interval(self) -> int:
+        return check_watch_interval(self.data.get("watch", {}).get("interval", 0))
 
     @property
     def base(self) -> str:

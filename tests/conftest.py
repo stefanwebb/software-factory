@@ -73,6 +73,11 @@ class Sandbox:
         }
         self.gh_state.write_text(json.dumps(state))
 
+    def set_offline(self, flag: bool) -> None:
+        state = self.gh()
+        state["offline"] = flag
+        self.gh_state.write_text(json.dumps(state))
+
     def comment_as(self, number: int, login: str, body: str) -> None:
         state = self.gh()
         state["clock"] = state.get("clock", 0) + 1

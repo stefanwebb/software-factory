@@ -150,6 +150,20 @@ step. Review resumes only the reviewers whose file is missing. Cancel kills
 the job's process group and parks it as `cancelled`, remembering where to
 resume.
 
+**Watch mode.** Off by default. With `[watch] interval` or `factory serve
+--watch [SECONDS]`, one background task runs a tick at startup and then every
+interval after the last tick finished. A tick is Run queue's `_fill` under the
+same lock, so it refreshes the queue, notices PRs merged on GitHub, reopens
+`needs-info` jobs whose author replied and starts new jobs up to
+`concurrency`. Unlike Run queue, a tick never restarts a job with `error` set,
+including jobs marked interrupted at startup: a timer that retried failures
+would keep paying for a broken job, so only a human's Resume or Run queue
+retries one. Ticks don't touch `draining` or `drain_failed`. The interval is a
+whole number of seconds, at least 30, so the factory doesn't hammer GitHub;
+anything else is refused at startup rather than adjusted. A tick that fails
+(no network, `gh` logged out) becomes a notice in the UI, and the next tick
+runs as usual.
+
 ## Guardrails
 
 - The `factory` label is the trust boundary; `run_issue` refuses unlabelled issues.

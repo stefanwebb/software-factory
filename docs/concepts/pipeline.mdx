@@ -150,6 +150,11 @@ also notices when an issue's author has replied to a `needs-info` question,
 and sends that job back to intake. A job that stopped with an error isn't
 retried during the same drain.
 
+**Watch mode** (`[watch] interval` or `factory serve --watch`) does the same
+on a timer, so labelling an issue `factory` is enough to start it. A watch
+check never restarts a job that stopped with an error or was interrupted by a
+restart; those wait for **Resume**.
+
 To start one issue on its own, press **Run** next to it in the queue, or
 `POST /api/issues/<n>/run`.
 

@@ -37,11 +37,12 @@ Existing files are kept. Running it again is safe.
 Start the orchestrator and its web UI.
 
 ```bash
-factory serve [--repo PATH] [--host HOST] [--port N] [--open]
+factory serve [--repo PATH] [--host HOST] [--port N] [--open] [--watch [SECONDS]]
 ```
 
 Refuses to start if the sandbox is enabled but `srt` or the agents' login is
-missing, and explains how to fix it.
+missing, and explains how to fix it. Also refuses a watch interval that isn't
+`0` or a whole number of at least 30 seconds.
 
 <ParamField path="--host" type="string" default="127.0.0.1">
   Interface to bind. A non-loopback host also disables the `Host`-header check, so only use one on a trusted network.
@@ -51,6 +52,11 @@ missing, and explains how to fix it.
 </ParamField>
 <ParamField path="--open" type="flag">
   Open the UI in your browser.
+</ParamField>
+<ParamField path="--watch" type="number">
+  Check the queue on a timer, every `SECONDS` (at least 30), doing what **Run queue** does without a click. A bare
+  `--watch` uses `[watch] interval`, or 60 if that is `0`; `--watch 0` turns watch mode off for this run. Without the
+  flag, `[watch] interval` decides. See [`[watch]`](/reference/configuration#watch).
 </ParamField>
 
 ## factory status

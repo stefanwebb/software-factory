@@ -120,6 +120,10 @@ function renderStats() {
     h("div", { class: "stat" }, h("b", {}, waiting), h("span", {}, "waiting on you")),
     h("div", { class: "stat" }, h("b", {}, fmtN(tok)), h("span", {}, "tokens")),
     h("div", { class: "stat" }, h("b", {}, fmtUSD(total)), h("span", {}, "API-equivalent")),
+    st.config.watch > 0
+      ? h("div", { class: "stat" }, h("b", {}, `every ${st.config.watch}s`),
+          h("span", {}, st.issues_at ? `watching · checked ${new Date(st.issues_at).toLocaleTimeString()}` : "watching"))
+      : null,
   );
   const btn = $("run-queue");
   btn.textContent = st.draining ? "Draining queue…" : "Run queue";

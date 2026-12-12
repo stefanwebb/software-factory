@@ -174,6 +174,26 @@ binary = "claude"     # or set FACTORY_CLAUDE
 extra_args = []       # appended to every claude -p call
 ```
 
+## [watch]
+
+```toml
+[watch]
+interval = 0          # seconds; 0 is off, otherwise at least 30
+```
+
+With a non-zero interval, `factory serve` checks the queue as soon as it
+starts and then `interval` seconds after each check finishes. Each check does
+what **Run queue** does: it refreshes the queue, marks jobs whose PR was merged
+on GitHub, sends `needs-info` jobs whose author replied back to intake, and
+starts new jobs up to `concurrency`. It never retries a job that stopped with
+an error, or one marked interrupted by a restart: press **Resume** (or Run
+queue) for that. A check that fails, for example with no network, shows a
+notice in the UI and the next one runs as usual.
+
+Any value other than `0` or a whole number of at least 30 seconds stops
+`factory serve` with an error. `factory serve --watch [SECONDS]` overrides this
+setting.
+
 ## [server]
 
 ```toml
