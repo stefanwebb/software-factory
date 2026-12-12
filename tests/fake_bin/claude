@@ -3,7 +3,9 @@
 
 Behaviour comes from $FAKE_CLAUDE_DIR/scenario.json: for each role, a list of
 outputs consumed one per call (the last one repeats). Keys starting with `_`
-control the fake: _action (commit | bad | dirty | leak | resolve | none), _sleep, _fail.
+control the fake: _action (commit | bad | dirty | leak | resolve | none), _sleep, _fail, _exit.
+`_exit` prints its text (with `{token}` filled in) to stderr and exits 1 with no events and no usage,
+as the real CLI does when it can't resume a session.
 `leak` commits the agents' login token, as a hostile builder might. `resolve` merges
 origin/<base> (from the `Base branch:` line), settles feature.txt and commits the merge.
 _files ({path: contents}) makes the builder write those files too, next to feature.txt.
@@ -74,6 +76,9 @@ defaults = {
 key = "reviewer" if role.startswith("reviewer-") else role
 entries = scenario.get(role) or scenario.get(key) or [{}]
 out = {**defaults[key], **entries[min(n, len(entries) - 1)]}
+if "_exit" in out:
+    print(out["_exit"].replace("{token}", os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")), file=sys.stderr)
+    sys.exit(1)
 
 def emit(obj):
     print(json.dumps(obj), flush=True)

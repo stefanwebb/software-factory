@@ -129,6 +129,24 @@ async def test_blocked_token_is_redacted(sandbox):
     assert [leak["run"] for leak in job["token_leaks"]] == [builder["id"]]
 
 
+async def test_resume_error_token_is_redacted(sandbox):
+    sandbox.add_issue(4, "Feature whose builder session is lost")
+    sandbox.scenario(builder=[{}, {"_exit": "No conversation found for {token}"}, {}],
+                     **{"reviewer-code": [{"verdict": "CHANGES", "findings": [{"location": "feature.txt:1",
+                                                                              "problem": "say more"}]},
+                                          {"verdict": "PASS"}]})
+    f = sandbox.factory()
+    job = await f.run_issue(4)
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+    note = next(a["text"] for a in job["activity"] if "couldn't resume" in a["text"])
+    assert "[redacted]" in note and TOKEN not in note
+    failed = next(r for r in job["runs"] if r["status"] == "error")
+    assert "[redacted]" in failed["error"]
+    assert [leak["run"] for leak in job["token_leaks"]] == [failed["id"]]
+    assert TOKEN not in (f.job_dir(job) / "job.json").read_text()
+
+
 async def test_approver_question_token_is_redacted(sandbox):
     sandbox.add_issue(3, "Risky change")
     sandbox.scenario(approver=[{"decision": "ESCALATE", "for_human": "Should {token} be here?"}])

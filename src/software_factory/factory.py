@@ -437,7 +437,7 @@ class Factory:
             run["status"] = "cancelled"
             raise
         except Exception as e:
-            run["status"], run["error"] = "error", str(e)
+            run["status"], run["error"] = "error", redact(str(e), self.sandbox.secrets())
             raise
         finally:
             run["ended"] = now()
@@ -544,7 +544,8 @@ class Factory:
                     raise
                 # The session couldn't be resumed (e.g. its transcript is gone): start a fresh builder.
                 session = job["builder_session"] = str(uuid.uuid4())
-                self.note(job, f"couldn't resume the builder session ({e}); starting a new one")
+                self.note(job, f"couldn't resume the builder session "
+                               f"({redact(str(e), self.sandbox.secrets())}); starting a new one")
                 fresh = _conflict_reason(reason) or {"kind": "resume"}
                 out = await self._agent(job, "build", "builder", self.config.model("builder"),
                                         self._build_task(job, fresh), worktree, session)
