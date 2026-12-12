@@ -121,7 +121,14 @@ elif group == "pr":
             pr["comments"].append({"id": next_id(), "author": {"login": state["login"]}, "body": body(),
                                    "createdAt": stamp()})
         elif cmd == "merge":
-            pr["state"], pr["merge_method"] = "MERGED", [a for a in args[3:] if a.startswith("--")][0]
+            sha = opt("--match-head-commit")
+            head = subprocess.run(["git", "rev-parse", f"refs/remotes/origin/{pr['head']}"],
+                                  capture_output=True, text=True).stdout.strip()
+            if sha and sha != head:
+                print(f"fake gh: head branch was modified; {head} != --match-head-commit {sha}", file=sys.stderr)
+                sys.exit(1)
+            pr["state"] = "MERGED"
+            pr["merge_method"] = [a for a in args[3:] if a in ("--merge", "--squash", "--rebase")][0]
             # Land the pushed head on the base (a fast-forward stands in for GitHub's merge).
             subprocess.run(["git", "push", "-q", "origin", f"refs/remotes/origin/{pr['head']}:refs/heads/{pr['base']}"],
                            capture_output=True)

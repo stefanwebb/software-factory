@@ -37,6 +37,7 @@ from .store import RUNNING, TERMINAL, WAITING, Refused, Store, cancel, move, nex
 log = logging.getLogger("software_factory")
 
 PORT_OFFSETS = {"builder": 0, "reviewer-ux": 1, "reviewer-ui": 2}
+MERGE_ATTEMPTS = 3  # merge gates per merge step before a base that keeps moving goes to a human
 
 
 def _conflict_reason(reason: dict) -> dict | None:
@@ -657,40 +658,55 @@ class Factory:
         if (await self.gh.pr(job["pr"]))["state"] == "MERGED":
             await self._mark_merged(job, "the PR was already merged")
             return
-        conflict = await gitops.sync_with_base(worktree, job["base"])
-        if conflict and conflict.paths and not job.get("conflict_round_used"):
-            job["conflict_round_used"] = True
-            next_round(job)
-            job["round_limit"] = max(job["round_limit"], job["round"])
-            job["build_reason"] = {"kind": "conflict", "base": job["base"], "paths": conflict.paths,
-                                   "output": conflict.output.strip()[-3000:]}
-            move(job, "build")
-            shown = ", ".join(conflict.paths[:10]) + (", …" if len(conflict.paths) > 10 else "")
-            self.note(job, f"merge conflicts with {job['base']} in {shown}; "
-                           f"round {job['round']} for the builder to resolve it")
-            return
-        if conflict:
-            again = "; the builder already had its conflict round" if conflict.paths else ""
-            self._escalate(job, f"The branch conflicts with {job['base']}{again}:\n\n"
-                                + _conflict_md({"paths": conflict.paths, "output": conflict.output.strip()[-3000:]}))
-            await self._to_needs_human(job)
-            return
-        if await self._gate(job, merge=True) != "PASS":
-            self._escalate(job, f"The gate failed after syncing with {job['base']}. "
-                                f"See round-{job['round']}/merge-checks.md.")
-            await self._to_needs_human(job)
-            return
-        operator = await self.gh.login()
-        if items := await self._pending_feedback(job, operator):
-            n = job["pr"]
-            k = self._begin_feedback_round(job, lambda k: pr_feedback_markdown(items, k, n, operator, "merging"),
-                                           from_pr=[i["key"] for i in items], since=items[-1]["at"])
-            self.note(job, f"pending feedback on PR #{n} before merging: feedback-{k}.md; round {job['round']}")
-            return
-        await self._push(job)
-        await self.gh.ready_pr(job["pr"])
-        await self.gh.merge_pr(job["pr"], self.config["merge_method"])
-        await self._mark_merged(job, f"merged PR #{job['pr']}")
+        base = job["base"]
+        for attempt in range(1, MERGE_ATTEMPTS + 1):
+            conflict = await gitops.sync_with_base(worktree, base)
+            if conflict and conflict.paths and not job.get("conflict_round_used"):
+                job["conflict_round_used"] = True
+                next_round(job)
+                job["round_limit"] = max(job["round_limit"], job["round"])
+                job["build_reason"] = {"kind": "conflict", "base": base, "paths": conflict.paths,
+                                       "output": conflict.output.strip()[-3000:]}
+                move(job, "build")
+                shown = ", ".join(conflict.paths[:10]) + (", …" if len(conflict.paths) > 10 else "")
+                self.note(job, f"merge conflicts with {base} in {shown}; "
+                               f"round {job['round']} for the builder to resolve it")
+                return
+            if conflict:
+                again = "; the builder already had its conflict round" if conflict.paths else ""
+                self._escalate(job, f"The branch conflicts with {base}{again}:\n\n"
+                                    + _conflict_md({"paths": conflict.paths,
+                                                    "output": conflict.output.strip()[-3000:]}))
+                await self._to_needs_human(job)
+                return
+            gated_base = await gitops.rev_parse(worktree, f"origin/{base}")
+            if await self._gate(job, merge=True) != "PASS":
+                self._escalate(job, f"The gate failed after syncing with {base}. "
+                                    f"See round-{job['round']}/merge-checks.md.")
+                await self._to_needs_human(job)
+                return
+            gated_head = await gitops.head(worktree)
+            operator = await self.gh.login()
+            if items := await self._pending_feedback(job, operator):
+                n = job["pr"]
+                k = self._begin_feedback_round(job, lambda k: pr_feedback_markdown(items, k, n, operator, "merging"),
+                                               from_pr=[i["key"] for i in items], since=items[-1]["at"])
+                self.note(job, f"pending feedback on PR #{n} before merging: feedback-{k}.md; round {job['round']}")
+                return
+            current = await gitops.fetch_base(worktree, base)
+            if current == gated_base:
+                await self._push(job)
+                await self.gh.ready_pr(job["pr"])
+                await self.gh.merge_pr(job["pr"], self.config["merge_method"], gated_head)
+                await self._mark_merged(job, f"merged PR #{job['pr']}")
+                return
+            if attempt < MERGE_ATTEMPTS:
+                self.note(job, f"{base} moved during the merge gate ({gated_base[:7]} → {current[:7]}); "
+                               f"syncing and gating again (attempt {attempt + 1} of {MERGE_ATTEMPTS})")
+        self._escalate(job, f"The base branch {base} kept moving: it changed after each of {MERGE_ATTEMPTS} merge "
+                            f"gates, so the factory didn't merge.\n\nOther changes kept landing on {base} while the "
+                            f"merge gate ran. Press Merge again to retry once {base} is quieter.")
+        await self._to_needs_human(job)
 
     # ---- endings ----------------------------------------------------------------
 
