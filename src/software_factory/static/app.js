@@ -132,6 +132,8 @@ function remember(key, value) {
   }
 }
 
+S.showDone = recall("factory.done") === "shown";  // whether the board shows its Done column; hidden until asked for
+
 async function act(button, fn) {
   const label = button.textContent;
   button.disabled = true;
@@ -523,6 +525,7 @@ function renderKanban(groups) {
         h("i", { class: "dot" }), h("h2", {}, c.title), h("span", { class: "count" }), h("span", { class: "caption" })),
       h("div", { class: "column-body" }))));
   }
+  root.classList.toggle("no-done", !S.showDone);
   const st = S.state;
   const captions = st ? {
     queue: `label “${st.config.labels.queue}”`,
@@ -534,10 +537,16 @@ function renderKanban(groups) {
     const items = groups[c.key];
     col.querySelector(".count").textContent = items.length;
     col.querySelector(".caption").textContent = captions[c.key] || "";
+    col.hidden = c.key === "done" && !S.showDone;
+    if (col.hidden) continue;  // no cards for a column nobody sees
     const empty = c.key === "queue" ? queueEmpty() : c.empty;
     fill(col.querySelector(".column-body"), items.length ? cardsFor(c.key, items) : h("div", { class: "none" }, empty),
       c.key === "suggested" ? handledSuggestions(groups.handled) : null);
   }
+  const toggle = $("show-done");
+  toggle.textContent = `Show done (${groups.done.length})`;
+  toggle.setAttribute("aria-pressed", String(S.showDone));
+  toggle.title = S.showDone ? "Hide the Done column" : "Show the Done column";
 }
 
 // The job view's side list: the same buckets, stacked, most urgent first.
@@ -1411,6 +1420,12 @@ async function refreshQueue() {
 }
 
 $("refresh").addEventListener("click", (e) => act(e.currentTarget, refreshQueue));
+
+$("show-done").addEventListener("click", () => {
+  S.showDone = !S.showDone;
+  remember("factory.done", S.showDone ? "shown" : "hidden");
+  renderKanban(grouped());
+});
 
 $("bell").addEventListener("click", async () => {
   if (notifying()) {

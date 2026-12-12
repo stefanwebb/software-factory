@@ -163,6 +163,9 @@ body:not([data-view="graph"]) .graph, body[data-view="graph"] .kanban, body[data
 body:not([data-view="usage"]) .usage-view, body[data-view="usage"] .kanban, body[data-view="usage"] .layout { display: none; }
 body:not([data-view="blank"]) .blank, body[data-view="blank"] .kanban, body[data-view="blank"] .layout { display: none; }
 body[data-view="job"] .view-toggle, body[data-view="denials"] .view-toggle, body[data-view="blank"] .view-toggle { display: none; }
+body:not([data-view="board"]) .done-toggle { display: none; }
+.done-toggle { flex: none; }
+.done-toggle[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 /* the front views as tabs: they fill the bar's height, so the current one's underline sits on its bottom edge */
 .view-toggle { flex: none; align-self: stretch; display: flex; gap: 2px; margin: -6px 0; }
 .view-toggle a {
@@ -233,6 +236,7 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
   padding: 16px 20px 20px;
   overflow-x: auto;
 }
+.kanban.no-done { grid-template-columns: repeat(4, minmax(250px, 1fr)); }  /* the Done column is hidden */
 .column {
   display: flex;
   flex-direction: column;
@@ -522,7 +526,7 @@ table.usage tfoot td { font-weight: 650; border-bottom: none; }
   .stats .stat:nth-child(3) { display: none; }  /* tokens: the first stat to go when the top bar runs out of room */
 }
 @media (max-width: 1100px) {
-  .kanban { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(270px, 78vw); scroll-snap-type: x proximity; }
+  .kanban, .kanban.no-done { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(270px, 78vw); scroll-snap-type: x proximity; }
   .column { scroll-snap-align: start; }
   .stats .stat:nth-child(n+3) { display: none; }
 }
