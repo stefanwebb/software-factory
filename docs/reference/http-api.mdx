@@ -37,6 +37,7 @@ curl -s http://localhost:8765/api/repos/my-app/jobs/001-add-a-power-operation | 
 | `GET` | `/api/repos/{repo}/jobs/{id}` | One job, plus `files`, the Markdown and log files it wrote |
 | `GET` | `/api/repos/{repo}/jobs/{id}/files/{path}` | One of those files, as plain text |
 | `GET` | `/api/repos/{repo}/denials` | Every job's refused tool calls, grouped: `{"mode", "patterns": [...]}` (below) |
+| `GET` | `/api/repos/{repo}/pipeline` | The pipeline as the repository's loaded config sets it up: `{"steps", "groups", "edges", "settings"}` (below) |
 
 `GET /api/repos/{repo}/denials` returns the configured permission `mode` and one entry per
 `(kind, pattern)`, most frequent first. It reads `job.json` files only and
@@ -80,6 +81,45 @@ merged PR) or `unknown` (GitHub lookup failed).
 latest denial's input, with the agents' token redacted; `suggestion` is a
 config line you could add, or `null`. See
 [Seeing denials](/security/permissions#seeing-denials).
+
+`GET /api/repos/{repo}/pipeline` describes what the web UI's
+[Pipeline view](/guides/web-ui#pipeline) draws. It reads the config the server
+loaded and changes nothing.
+
+- `steps`, in order: `queue`, `intake`, `spec`, `build`, `gate`, one
+  `reviewer-<name>` per known reviewer (the built-in `code`, `security`, `ux`
+  and `ui`, then any other name in `[routing]` or `[surface_reviewers]`),
+  `approve`, `approved` (only when `auto_merge` is off), `merging`, `merged`,
+  `needs-info`, `needs-human` and `rejected`. Each has `id`, `kind` (`start`,
+  `agent`, `gate`, `reviewer`, `wait` or `end`), `stage` (the job stage, or
+  `null` for `queue`), `label` and `group`, plus its settings: `model` and
+  `role` for agents, `queue_label`, `label_name` for waiting states, and on the
+  gate `checks`, `checks_timeout` and the number of `protected_paths` and
+  `forbidden_paths` patterns. A reviewer has `by_risk` (risk levels grouped by
+  model), `by_surface` and `off`.
+- `groups`: `[{"id": "review", "label": "Reviewers", "stage": "review"}]`. The
+  reviewers belong to it, and edges into or out of review use its id.
+- `edges`: `{"from", "to", "kind", "label"}`, where `kind` is `next` (forward),
+  `loop` (back to an earlier step) or `exit` (to a waiting or ended state).
+  Every edge between two stages is a move the orchestrator may make.
+- `settings`: `queue_label`, `max_rounds`, `auto_merge`, `merge_method`,
+  `escalate_paths` (whether the list is non-empty) and `merge_attempts`.
+
+```json
+{
+  "steps": [
+    {"id": "build", "kind": "agent", "stage": "build", "label": "Builder", "group": null,
+     "role": "builder", "model": "opus"},
+    {"id": "reviewer-code", "kind": "reviewer", "stage": "review", "label": "code", "group": "review",
+     "by_risk": [{"risks": ["low"], "model": "haiku"}, {"risks": ["medium", "high"], "model": "sonnet"}],
+     "by_surface": [], "off": false}
+  ],
+  "groups": [{"id": "review", "label": "Reviewers", "stage": "review"}],
+  "edges": [{"from": "gate", "to": "build", "kind": "loop", "label": "FAIL, rounds left (max 3)"}],
+  "settings": {"queue_label": "factory", "max_rounds": 3, "auto_merge": false, "merge_method": "squash",
+               "escalate_paths": true, "merge_attempts": 3}
+}
+```
 
 ## Act
 
