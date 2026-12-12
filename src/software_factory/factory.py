@@ -166,6 +166,9 @@ class Factory:
             self.issues.append({"number": i["number"], "title": i["title"], "url": i["url"],
                                 "author": i["author"]["login"], "job": job["id"] if job else None})
         self.issues_at = now()
+        self._publish_issues()
+
+    def _publish_issues(self) -> None:
         self.bus.publish({"type": "issues", "issues": self.issues, "issues_at": self.issues_at})
 
     async def run_queue(self) -> None:
@@ -254,6 +257,7 @@ class Factory:
         for i in self.issues:
             if i["number"] == number:
                 i["job"] = job["id"]
+        self._publish_issues()  # the issue has left the queue; without this the page shows it until a refresh
         self._start(job)
         return job
 

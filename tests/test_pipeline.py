@@ -1031,3 +1031,17 @@ async def test_pr_closed_on_github_rejects_the_job(sandbox):
         assert not {"factory", "factory:approved"} & set(gh["issues"][str(n)]["labels"])
     assert "factory/" not in branches
     assert all(gh["prs"][str(j["pr"])]["comments"] == state["prs"][str(j["pr"])]["comments"] for j in (job, stuck))
+
+
+async def test_running_an_issue_announces_that_it_left_the_queue(sandbox):
+    sandbox.add_issue(50, "Leaves the queue")
+    f = sandbox.factory()
+    await f.refresh_issues()
+    assert [(i["number"], i["job"]) for i in f.issues] == [(50, None)]
+
+    events, unsubscribe = f.bus.subscribe(lambda e: e["type"] == "issues")
+    job = await f.run_issue(50)
+    unsubscribe()
+    assert [(i["number"], i["job"]) for i in events.get_nowait()["issues"]] == [(50, job["id"])]
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
