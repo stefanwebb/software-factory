@@ -143,6 +143,17 @@ state, feedback in the UI starts another round with a fresh round budget, and
 reject closes the PR and removes the labels. A PR merged on GitHub at any
 point ends its job on the next queue refresh.
 
+**Some paths always need a human.** `escalate_paths` lists files (CI config,
+lockfiles, Dockerfiles, migrations by default) whose change the orchestrator
+sends to `needs-human` at the approve step, whatever the approver decides and
+even with `auto_merge`. Whether a branch touches such a file is a fact, so
+Python checks it after the approver runs, with rename detection off so a file
+moved in or out still counts; the approver's judgement covers what a path
+can't express. The forced `decision.md` lists the matching files under
+`## For the human` and keeps the approver's own decision under
+`## Approver's view`. Unlike `protected_paths`, these files may change: the
+gate passes them and only the merge waits for a person.
+
 **Restarts and failures.** Jobs in a running stage when the server stops are
 marked interrupted. A step that fails (agent error, budget cap, git refusal)
 leaves the job in its stage with `error` set, and **Resume** reruns that

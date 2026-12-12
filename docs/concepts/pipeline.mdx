@@ -36,6 +36,7 @@ stateDiagram-v2
     approve --> approved: APPROVE
     approve --> merging: APPROVE + auto_merge
     approve --> needs_human: ESCALATE
+    approve --> needs_human: branch touches escalate_paths
 
     approved --> merging: you press Merge
     approved --> build: your feedback
@@ -130,6 +131,13 @@ Two more moves aren't drawn, to keep the diagram readable:
 
     With `auto_merge = false` (the default), APPROVE marks the PR ready,
     labels the issue `factory:approved` and leaves the merge to you.
+
+    After the approver runs, the orchestrator checks the branch's changed
+    files against `escalate_paths` (CI config, lockfiles, Dockerfiles and
+    migrations by default). If any match, the job goes to `needs-human`
+    whatever the approver decided, even with `auto_merge = true`.
+    `decision.md` says the escalation was forced by configuration, lists the
+    files and keeps the approver's own assessment under "Approver's view".
   </Accordion>
   <Accordion title="merging: land it safely" icon="code-merge">
     Reached by pressing **Merge** in the UI, or automatically with
