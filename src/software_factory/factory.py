@@ -23,7 +23,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable
 
-from . import costs, denials, gitops, roles
+from . import costs, deps, denials, gitops, roles
 from .bus import Bus
 from .claude import AgentError, RunOutcome, run_agent, view
 from .config import Config, check_watch_interval
@@ -75,6 +75,8 @@ class Factory:
         self.procs: dict[str, set] = defaultdict(set)
         self.issues: list[dict] = []
         self.issues_at: str | None = None
+        self.dependencies: dict = {"edges": [], "cycles": []}
+        self._cycles_seen: set[frozenset[int]] = set()
         self.draining = False
         self.drain_failed: set[str] = set()
         self.lock = asyncio.Lock()
@@ -111,6 +113,7 @@ class Factory:
             "jobs": [self.public(j) for j in jobs],
             "issues": self.issues,
             "issues_at": self.issues_at,
+            "dependencies": self.dependencies,
             "draining": self.draining,
             "total_usd": round(sum(costs.totals(j)["cost_usd"] for j in jobs), 4),
         }
@@ -169,13 +172,56 @@ class Factory:
                 except Exception as e:  # noqa: BLE001 - one PR's feedback shouldn't stop the refresh
                     self.notice(f"{job['id']}: couldn't take feedback from PR #{job['pr']}: {e}")
         issues = await self.gh.list_issues(self.config.labels["queue"])
-        self.issues = []
-        for i in sorted(issues, key=lambda i: i["number"]):
+        entries = {}
+        for i in issues:
             job = self.store.by_issue(i["number"])
-            self.issues.append({"number": i["number"], "title": i["title"], "url": i["url"],
-                                "author": i["author"]["login"], "job": job["id"] if job else None})
+            entries[i["number"]] = {"number": i["number"], "title": i["title"], "url": i["url"],
+                                    "author": i["author"]["login"], "job": job["id"] if job else None}
+        edges = {(i["number"], n) for i in issues for n in deps.parse_requires(i["number"], i.get("body") or "")}
+        found = deps.cycles(edges, set(entries))
+        cyclic = {(a, b) for c in found for a in c for b in c}
+        edges -= cyclic
+        for c in found:
+            if frozenset(c) not in self._cycles_seen:
+                self.notice(f"Dependency cycle among {', '.join(f'#{n}' for n in c)}: "
+                            "ignoring those declarations; they run in issue-number order.")
+        self._cycles_seen = {frozenset(c) for c in found}
+        outside: dict[int, dict | None] = {}
+        for number, entry in entries.items():
+            requires = sorted(n for a, n in edges if a == number)
+            entry["requires"] = requires
+            entry["blocked_by"] = [b for n in requires if (b := await self._blocker(n, entries, outside))]
+        self.issues = [entries[n] for n in deps.start_order(sorted(entries), edges)]
+        self.dependencies = {"edges": [{"issue": a, "requires": n} for a, n in sorted(edges)], "cycles": found}
         self.issues_at = now()
-        self.bus.publish({"type": "issues", "issues": self.issues, "issues_at": self.issues_at})
+        self.bus.publish({"type": "issues", "issues": self.issues, "issues_at": self.issues_at,
+                          "dependencies": self.dependencies})
+
+    async def _blocker(self, n: int, queued: dict[int, dict], outside: dict[int, dict | None]) -> dict | None:
+        """Why a required issue #n isn't satisfied yet, or None once it is merged. `outside` caches lookups."""
+        job = self.store.by_issue(n)
+        if job and job["stage"] == "merged":
+            return None
+        if job and job["stage"] == "rejected":
+            return {"issue": n, "kind": "rejected", "reason": f"#{n} was rejected by the factory"}
+        if n in queued:
+            if job and job["stage"] == "approved":
+                return {"issue": n, "kind": "approved", "reason": f"#{n} is approved and waiting for you to merge "
+                                                                  f"PR #{job['pr']}"}
+            return {"issue": n, "kind": "waiting", "reason": f"waiting for #{n} to be merged"}
+        if n not in outside:
+            try:
+                outside[n] = await self.gh.issue_status(n)
+            except Exception:  # noqa: BLE001 - an unreadable issue blocks its dependents; the refresh goes on
+                outside[n] = None
+        status = outside[n]
+        if status is None:
+            return {"issue": n, "kind": "unknown", "reason": f"couldn't read #{n}"}
+        if status["state"] == "OPEN":
+            return {"issue": n, "kind": "not-queued", "reason": f"blocked by #{n}, which isn't in the queue"}
+        if status["merged_pr"]:
+            return None
+        return {"issue": n, "kind": "closed", "reason": f"#{n} was closed without a merged PR"}
 
     async def run_queue(self) -> None:
         """Drain the queue: keep `concurrency` jobs going until nothing is left to start."""
@@ -204,6 +250,8 @@ class Factory:
             for issue in self.issues:
                 if free <= 0:
                     break
+                if issue["blocked_by"]:
+                    continue  # waits for what it depends on; Run on the issue overrides this
                 job = self.store.by_issue(issue["number"])
                 if job is None:
                     try:
