@@ -30,7 +30,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       timelineItems(itemTypes: [LABELED_EVENT], last: 100) {
         nodes { ... on LabeledEvent { createdAt actor { login } label { name } } }
       }
-      userContentEdits(last: 100) { nodes { editedAt editor { login } } }
+      userContentEdits(first: 100) { totalCount nodes { editedAt editor { login } } }
     }
   }
 }
@@ -74,18 +74,24 @@ class GitHub:
                                 "number,title,body,author,labels,state,url,comments")
 
     async def issue_history(self, number: int, label: str) -> dict:
-        """When `label` was last applied and by whom, and the body's edits, oldest first."""
+        """When `label` was last applied and by whom, and the body's edits, oldest first.
+
+        `edits_complete` is false when GitHub has more edits than were read, so the list can't be trusted.
+        """
         data = await self._json("api", "graphql", "-f", f"query={HISTORY_QUERY}", "-F", "owner={owner}",
                                 "-F", "name={repo}", "-F", f"number={number}")
         issue = data["data"]["repository"]["issue"]
         events = [e for e in (issue.get("timelineItems") or {}).get("nodes") or []
                   if e and (e.get("label") or {}).get("name") == label]
         last = max(events, key=lambda e: _time(e["createdAt"]), default=None)
+        content = issue.get("userContentEdits") or {}
         edits = [{"at": e["editedAt"], "editor": (e.get("editor") or {}).get("login")}
-                 for e in (issue.get("userContentEdits") or {}).get("nodes") or [] if e]
+                 for e in content.get("nodes") or [] if e]
+        total = content.get("totalCount")
         return {"labelled_at": last["createdAt"] if last else None,
                 "labelled_by": (last.get("actor") or {}).get("login") if last else None,
-                "edits": sorted(edits, key=lambda e: _time(e["at"]))}
+                "edits": sorted(edits, key=lambda e: _time(e["at"])),
+                "edits_complete": isinstance(total, int) and total <= len(edits)}
 
     async def comment_issue(self, number: int, body: str, *, marker: bool = True) -> None:
         await self._gh("issue", "comment", str(number), "--body-file", "-",
@@ -184,7 +190,8 @@ def issue_markdown(issue: dict, operator: str, *, label_at: str | None) -> str:
     """issue.md: the issue and its trusted comments, quoted as data.
 
     Every operator comment is kept. The author's comments are kept when posted before the label time
-    (`label_at`) or after the first NEEDS-INFO question since it; every other comment is left out.
+    (`label_at`) and never edited (`includesCreatedEdit` is false), or when posted after the first NEEDS-INFO
+    question since it; every other comment is left out.
     """
     author = issue["author"]["login"]
     lines = [
@@ -207,8 +214,9 @@ def issue_markdown(issue: dict, operator: str, *, label_at: str | None) -> str:
         if login == operator:
             return True
         at = _time(c["createdAt"])
-        return login == author and ((label_at is not None and at < _time(label_at))
-                                    or (asked is not None and at > asked))
+        # An edited comment may have changed after the label, so only an unedited one counts as labelled text.
+        labelled = label_at is not None and at < _time(label_at) and c.get("includesCreatedEdit") is False
+        return login == author and (labelled or (asked is not None and at > asked))
 
     comments = [c for c in every if keep(c)]
     if comments:

@@ -279,6 +279,9 @@ class Factory:
         if history["labelled_at"] is None:
             raise self._block(number, f"couldn't find when issue #{number} was labelled {label}, "
                                       "so it won't be built; re-apply the label")
+        if not history["edits_complete"]:
+            raise self._block(number, f"couldn't read every edit of issue #{number}'s description, so it won't "
+                                      "be built; open a new issue with the current text")
         operator = await self.gh.login()
         changed = unapproved_edits(history, operator)
         if changed:

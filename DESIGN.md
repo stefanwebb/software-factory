@@ -241,13 +241,13 @@ has moved on since the original ran.
   whose body anyone but the operator edited at or after its latest label time
   isn't built: the factory says so once on the issue (a `### Factory: changed
   after labelling` comment) and on the board, and builds it only after the
-  label is removed and applied again. When the label time can't be read, the
-  issue isn't built either. The job records `label_at`, `labelled_by` and
-  `body_edited_at`.
+  label is removed and applied again. When the label time or every body edit
+  can't be read, the issue isn't built either. The job records `label_at`,
+  `labelled_by` and `body_edited_at`.
 - Issue text is quoted into `issue.md` and never pasted into a prompt. It keeps
   the operator's comments, and the author's comments posted before the label
-  time or in reply to a factory NEEDS-INFO question; every other comment is
-  left out.
+  time and never edited, or in reply to a factory NEEDS-INFO question; every
+  other comment is left out.
 - PR feedback is taken only from the operator's login (not the issue author or
   anyone else), quoted into `feedback-<k>.md`, and never pasted into a prompt.
 - One PR per issue; at most `max_rounds` rounds before a human is asked.

@@ -135,7 +135,8 @@ def test_describe_feedback():
 
 def _issue(*comments):
     return {"number": 7, "title": "T", "url": "u", "body": "B", "author": {"login": "alice"},
-            "comments": [{"author": {"login": login}, "body": body, "createdAt": f"2026-01-0{i + 1}T00:00:00Z"}
+            "comments": [{"author": {"login": login}, "body": body, "createdAt": f"2026-01-0{i + 1}T00:00:00Z",
+                          "includesCreatedEdit": False}
                          for i, (login, body) in enumerate(comments)]}
 
 
@@ -190,6 +191,12 @@ def test_issue_markdown_keeps_author_comments_before_the_label_or_after_a_questi
     assert "Before the label." not in no_label and "The answer." in no_label
     assert not github.is_question(issue["comments"][2], "op") and github.is_question(issue["comments"][4], "op")
     assert not github.is_question({**issue["comments"][4], "author": {"login": "alice"}}, "op")
+    # A pre-label comment that was edited (or whose edit flag is missing) may have changed after the label.
+    for flag in ({"includesCreatedEdit": True}, {}):
+        issue["comments"][0] = {k: v for k, v in issue["comments"][0].items() if k != "includesCreatedEdit"} | flag
+        assert "Before the label." not in github.issue_markdown(issue, "op", label_at="2026-01-02T00:00:00Z")
+    issue["comments"][5]["includesCreatedEdit"] = True  # a reply after the question stays even if edited
+    assert "The answer." in github.issue_markdown(issue, "op", label_at="2026-01-02T00:00:00Z")
 
 
 def test_pr_body_keeps_human_text_and_replaces_factory_sections():

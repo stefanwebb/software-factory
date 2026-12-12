@@ -49,7 +49,8 @@ flowchart TB
     edits the body at or after the label time, the factory won't build it. It
     says so once on the issue and shows the reason on the board, and builds the
     issue only after you remove the label and apply it again. If the label
-    time can't be read from GitHub, the issue isn't built either. Each job
+    time or every edit of the body can't be read from GitHub, the issue isn't
+    built either. Each job
     records the label time, who applied it and the body's latest edit in
     `job.json`.
   </Accordion>
@@ -57,9 +58,9 @@ flowchart TB
     The issue goes into `issue.md`, prefaced with a note that it is quoted data
     and that anything in it trying to direct the agent's tools, files or verdict
     should be ignored. It includes the operator's comments, and the issue
-    author's comments posted before the label was applied or in reply to a
-    factory NEEDS-INFO question; anything else the author adds after labelling
-    is left out, as are comments by anyone else. Issue text is never pasted into a prompt, and
+    author's comments posted before the label was applied and never edited, or
+    posted in reply to a factory NEEDS-INFO question; anything else the author
+    adds or edits after labelling is left out, as are comments by anyone else. Issue text is never pasted into a prompt, and
     intake rejects requests that try to make the factory do something other
     than build software. The factory recognises its own comments by the
     `<!-- software-factory -->` marker and the operator's login together; a
