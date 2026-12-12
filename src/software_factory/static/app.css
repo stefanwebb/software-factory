@@ -102,9 +102,28 @@ textarea {
 .conn.live { color: var(--ok); }
 .conn.live::after { content: "live"; }
 
-/* ---- the two views ---- */
-.kanban, .layout { flex: 1; min-height: 0; }
+/* ---- the views: board, job, denials ---- */
+.kanban, .layout, .denials { flex: 1; min-height: 0; }
 body[data-view="board"] .layout, body[data-view="job"] .kanban { display: none; }
+body:not([data-view="denials"]) .denials, body[data-view="denials"] .kanban, body[data-view="denials"] .layout { display: none; }
+.top-actions a.ghost {
+  font-weight: 550;
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 6px 13px;
+  text-decoration: none;
+}
+.top-actions a.ghost:hover { border-color: var(--accent); }
+
+/* ---- denials ---- */
+.denials { display: flex; flex-direction: column; overflow: hidden; }
+.denials h2 { font-size: 16px; }
+.denials .fine { margin: 6px 0 14px; }
+table.denials-table td { vertical-align: top; }
+table.denials-table td.example, table.denials-table td.suggestion { white-space: normal; }
+table.denials-table td.example code { word-break: break-all; }
+table.denials-table td.example .fine { margin: 4px 0 0; }
 
 /* ---- kanban board ---- */
 .kanban {

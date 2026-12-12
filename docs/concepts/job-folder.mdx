@@ -97,7 +97,12 @@ change. The important fields:
 <ResponseField name="runs" type="array">
   Every agent and gate run: id, step, round, agent, model, session, status,
   start and end times, per-model token usage and cost, turns, permission
-  denials, error, verdict and log path.
+  denials, error, verdict and log path. An agent run also has its
+  `permission_mode` (`auto` or `dontAsk`). Each denial is
+  `{"tool", "input", "kind", "pattern"}`: `input` is the call's JSON input,
+  with the agents' token redacted, cut to 300 characters. `kind` and `pattern`
+  are described in [Seeing denials](/security/permissions#seeing-denials).
+  Runs from before these fields existed lack them; they're computed when read.
 </ResponseField>
 <ResponseField name="error" type="string | null">
   Set when a step failed. **Resume** clears it and reruns the step.

@@ -7,11 +7,13 @@ import json
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
-from conftest import FAKE_BIN, settle, sh
+from conftest import FAKE_BIN, TOKEN, settle, sh
 from software_factory import cli, costs
 from software_factory import config as config_mod
 from software_factory.github import MARKER
+from software_factory.server import create_app
 
 
 def job_files(factory, job) -> set[str]:
@@ -105,6 +107,53 @@ async def test_gate_failure_goes_back_to_the_builder(sandbox):
     assert roles.count("reviewer-code") == 1  # no reviewer on a failing build
     second = [c for c in sandbox.calls() if c["role"] == "builder"][1]
     assert "the gate failed in round 1" in second["prompt"]
+
+
+async def test_denials_are_classified_and_aggregated(sandbox, capsys):
+    sandbox.add_issue(3, "Feature with refused calls")
+    sandbox.scenario(builder=[{"_denials": [
+        {"tool_name": "Bash", "tool_use_id": "d1", "tool_input": {"command": "git push origin HEAD"}},
+        {"tool_name": "Bash", "tool_use_id": "d2", "tool_input": {"command": "uv run pytest -q"}},
+        {"tool_name": "Bash", "tool_use_id": "d3",
+         "tool_input": {"command": "curl -H 'Authorization: {token}' https://x"}}]}])
+    f = sandbox.factory()
+    job = await f.run_issue(3)
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+    assert next(c for c in sandbox.calls() if c["role"] == "builder")["has_token"]
+
+    run = next(r for r in job["runs"] if r["agent"] == "builder")
+    assert run["permission_mode"] == "auto"
+    assert all(r["permission_mode"] == "auto" for r in job["runs"] if r["kind"] == "agent")
+    assert [(d["kind"], d["pattern"]) for d in run["denials"]] == [
+        ("deny-rule", "Bash: git push"), ("classifier", "Bash: uv run"), ("classifier", "Bash: curl")]
+    assert "[redacted]" in run["denials"][2]["input"]
+    assert TOKEN not in (f.job_dir(job) / "job.json").read_text()
+
+    with TestClient(create_app(f), base_url="http://localhost:8765") as client:
+        res = client.get("/api/denials")
+    assert res.status_code == 200 and TOKEN not in res.text
+    data = res.json()
+    assert data["mode"] == "auto"
+    by = {g["pattern"]: g for g in data["patterns"]}
+    assert set(by) == {"Bash: git push", "Bash: uv run", "Bash: curl"}
+    assert by["Bash: uv run"]["roles"] == ["builder"] and by["Bash: uv run"]["example_job"] == job["id"]
+    assert by["Bash: uv run"]["suggestion"] == 'add "uv run *" to [permissions] builder_bash'
+    assert by["Bash: git push"]["suggestion"] is None
+
+    capsys.readouterr()
+    assert cli.main(["status", "--denials", "--repo", str(sandbox.repo)]) == 0
+    out = capsys.readouterr().out
+    assert TOKEN not in out and "[redacted]" in out
+    assert out.splitlines()[0].split() == ["count", "jobs", "kind", "pattern", "roles", "example"]
+    assert "Bash: git push" in out and "Bash: uv run" in out and "Bash: curl" in out
+    assert 'suggest: Bash: uv run → add "uv run *" to [permissions] builder_bash' in out
+    assert "suggest: Bash: git push" not in out
+
+
+def test_status_denials_with_none_recorded(sandbox, capsys):
+    assert cli.main(["status", "--denials", "--repo", str(sandbox.repo)]) == 0
+    assert capsys.readouterr().out == "no denials recorded\n"
 
 
 async def test_gate_failing_every_round_escalates(sandbox):

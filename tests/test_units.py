@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import settle
-from software_factory import cli, costs, github, roles
+from software_factory import cli, costs, denials, github, roles
 from software_factory.claude import AgentSpec, build_command, view
 from software_factory.server import create_app
 from software_factory.store import TRANSITIONS, Refused, move
@@ -326,6 +326,22 @@ async def test_server_serves_job_files_and_run_logs(sandbox):
         assert r.status_code == 409 and "not approved" in r.json()["error"]
 
 
+async def test_terminate_falls_back_when_killpg_is_refused(monkeypatch):
+    import asyncio
+    import os
+
+    from software_factory import proc
+
+    child = await asyncio.create_subprocess_exec("sleep", "30", start_new_session=True)
+
+    def refused(pid, sig):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(os, "killpg", refused)
+    await proc.terminate(child, grace=5)
+    assert child.returncode is not None
+
+
 # ---- cli ------------------------------------------------------------------------
 
 
@@ -410,3 +426,133 @@ def test_resolve_watch(tmp_path):
     for bad in ("10", "abc", "45.5"):
         with pytest.raises(ConfigError):
             cli.resolve_watch(bad, on)
+
+
+# ---- denials ------------------------------------------------------------------------
+
+
+def bash(command: str) -> dict:
+    return {"command": command}
+
+
+def test_denial_classification_both_modes():
+    rules = list(roles.DENY)
+    for cmd in ("git push origin main", "gh pr create"):
+        for mode in ("auto", "dontAsk"):
+            assert denials.classify("Bash", bash(cmd), mode, rules) == "deny-rule"
+    assert denials.classify("Bash", bash("uv run pytest"), "auto", rules) == "classifier"
+    assert denials.classify("Bash", bash("uv run pytest"), "dontAsk", rules) == "allowlist"
+    assert denials.classify("Bash", bash("cd src && git push"), "auto", rules) == "deny-rule"
+    assert denials.classify("Bash", bash("git pushx"), "auto", rules) == "classifier"
+    assert denials.classify("Edit", {"file_path": "/etc/x"}, "auto", ["Edit(//etc/**)"]) == "deny-rule"
+    assert denials.classify("Edit", {"file_path": "/home/x"}, "auto", ["Edit(//etc/**)", "Bash(", 3]) == "classifier"
+    assert denials.classify("WebFetch", {"url": "https://x"}, "dontAsk", ["WebFetch"]) == "deny-rule"
+
+
+def test_denial_pattern_normalisation():
+    cases = {"uv run pytest -q": "Bash: uv run", "curl -s https://x": "Bash: curl",
+             "git push origin HEAD": "Bash: git push", "FOO=1 npm test": "Bash: npm test",
+             "cd src && gh pr list": "Bash: gh pr", "ls -la": "Bash: ls", "/usr/bin/curl x": "Bash: curl",
+             "python -m pytest -q": "Bash: python -m pytest", "python3 script.py": "Bash: python3",
+             "git -C x status": "Bash: git", "echo 'unclosed": "Bash: echo", "": "Bash", "  ;  ": "Bash"}
+    for cmd, want in cases.items():
+        assert denials.pattern("Bash", bash(cmd), roles.DENY) == want, cmd
+    assert denials.pattern("Bash", bash("ls | gh api x"), roles.DENY) == "Bash: gh api"  # the denied segment
+    assert denials.pattern("Bash", {}, roles.DENY) == "Bash"
+    assert denials.pattern("Bash", None, roles.DENY) == "Bash"
+    assert denials.pattern("Edit", {"file_path": "/x"}) == "Edit"
+    assert denials.pattern("mcp__x__y", {}) == "mcp__x__y"
+    assert denials.pattern("", {}) == "unknown" and denials.pattern(None, {}) == "unknown"
+
+
+def test_denial_custom_deny_rule(sandbox):
+    f = sandbox.factory()
+    f.config.data["permissions"]["deny"] = ["Bash(curl *)", "Bash(rm:*)"]
+    rules = denials.rules(f.config)
+    assert "Bash(gh *)" in rules and "Bash(curl *)" in rules
+    assert denials.classify("Bash", bash("curl -s https://x"), "auto", rules) == "deny-rule"
+    assert denials.classify("Bash", bash("X=1  rm   -rf y"), "dontAsk", rules) == "deny-rule"
+    assert denials.classify("Bash", bash("curly"), "auto", rules) == "classifier"
+
+
+def write_job(repo: Path, job_id: str, runs: list[dict]) -> Path:
+    path = repo / "factory" / "jobs" / job_id / "job.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"id": job_id, "issue": 1, "stage": "approved", "round": 1, "pr": None,
+                                "runs": runs, "error": None}, indent=2) + "\n")
+    return path
+
+
+def old_run(agent: str, ended: str, *commands: str) -> dict:
+    return {"id": f"01-{agent}", "agent": agent, "status": "ok", "started": ended, "ended": ended,
+            "denials": [{"tool": "Bash", "input": json.dumps(bash(c))} for c in commands]}
+
+
+def test_denial_aggregate_old_format_job(sandbox):
+    path = write_job(sandbox.repo, "001-old", [old_run("builder", "2026-01-01T00:00:00Z", "uv run pytest -q",
+                                                       "git push origin HEAD")])
+    before = path.read_bytes()
+    f = sandbox.factory()  # mode "auto" in the config, and the run has no permission_mode
+    with TestClient(create_app(f), base_url="http://localhost:8765") as client:
+        data = client.get("/api/denials").json()
+    assert data["mode"] == "auto"
+    assert {(g["kind"], g["pattern"]) for g in data["patterns"]} == {
+        ("classifier", "Bash: uv run"), ("deny-rule", "Bash: git push")}
+    f.config.data["permissions"]["mode"] = "dontAsk"
+    assert {(g["kind"], g["pattern"]) for g in f.denials()["patterns"]} == {
+        ("allowlist", "Bash: uv run"), ("deny-rule", "Bash: git push")}
+    # A truncated old input still yields its command.
+    truncated = json.dumps(bash("npm install " + "x" * 400))[:300]
+    jobs = [{"id": "j", "runs": [{"agent": "builder", "denials": [{"tool": "Bash", "input": truncated}]}]}]
+    assert denials.aggregate(jobs, "auto", roles.DENY, [])[0]["pattern"] == "Bash: npm install"
+    assert path.read_bytes() == before
+
+
+def test_denial_aggregate_groups_sorts_and_suggests():
+    jobs = [
+        {"id": "001-a", "runs": [
+            {**old_run("builder", "2026-01-01T00:00:00Z", "uv run pytest", "uv run ruff"), "permission_mode": "dontAsk"},
+            {**old_run("reviewer-code", "2026-01-02T00:00:00Z", "git push origin x"), "permission_mode": "dontAsk"}]},
+        {"id": "002-b", "runs": [
+            {**old_run("builder", "2026-01-03T00:00:00Z", "uv run mypy"), "permission_mode": "dontAsk"},
+            {**old_run("builder", "2026-01-03T00:00:00Z", "uv run last"), "permission_mode": "dontAsk"},
+            {**old_run("approver", "2026-01-01T00:00:00Z", "curl x", "git push y"), "permission_mode": "auto"}]},
+    ]
+    groups = denials.aggregate(jobs, "auto", roles.DENY, [])
+    assert [(g["pattern"], g["count"]) for g in groups] == [("Bash: uv run", 4), ("Bash: git push", 2),
+                                                            ("Bash: curl", 1)]
+    uv, push, curl = groups
+    assert uv["kind"] == "allowlist" and uv["jobs"] == 2 and uv["roles"] == ["builder"]
+    assert uv["example"] == json.dumps(bash("uv run last")) and uv["example_job"] == "002-b"
+    assert uv["last"] == "2026-01-03T00:00:00Z"
+    assert uv["suggestion"] == 'add "uv run *" to [permissions] builder_bash'
+    assert push["kind"] == "deny-rule" and push["jobs"] == 2 and push["roles"] == ["approver", "reviewer-code"]
+    assert push["suggestion"] is None
+    assert curl["kind"] == "classifier" and curl["suggestion"] == 'add "Bash(curl *)" to [permissions] extra_tools'
+    assert denials.suggestion({"kind": "classifier", "pattern": "Edit", "roles": ["builder"]}) is None
+    assert denials.suggestion({"kind": "allowlist", "pattern": "Bash", "roles": ["builder"]}) is None
+    assert denials.suggestion({"kind": "unknown", "pattern": "Bash: x", "roles": ["builder"]}) is None
+    # Stored kind and pattern are used as they are.
+    stored = [{"id": "j", "runs": [{"agent": "builder", "denials": [
+        {"tool": "Bash", "input": "{}", "kind": "classifier", "pattern": "Bash: odd"}]}]}]
+    assert [(g["kind"], g["pattern"]) for g in denials.aggregate(stored, "dontAsk", roles.DENY, [])] == [
+        ("classifier", "Bash: odd")]
+
+
+def test_denial_redaction(monkeypatch):
+    token = "sk-ant-oat01-secret-ABCDEFGHIJ"
+    assert denials.redact(f"a {token} b {token}", [token]) == "a [redacted] b [redacted]"
+    assert denials.redact(f"curl -H 'x: {token[:12]}", [token]) == "curl -H 'x: [redacted]"
+    assert denials.redact(f"tail {token[:7]}", [token]) == f"tail {token[:7]}"  # too short to be sure
+    record = denials.record("Bash", bash("x" * 290 + " " + token), "auto", roles.DENY, [token])
+    assert token[:8] not in record["input"] and len(record["input"]) <= 300
+    jobs = [{"id": "j", "runs": [{"agent": "builder", "denials": [
+        {"tool": "Bash", "input": json.dumps(bash(f"echo {token}"))},
+        {"tool": "Bash", "input": json.dumps(bash("y" * 280 + " " + token))[:300]}]}]}]
+    groups = denials.aggregate(jobs, "auto", roles.DENY, [token])
+    assert groups and all(token[:8] not in g["example"] for g in groups)
+    assert "[redacted]" in groups[0]["example"]
+    # A denial that can't be classified is kept as unknown.
+    monkeypatch.setattr(denials, "pattern", lambda *a: 1 / 0)
+    assert denials.record("Bash", {"command": "x"}, "auto", roles.DENY, []) == {
+        "tool": "Bash", "input": '{"command": "x"}', "kind": "unknown", "pattern": "Bash"}

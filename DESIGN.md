@@ -71,7 +71,15 @@ action is decided up front or by a classifier. Three layers:
    add/commit/restore/rm/mv/merge, `checks.sh` and `builder_bash`.
 
 Denials are reported in `permission_denials` and shown on the run in the UI.
-Strict allowlists turned out to cost turns: agents tried shell one-liners,
+When a run ends, `denials.py` gives each one a `kind` (`deny-rule` if a deny
+rule matched, else `allowlist` in `dontAsk` or `classifier` in `auto`) and a
+short `pattern` (the tool name, or `Bash: <command words>` such as
+`Bash: uv run`), and redacts the agents' token before the input is cut to 300
+characters. The run stores its `permission_mode`. The Denials page
+(`#/denials`), `GET /api/denials` and `factory status --denials` group every
+job's denials by kind and pattern, with a suggested `builder_bash` or
+`extra_tools` line for Bash patterns the mode refused. Old records are
+classified on read; nothing rewrites `job.json` or the config. Strict allowlists turned out to cost turns: agents tried shell one-liners,
 were refused, and fell back to file tools. Auto mode avoids that.
 
 **Agents and checks run in an OS sandbox.** Permission rules only match

@@ -23,7 +23,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable
 
-from . import costs, gitops, roles
+from . import costs, denials, gitops, roles
 from .bus import Bus
 from .claude import AgentError, RunOutcome, run_agent, view
 from .config import Config, check_watch_interval
@@ -113,6 +113,12 @@ class Factory:
             "draining": self.draining,
             "total_usd": round(sum(costs.totals(j)["cost_usd"] for j in jobs), 4),
         }
+
+    def denials(self) -> dict:
+        """Every job's refused tool calls, grouped by kind and pattern."""
+        mode = self.config["permissions"].get("mode", "auto")
+        return {"mode": mode, "patterns": denials.aggregate(self.store.jobs.values(), mode,
+                                                            denials.rules(self.config), self.sandbox.secrets())}
 
     def save(self, job: dict) -> None:
         self.store.save(job)
@@ -352,6 +358,7 @@ class Factory:
                      session: str | None = None, resume: bool = False) -> dict:
         spec = roles.agent_spec(self.config, role, model, Path(job["worktree"]) if role == "builder" else None)
         run = self._new_run(job, "agent", step, role, model)
+        run["permission_mode"] = spec.permission_mode
         session = session or str(uuid.uuid4())
         run["session_id"], run["resumed"] = session, resume
         previous = next((r.get("cumulative") for r in reversed(job["runs"][:-1])
@@ -377,8 +384,9 @@ class Factory:
         finally:
             run.update(ended=now(), usage=outcome.usage, cumulative=outcome.cumulative,
                        cost_usd=outcome.cost_usd, turns=outcome.turns,
-                       denials=[{"tool": d.get("tool_name"), "input": json.dumps(d.get("tool_input"))[:300]}
-                                for d in outcome.denials])
+                       denials=[denials.record(d.get("tool_name"), d.get("tool_input"), spec.permission_mode,
+                                               denials.rules(self.config), self.sandbox.secrets())
+                                for d in outcome.denials if isinstance(d, dict)])
             self.save(job)
             self.bus.publish({"type": "run", "job": job["id"], "run": run})
             await self._update_pr(job)
