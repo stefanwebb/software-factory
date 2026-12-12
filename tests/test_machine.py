@@ -114,6 +114,104 @@ def test_serve_lists_the_repository_it_starts_in(sandbox, monkeypatch, capsys):
     assert asked == [(8799, "/api/repos/sync", True)] and len(started) == 1
 
 
+@pytest.fixture
+def tailscale(tmp_path, monkeypatch):
+    """The fake `tailscale`; returns (set its mode, read its log or None when it was never called)."""
+    log = tmp_path / "tailscale.jsonl"
+    monkeypatch.setenv("FACTORY_TAILSCALE", str(FAKE_BIN / "tailscale"))
+    monkeypatch.setenv("FAKE_TAILSCALE_LOG", str(log))
+    monkeypatch.delenv("FAKE_TAILSCALE", raising=False)
+
+    def mode(value: str) -> None:
+        monkeypatch.setenv("FAKE_TAILSCALE", value)
+
+    def calls() -> list | None:
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else None
+
+    return mode, calls
+
+
+def serve_capturing(monkeypatch, calls=None) -> list:
+    """Stub uvicorn.run; record the app's tailnet state and what tailscale had logged while it ran."""
+    started = []
+    monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: started.append(
+        (app.state.tailnet_host, app.state.allow_remote, calls() if calls else None)))
+    return started
+
+
+@pytest.mark.parametrize("from_config", [False, True])
+def test_serve_tailnet_starts_and_stops_tailscale_serve(sandbox, monkeypatch, capsys, tailscale, machine_home,
+                                                        from_config):
+    _, calls = tailscale
+    started = serve_capturing(monkeypatch, calls)
+    monkeypatch.chdir(sandbox.repo)
+    if from_config:
+        (machine_home / "config.toml").write_text("[server]\nport = 8798\n")
+        monkeypatch.setattr(cli, "running_server", lambda port: None)
+    port = 8798 if from_config else 8799
+    assert cli.main(["serve", "--tailnet"] if from_config else ["serve", "--port", "8799", "--tailnet"]) == 0
+    out = capsys.readouterr().out
+    assert "  https://mac.tail1234.ts.net/ (on your tailnet)" in out and "  warning: anyone your tailnet" in out
+    assert f"http://localhost:{port}/" in out and "not shared" not in out
+    host, remote, during = started[0]
+    assert host == "mac.tail1234.ts.net" and remote is False
+    expected = [["status", "--json"], ["serve", "status", "--json"], ["serve", str(port)]]
+    assert during == expected  # still running while the server ran
+    assert calls() == expected + [["stopped"]]  # and stopped once it returned
+
+
+def test_serve_tailnet_leaves_an_existing_serve_alone(sandbox, monkeypatch, capsys, tailscale):
+    mode, calls = tailscale
+    mode("serving:8799")
+    started = serve_capturing(monkeypatch)
+    monkeypatch.chdir(sandbox.repo)
+    assert cli.main(["serve", "--port", "8799", "--tailnet"]) == 0
+    assert "https://mac.tail1234.ts.net/ (on your tailnet)" in capsys.readouterr().out
+    assert started[0][0] == "mac.tail1234.ts.net"
+    assert calls() == [["status", "--json"], ["serve", "status", "--json"]]
+
+
+@pytest.mark.parametrize("mode, reason", [
+    ("missing", "tailscale not found (set FACTORY_TAILSCALE)"),
+    ("disconnected", "Tailscale isn't connected (BackendState: NeedsLogin)"),
+    ("failing", "tailscale status failed: tailscale: failed to connect to local tailscaled"),
+    ("serve-fails", "tailscale serve stopped at once: error: serve config denied"),
+])
+def test_serve_tailnet_failures_only_print_a_line(sandbox, monkeypatch, capsys, tailscale, mode, reason):
+    set_mode, calls = tailscale
+    if mode == "missing":
+        monkeypatch.setenv("FACTORY_TAILSCALE", "/nonexistent/tailscale")
+    else:
+        set_mode(mode)
+    started = serve_capturing(monkeypatch)
+    monkeypatch.chdir(sandbox.repo)
+    assert cli.main(["serve", "--port", "8799", "--tailnet"]) == 0
+    out = capsys.readouterr().out
+    assert [line for line in out.splitlines() if line.startswith("  tailnet: not shared:")] == [
+        f"  tailnet: not shared: {reason}"]
+    assert "ts.net" not in out and "warning" not in out
+    assert started == [(None, False, None)]
+
+
+def test_serve_without_tailnet_never_calls_tailscale(sandbox, monkeypatch, capsys, tailscale):
+    _, calls = tailscale
+    started = serve_capturing(monkeypatch)
+    monkeypatch.chdir(sandbox.repo)
+    assert cli.main(["serve", "--port", "8799"]) == 0
+    assert "ts.net" not in capsys.readouterr().out
+    assert started == [(None, False, None)] and calls() is None
+
+
+def test_serve_tailnet_with_a_running_server(sandbox, monkeypatch, capsys, tailscale):
+    _, calls = tailscale
+    monkeypatch.setattr(cli, "running_server", lambda port: {"app": "software-factory"})
+    monkeypatch.setattr(cli, "_local", lambda port, path, post=False: {})
+    assert cli.main(["serve", "--port", "8799", "--tailnet"]) == 0
+    out = capsys.readouterr().out
+    assert "already running" in out and "--tailnet doesn't change the running server" in out
+    assert calls() is None
+
+
 def test_nothing_answers_as_a_factory_on_a_closed_port():
     assert cli.running_server(1) is None
 

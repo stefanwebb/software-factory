@@ -19,7 +19,8 @@ Everything about one repository is under /api/repos/{repo}:
 /manifest.webmanifest and /sw.js let a browser install the page as an app; the
 service worker's only job is to show static/offline.html when the server isn't running.
 
-The server binds to localhost. Requests that change anything must be JSON and
+The server binds to localhost and answers only to a loopback Host, plus the
+machine's tailnet name while `factory serve --tailnet` shares it. Requests that change anything must be JSON and
 come from the page itself, so another website can't drive the factory.
 """
 
@@ -69,12 +70,15 @@ def create_app(target: Hub | Factory) -> FastAPI:
 
     app = FastAPI(title="Software factory", lifespan=lifespan)
     app.state.hub = hub
+    app.state.tailnet_host = None  # the machine's tailnet name while `factory serve --tailnet` shares the page
     app.mount("/static", StaticFiles(directory=str(static)), name="static")
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
-        host = (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]")
-        if host not in LOOPBACK and not getattr(app.state, "allow_remote", False):
+        host = (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]").lower()
+        tailnet_host = getattr(app.state, "tailnet_host", None)
+        if (host not in LOOPBACK and not (tailnet_host and host == tailnet_host)
+                and not getattr(app.state, "allow_remote", False)):
             return PlainTextResponse("forbidden host", status_code=403)
         if request.method not in ("GET", "HEAD", "OPTIONS"):
             origin = request.headers.get("origin")
