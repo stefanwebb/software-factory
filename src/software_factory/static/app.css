@@ -155,10 +155,11 @@ textarea {
 .conn.live { color: var(--ok); }
 .conn.live::after { content: "live"; }
 
-/* ---- the views: board, graph, job, denials, blank ---- */
-.kanban, .graph, .layout, .denials, .blank { flex: 1; min-height: 0; }
+/* ---- the views: board, graph, tests, job, denials, blank ---- */
+.kanban, .graph, .layout, .denials, .tests, .blank { flex: 1; min-height: 0; }
 body[data-view="board"] .layout, body[data-view="job"] .kanban { display: none; }
 body:not([data-view="denials"]) .denials, body[data-view="denials"] .kanban, body[data-view="denials"] .layout { display: none; }
+body:not([data-view="tests"]) .tests, body[data-view="tests"] .kanban, body[data-view="tests"] .layout { display: none; }
 body:not([data-view="graph"]) .graph, body[data-view="graph"] .kanban, body[data-view="graph"] .layout { display: none; }
 body:not([data-view="blank"]) .blank, body[data-view="blank"] .kanban, body[data-view="blank"] .layout { display: none; }
 body[data-view="job"] .view-toggle, body[data-view="denials"] .view-toggle, body[data-view="blank"] .view-toggle { display: none; }
@@ -184,6 +185,21 @@ table.denials-table td { vertical-align: top; }
 table.denials-table td.example, table.denials-table td.suggestion { white-space: normal; }
 table.denials-table td.example code { word-break: break-all; }
 table.denials-table td.example .fine { margin: 4px 0 0; }
+
+/* ---- tests ---- */
+.tests { display: flex; flex-direction: column; overflow: hidden; }
+.tests h2 { font-size: 16px; margin: 4px 0 8px; }
+.tests h2 ~ h2 { margin-top: 28px; }
+.tests h3 { font-size: 13px; margin: 16px 0 6px; }
+.tests .fine { margin: 4px 0 8px; }
+.tests ul.commands { margin: 0 0 8px; padding-left: 20px; }
+.tests pre.checks-sh { white-space: pre-wrap; word-break: break-word; background: var(--panel-2); border: 1px solid var(--border);
+  border-radius: 8px; padding: 10px 12px; max-height: 320px; overflow: auto; }
+.tests dl.rules dt { font-weight: 550; margin-top: 8px; }
+.tests dl.rules dt .fine { font-weight: normal; }
+.tests dl.rules dd { margin: 2px 0 0 16px; display: flex; flex-wrap: wrap; gap: 6px; }
+.tests table.tests-reviewers th { text-align: left; }
+.tests table.tests-history td { vertical-align: top; white-space: normal; }
 
 /* ---- kanban board ---- */
 .kanban {

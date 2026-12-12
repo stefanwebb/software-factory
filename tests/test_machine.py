@@ -255,15 +255,17 @@ def test_page_keeps_every_view_and_call_inside_a_repository():
     js = STATIC.joinpath("app.js").read_text()
     # Calls about jobs, issues, follow-ups and the queue go through repoPath(); only the machine's routes are spelled out.
     assert set(re.findall(r'[`"](/api/[a-z/]*)', js)) == {"/api/repos/", "/api/repos/sync", "/api/events"}
-    # The dependency graph is a view of one repository, like its board, its jobs and its denials.
-    assert r"(?:\/(job)\/([^/]+)|\/(graph|denials))?$/" in js
+    # The dependency graph and the tests are views of one repository, like its board, its jobs and its denials.
+    assert r"(?:\/(job)\/([^/]+)|\/(graph|tests|denials))?$/" in js
     assert "S.deps = r ? r.deps : NO_DEPS;" in js
-    assert not re.search(r'[`"]#/(job|graph|denials)', js)
-    # The repository tabs and the Board | Graph toggle share the bar under the top bar.
+    assert not re.search(r'[`"]#/(job|graph|tests|denials)', js)
+    # The repository tabs and the Board | Graph | Tests toggle share the bar under the top bar.
     index = STATIC.joinpath("index.html").read_text()
     bar = index[index.index('<div class="subbar"'):]
     bar = bar[:bar.index("</div>")]
-    assert 'id="repos"' in bar and 'data-view="board"' in bar and 'data-view="graph"' in bar
+    assert 'id="repos"' in bar and all(f'data-view="{v}"' in bar for v in ("board", "graph", "tests"))
+    # Every front view's tab, address and back-link labels come from one list.
+    assert 'tests: { rest: "/tests", label: "Tests", back: "the tests" }' in js
 
 
 def test_page_script_registers_the_worker_and_notifies():
