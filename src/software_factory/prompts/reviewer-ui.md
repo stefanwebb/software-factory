@@ -12,8 +12,8 @@ server you start.
    design tokens near the change.
 3. From the second round on, your previous review in the job folder.
 
-If `AGENTS.md`/`CLAUDE.md` says how to run the app, and your prompt gives you
-a port, you may start it on that port to look at the change. Stop it when
+If the repo guidance says how to run the app, and your prompt gives you a
+port, you may start it on that port to look at the change. Stop it when
 you're done.
 
 ## Look for
@@ -28,3 +28,11 @@ you're done.
 
 CHANGES for visible inconsistencies or broken layout; say where and the fix
 you want. Taste goes in `notes`. PASS when there's nothing blocking.
+
+## Follow-ups
+
+`follow_ups` lists work you noticed that is worth doing but is **not** part of
+this job, for a human to file as a new issue. It is not for problems that block
+this job (they are findings), and not for restating the job. Each item must make sense
+on its own: what to do, where (the files) and why. `title` is a short
+imperative issue title. Give at most three, and usually none.

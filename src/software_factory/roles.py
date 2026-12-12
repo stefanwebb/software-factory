@@ -35,6 +35,10 @@ def _obj(**props: dict) -> dict:
 
 SUMMARY = {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 5,
            "description": "3 to 5 short bullets a human can skim: what happened in this step and why"}
+FOLLOW_UPS = {"type": "array", "maxItems": 3,
+              "items": _obj(title=_str("A short imperative issue title."),
+                            body=_str("What to do, where (files) and why, readable on its own.")),
+              "description": "Work worth doing that is not part of this job; usually empty. Not for blocking problems."}
 
 SCHEMAS: dict[str, dict] = {
     "intake": _obj(
@@ -63,6 +67,7 @@ SCHEMAS: dict[str, dict] = {
         validation=_str("Markdown: the commands you ran and whether each passed."),
         log=_str("Markdown: what you did this round, and how you handled each gate failure, review finding or feedback point."),
         blocked=_str("For BLOCKED: exactly what blocks you. Otherwise empty."),
+        follow_ups=FOLLOW_UPS,
     ),
     "reviewer": _obj(
         verdict=_enum("PASS", "CHANGES"),
@@ -70,6 +75,7 @@ SCHEMAS: dict[str, dict] = {
         findings={"type": "array", "items": _obj(location=_str("path:line"),
                                                  problem=_str("The problem and the fix you want"))},
         notes=_str("Non-blocking observations, or empty."),
+        follow_ups=FOLLOW_UPS,
     ),
     "approver": _obj(
         decision=_enum("APPROVE", "ESCALATE"),
@@ -79,6 +85,7 @@ SCHEMAS: dict[str, dict] = {
                                                  met={"type": "boolean"},
                                                  how=_str("How you know"))},
         for_human=_str("For ESCALATE: the exact decision or check needed from a human, and the files to look at. Otherwise empty."),
+        follow_ups=FOLLOW_UPS,
     ),
 }
 

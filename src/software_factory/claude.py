@@ -7,6 +7,7 @@ Each run is
            --permission-mode auto|dontAsk
            --disallowedTools <never: git push, gh…> --allowedTools <pre-approved…>
            --json-schema <verdict schema> [--mcp-config <[mcp] config>] --strict-mcp-config
+           --setting-sources user [<[claude] extra_args>]
            --session-id <new uuid> | --resume <builder session>
 
 with the prompt on stdin. Every stream-json line is appended to the run's log
@@ -30,6 +31,8 @@ if TYPE_CHECKING:
     from .sandbox import Launch
 
 STREAM_LIMIT = 64 * 1024 * 1024
+# Only user-scope settings: never .claude/settings(.local).json from the branch in the working directory.
+SETTING_SOURCES = "user"
 
 
 def child_env(**extra: str) -> dict[str, str]:
@@ -128,6 +131,7 @@ def build_command(binary: str, spec: AgentSpec, session_id: str, resume: bool,
         cmd += ["--mcp-config", str(spec.mcp_config)]  # variadic: ends at the next flag
     # Only the factory's MCP servers, ever: never a .mcp.json from the branch or the user's config.
     cmd += ["--strict-mcp-config"]
+    cmd += ["--setting-sources", SETTING_SOURCES]
     cmd += list(extra_args)
     if spec.disallowed:
         cmd += ["--disallowedTools", *spec.disallowed]  # variadic: ends at the next flag

@@ -14,6 +14,7 @@ Everything about one repository is under /api/repos/{repo}:
     GET  …/jobs/{id}/files/{path}             a file the job wrote
     POST …/queue/refresh | …/queue/run | …/issues/{n}/run
     POST …/jobs/{id}/{feedback|answer|reject|merge|cancel|resume}
+    POST …/jobs/{id}/follow-ups/{fid}         set a suggested follow-up open, filed or dismissed
 
 /manifest.webmanifest and /sw.js let a browser install the page as an app; the
 service worker's only job is to show static/offline.html when the server isn't running.
@@ -49,6 +50,10 @@ PAGE_PING = 5  # seconds between keep-alives on the page's stream: how soon a cl
 
 class Text(BaseModel):
     text: str = ""
+
+
+class FollowUpStatus(BaseModel):
+    status: str = ""
 
 
 def create_app(target: Hub | Factory) -> FastAPI:
@@ -212,6 +217,10 @@ def create_app(target: Hub | Factory) -> FastAPI:
     @one.post("/jobs/{job_id}/resume")
     async def resume(job_id: str, factory: Factory = Depends(repository)):
         return factory.public(await factory.resume(job_id))
+
+    @one.post("/jobs/{job_id}/follow-ups/{follow_up_id}")
+    async def follow_up(job_id: str, follow_up_id: str, body: FollowUpStatus, factory: Factory = Depends(repository)):
+        return factory.public(factory.set_follow_up(job_id, follow_up_id, body.status))
 
     app.include_router(one)
     return app

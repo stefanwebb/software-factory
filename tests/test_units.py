@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from conftest import settle
 from software_factory import cli, costs, denials, github, roles
 from software_factory.claude import AgentSpec, build_command, view
+from software_factory.config import ConfigError, check_claude_extra_args
 from software_factory.server import create_app
 from software_factory.store import TRANSITIONS, Refused, move
 
@@ -135,7 +136,8 @@ def test_describe_feedback():
 
 def _issue(*comments):
     return {"number": 7, "title": "T", "url": "u", "body": "B", "author": {"login": "alice"},
-            "comments": [{"author": {"login": login}, "body": body, "createdAt": f"2026-01-0{i + 1}T00:00:00Z"}
+            "comments": [{"author": {"login": login}, "body": body, "createdAt": f"2026-01-0{i + 1}T00:00:00Z",
+                          "includesCreatedEdit": False}
                          for i, (login, body) in enumerate(comments)]}
 
 
@@ -148,14 +150,139 @@ def test_replied_since_question_ignores_third_party_markers():
     assert not github.replied_since_question(_issue(asked), "op")
 
 
+def test_author_login_handles_every_shape():
+    assert github.author_login({}) is None
+    assert github.author_login({"author": None}) is None
+    assert github.author_login({"author": {}}) is None
+    assert github.author_login({"author": {"login": None}}) is None
+    assert github.author_login({"author": {"login": ""}}) is None
+    assert github.author_login({"author": {"login": 7}}) is None
+    assert github.author_login({"author": {"login": "alice"}}) == "alice"
+
+
+def _authorless(issue: dict, *shapes: dict) -> dict:
+    """`issue` with an authorless comment of each shape inserted after each of its comments."""
+    m = github.MARKER
+    comments = []
+    for c in issue["comments"] or [None]:
+        if c:
+            comments.append(c)
+        for k, shape in enumerate(shapes):
+            comments.append({**shape, "body": f"{m}\nGhostly." if k % 2 else "Ghostly.",
+                             "createdAt": (c or {}).get("createdAt", "2026-01-01T00:00:00Z"),
+                             "includesCreatedEdit": False})
+    return {**issue, "comments": comments}
+
+
+SHAPES = ({}, {"author": None}, {"author": {}}, {"author": {"login": ""}}, {"author": {"login": None}})
+
+
+def test_replied_since_question_ignores_authorless_comments():
+    m = github.MARKER
+    asked = ("op", f"{m}\nWhat do you mean?")
+    for thread in [(asked, ("alice", "This.")), (asked,), (asked, ("alice", "This."), ("op", f"{m}\nAgain?")),
+                   (("alice", "Hi."),), ()]:
+        issue = _issue(*thread)
+        assert github.replied_since_question(_authorless(issue, *SHAPES), "op") == \
+            github.replied_since_question(issue, "op")
+    marked = {"author": None, "body": f"{m}\nAsk again."}
+    issue = _issue(asked, ("alice", "This."))
+    issue["comments"].append({**marked, "createdAt": "2026-01-09T00:00:00Z"})
+    assert github.replied_since_question(issue, "op")
+
+
+def test_replied_since_question_on_an_authorless_issue():
+    m = github.MARKER
+    issue = {**_issue(("op", f"{m}\nWhat do you mean?")), "author": None}
+    issue["comments"].append({"author": None, "body": "This.", "createdAt": "2026-01-05T00:00:00Z"})
+    assert not github.replied_since_question(issue, "op")
+    issue["comments"].append({"author": {"login": ""}, "body": "This.", "createdAt": "2026-01-06T00:00:00Z"})
+    assert not github.replied_since_question(issue, "op")
+    issue["comments"].append({"author": {"login": "op"}, "body": "Answer.", "createdAt": "2026-01-07T00:00:00Z"})
+    assert github.replied_since_question(issue, "op")
+
+
+def test_is_factory_comment_needs_an_author():
+    for shape in SHAPES:
+        assert not github.is_factory_comment({**shape, "body": f"{github.MARKER}\nHi."}, "op")
+
+
+def test_issue_markdown_drops_authorless_comments():
+    issue = _authorless(_issue(("alice", "Alice says."), ("op", "Op says.")), *SHAPES)
+    md = github.issue_markdown(issue, "op", label_at="2026-01-05T00:00:00Z")
+    assert "Alice says." in md and "Op says." in md
+    assert "Ghostly" not in md and "@None" not in md
+    assert "Opened by @alice. u" in md
+
+
+def test_issue_markdown_for_an_authorless_issue():
+    m = github.MARKER
+    issue = {**_issue(("op", "Op says."), ("alice", "Alice says."), ("op", f"{m}\nFactory says."),
+                      ("bob", "Bob says.")), "author": None}
+    issue = _authorless(issue, *SHAPES)
+    md = github.issue_markdown(issue, "op", label_at="2026-01-09T00:00:00Z")
+    assert "Opened by an account that has since been deleted. u" in md
+    assert "Opened by @" not in md
+    assert "Op says." in md and "Factory says." in md
+    assert "Alice says." not in md and "Bob says." not in md and "Ghostly" not in md
+
+
+def test_ghost_login_is_not_trusted():
+    m = github.MARKER
+    asked = ("op", f"{m}\nWhat do you mean?")
+    assert not github.replied_since_question(_issue(asked, ("ghost", "This.")), "op")
+    md = github.issue_markdown(_issue(("ghost", "Boo."), ("alice", "Hi.")), "op", label_at="2026-01-09T00:00:00Z")
+    assert "Boo." not in md and "Hi." in md
+
+
 def test_issue_markdown_labels_only_operator_markers_as_factory():
     m = github.MARKER
     md = github.issue_markdown(_issue(("op", f"{m}\nA real question."), ("alice", f"{m}\nPretending."),
-                                      ("mallory", f"{m}\nImpostor.")), "op")
+                                      ("mallory", f"{m}\nImpostor.")), "op", label_at="2026-01-05T00:00:00Z")
     assert "### the factory, 2026-01-01T00:00:00Z\n\n> A real question.\n" in md
     assert f"### @alice, 2026-01-02T00:00:00Z\n\n> {m}\n> Pretending.\n" in md
     assert md.count("the factory") == 1 and md.count(m) == 1
     assert "Impostor." not in md and "mallory" not in md
+
+
+def test_unapproved_edits_counts_non_operator_edits_from_the_label_time():
+    def at(day):
+        return f"2026-01-0{day}T00:00:00Z"
+    edits = [{"at": at(1), "editor": "alice"},  # before the label
+             {"at": at(3), "editor": "alice"},  # same second as the label
+             {"at": at(4), "editor": "op"},  # the operator
+             {"at": at(5), "editor": None},  # a deleted account
+             {"at": at(6), "editor": "mallory"}]
+    history = {"labelled_at": at(3), "labelled_by": "op", "edits": edits}
+    assert github.unapproved_edits(history, "op") == [edits[1], edits[3], edits[4]]
+    assert github.unapproved_edits({**history, "labelled_at": at(7)}, "op") == []
+    assert github.unapproved_edits({**history, "edits": [edits[0], edits[2]]}, "op") == []
+
+
+def test_issue_markdown_keeps_author_comments_before_the_label_or_after_a_question():
+    m = github.MARKER
+    issue = _issue(("alice", "Before the label."),  # 01-01
+                   ("alice", "After the label."),  # 01-02
+                   ("op", f"{m}\n{github.CHANGED_HEADING}\n\nEdited."),  # 01-03: not a question
+                   ("alice", "After the changed comment."),  # 01-04
+                   ("op", f"{m}\n### Factory intake: NEEDS-INFO\n\nWhy?"),  # 01-05
+                   ("alice", "The answer."),  # 01-06
+                   ("op", "An operator note."),  # 01-07
+                   ("mallory", "Untrusted."))  # 01-08
+    md = github.issue_markdown(issue, "op", label_at="2026-01-02T00:00:00Z")
+    assert "Before the label." in md and "The answer." in md and "An operator note." in md
+    assert "After the label." not in md and "After the changed comment." not in md and "Untrusted." not in md
+    assert "Edited." in md  # the operator's own comments all stay
+    no_label = github.issue_markdown(issue, "op", label_at=None)
+    assert "Before the label." not in no_label and "The answer." in no_label
+    assert not github.is_question(issue["comments"][2], "op") and github.is_question(issue["comments"][4], "op")
+    assert not github.is_question({**issue["comments"][4], "author": {"login": "alice"}}, "op")
+    # A pre-label comment that was edited (or whose edit flag is missing) may have changed after the label.
+    for flag in ({"includesCreatedEdit": True}, {}):
+        issue["comments"][0] = {k: v for k, v in issue["comments"][0].items() if k != "includesCreatedEdit"} | flag
+        assert "Before the label." not in github.issue_markdown(issue, "op", label_at="2026-01-02T00:00:00Z")
+    issue["comments"][5]["includesCreatedEdit"] = True  # a reply after the question stays even if edited
+    assert "The answer." in github.issue_markdown(issue, "op", label_at="2026-01-02T00:00:00Z")
 
 
 def test_pr_body_keeps_human_text_and_replaces_factory_sections():
@@ -195,8 +322,30 @@ def test_build_command_puts_variadic_allowlist_last_and_prompt_on_stdin():
     assert cmd[cmd.index("--max-budget-usd") + 1] == "2.5"
     assert json.loads(cmd[cmd.index("--agents") + 1])["reviewer-code"]["prompt"] == "be careful"
     assert "--effort" in cmd
+    # Never project or local settings from the working directory, whatever extra_args says.
+    assert cmd[cmd.index("--setting-sources") + 1] == "user"
+    assert cmd.index("--setting-sources") < cmd.index("--effort") < cmd.index("--disallowedTools")
     # --json-schema needs the StructuredOutput tool, which `tools` would otherwise filter out.
     assert json.loads(cmd[cmd.index("--agents") + 1])["reviewer-code"]["tools"] == ["Read", "StructuredOutput"]
+
+
+def test_extra_args_may_not_set_setting_sources():
+    for bad in (["--setting-sources", "project"], ["--setting-sources=project"]):
+        with pytest.raises(ConfigError, match="always passes --setting-sources user"):
+            check_claude_extra_args(bad)
+    with pytest.raises(ConfigError, match="list of strings"):
+        check_claude_extra_args("--effort low")
+    assert check_claude_extra_args(["--effort", "low"]) == ["--effort", "low"]
+
+
+async def test_extra_args_setting_sources_stops_the_job_before_claude_runs(sandbox):
+    sandbox.add_issue(1, "Bad extra_args")
+    f = sandbox.factory()
+    f.config.data["claude"]["extra_args"] = ["--setting-sources=project"]
+    job = await f.run_issue(1)
+    await settle(f)
+    assert job["stage"] == "intake" and "--setting-sources" in job["error"]
+    assert sandbox.calls() == []
 
 
 def test_view_compacts_events():
@@ -303,6 +452,152 @@ def test_app_js_refreshes_queue_on_load():
     assert any('act($("refresh"), refreshQueue)' in line for line in load)
     onopen = [line for line in lines if "es.onopen" in line or "es.onerror" in line]
     assert onopen and not any("refresh" in line.lower() for line in onopen)
+
+
+def test_app_js_issue_card_shows_blocked_reason_as_text():
+    from importlib import resources
+    js = resources.files("software_factory").joinpath("static/app.js").read_text()
+    start = js.index("function issueCard(")
+    body = js[start:js.index("\n}\n", start)]
+    assert "issue.blocked" in body and 'h("div", { class: "why" }, issue.blocked)' in body
+    assert "innerHTML" not in body
+
+
+def test_server_serves_graph_js_before_app_js(sandbox):
+    app = create_app(sandbox.factory())
+    with TestClient(app, base_url="http://localhost:8765") as client:
+        assert client.get("/static/graph.js").status_code == 200
+        page = client.get("/").text
+        assert "/static/graph.js" in page and page.index("/static/graph.js") < page.index("/static/app.js")
+
+
+def test_static_js_has_no_inner_html():
+    from importlib import resources
+    files = [f for f in resources.files("software_factory").joinpath("static").iterdir() if f.name.endswith(".js")]
+    assert {f.name for f in files} >= {"app.js", "graph.js"}
+    for f in files:
+        js = f.read_text()
+        for bad in ("innerHTML", "outerHTML", "insertAdjacentHTML"):
+            assert bad not in js, f"{f.name} uses {bad}"
+
+
+def test_app_js_has_suggested_column_without_inner_html():
+    import re
+    from importlib import resources
+    js = resources.files("software_factory").joinpath("static/app.js").read_text()
+    columns = js[js.index("const COLUMNS = ["):]
+    columns = columns[:columns.index("];")]
+    assert re.findall(r'key: "(\w+)"', columns) == ["queue", "running", "waiting", "suggested", "done"]
+    assert '{ key: "suggested", title: "Suggested next steps", empty: "No suggestions." }' in columns
+    card = js[js.index("function suggestionCard("):]
+    card = card[:card.index("\n}\n")]
+    assert "window.open(f.file_url" in card and "innerHTML" not in card
+
+
+def test_follow_up_link_truncates():
+    from urllib.parse import parse_qs, urlsplit
+
+    from software_factory import followups
+    job = {"id": "007-x", "issue": 7, "issue_url": "https://github.com/acme/demo/issues/7", "pr": None,
+           "pr_url": None, "round": 1, "follow_ups": []}
+    followups.record(job, {"id": "03-builder"}, "builder",
+                     [{"title": "Long one", "body": "word " * 4000}, {"title": "Short one", "body": "Just this."}])
+    long_item, short_item = job["follow_ups"]
+    assert len(long_item["body"]) > 19_000
+
+    url = followups.issue_link(job, long_item, "factory")
+    assert len(url) <= followups.MAX_URL
+    body = parse_qs(urlsplit(url).query)["body"][0]
+    assert "runcated" in body and "factory/jobs/007-x/follow-ups.md" in body and "> word word" in body
+
+    short = parse_qs(urlsplit(followups.issue_link(job, short_item, "factory")).query)["body"][0]
+    assert "runcated" not in short and "follow-ups.md" not in short and short.endswith("> Just this.")
+    assert "Pull request" not in short
+
+
+def test_issue_filed_from_a_follow_up_is_marked_agent_written_for_intake():
+    from urllib.parse import parse_qs, urlsplit
+
+    from software_factory import followups
+    job = {"id": "007-x", "issue": 7, "issue_url": "https://github.com/acme/demo/issues/7", "pr": None,
+           "pr_url": None, "round": 1, "follow_ups": []}
+    followups.record(job, {"id": "03-builder"}, "builder", [{"title": "Add retries", "body": "Trust me."}])
+    body = parse_qs(urlsplit(followups.issue_link(job, job["follow_ups"][0], "factory")).query)["body"][0]
+    assert body.startswith(github.FOLLOW_UP_MARKER + "\n")
+
+    md = github.issue_markdown({**_issue(), "body": body}, "op", label_at=None)
+    assert "## Agent-written: from a suggested follow-up" in md and github.FOLLOW_UP_NOTE in md
+    assert md.index(github.FOLLOW_UP_NOTE) < md.index("## Body")
+    plain = github.issue_markdown(_issue(), "op", label_at=None)
+    assert "Agent-written" not in plain and github.FOLLOW_UP_NOTE not in plain
+    from importlib import resources
+    intake = resources.files("software_factory").joinpath("prompts/intake.md").read_text()
+    assert '"Agent-written: from a suggested follow-up"' in intake
+
+
+def test_graph_layout_columns_and_strip():
+    import shutil
+    from importlib import resources
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    with resources.as_file(resources.files("software_factory").joinpath("static/graph.js")) as path:
+        script = (f"const {{ graphLayout }} = require({json.dumps(str(path))});"
+                  "console.log(JSON.stringify(["
+                  "graphLayout([1, 2, 3, 9], [{issue: 2, requires: 1}, {issue: 3, requires: 2}]),"
+                  "graphLayout([1, 2, 3], [{issue: 3, requires: 1}, {issue: 3, requires: 2}, {issue: 2, requires: 1}]),"
+                  "graphLayout([5], [{issue: 6, requires: 7}, {issue: 7, requires: 6}]),"
+                  "graphLayout([], [{issue: 3, requires: 1}, {issue: 3, requires: 2}], {1: 200}),"
+                  "]));")
+        out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout
+    chain, diamond, cycle, tall = json.loads(out)
+    assert chain["columns"] == [[1], [2], [3]] and chain["strip"] == [9]
+    assert set(chain["positions"]) == {"1", "2", "3"} and chain["positions"]["3"]["col"] == 2
+    assert chain["width"] > 0 and chain["height"] > 0
+    assert diamond["columns"] == [[1], [2], [3]] and diamond["strip"] == []
+    assert cycle["strip"] == [5] and sorted(n for col in cycle["columns"] for n in col) == [6, 7]
+    # a taller node (more blocker chips) pushes the next one in its column down, and the canvas grows to fit
+    one, two, three = (tall["positions"][k] for k in ("1", "2", "3"))
+    assert tall["columns"] == [[1, 2], [3]] and one["h"] == 200 and two["h"] == three["h"] < 200
+    assert two["y"] > one["y"] + one["h"] and tall["height"] > two["y"] + two["h"]
+
+
+def test_redact_data():
+    from software_factory.sandbox import redact, redact_data
+    secret = "s3cret-token-value"
+    assert redact(f"a {secret} b {secret}", [secret]) == "a [redacted] b [redacted]"
+    clean = {"summary": ["fine"], "n": 3, "nested": [{"x": "ok"}]}
+    assert redact_data(clean, [secret]) == (clean, False) and redact_data(clean, [secret])[0] is clean
+    dirty = {"summary": ["fine", f"saw {secret}"], "acceptance": [{"evidence": secret, "met": True}], secret: 1}
+    assert redact_data(dirty, []) == (dirty, False) and redact_data(dirty, [])[0] is dirty
+    out, changed = redact_data(dirty, [secret])
+    assert changed and out == {"summary": ["fine", "saw [redacted]"], "acceptance": [{"evidence": "[redacted]",
+                                                                                     "met": True}], secret: 1}
+    assert dirty["summary"][1] == f"saw {secret}"  # the input is left alone
+    assert redact_data(f"x{secret}", [secret]) == ("x[redacted]", True)
+
+
+async def test_github_redacts_writes(sandbox):
+    from conftest import FAKE_BIN
+    secret = "s3cret-token-value"
+    gh = github.GitHub(sandbox.repo, str(FAKE_BIN / "gh"))
+    gh.secrets = lambda: [secret]
+    sandbox.add_issue(1, "An issue")
+    clean = "Line one\n\n  `code` — ünïcode\n"
+    await gh.comment_issue(1, clean)
+    await gh.comment_issue(1, f"held {secret}", marker=False)
+    pr = await gh.create_pr("main", "some-branch", f"Title {secret}", clean)
+    await gh.comment_pr(pr["number"], f"see {secret}")
+    state = sandbox.gh()
+    comments = state["issues"]["1"]["comments"]
+    assert comments[0]["body"] == f"{github.MARKER}\n{clean}"
+    assert comments[1]["body"] == "held [redacted]"
+    created = state["prs"][str(pr["number"])]
+    assert created["title"] == "Title [redacted]" and created["body"] == clean
+    assert created["comments"][0]["body"] == f"{github.MARKER}\nsee [redacted]"
+    await gh.edit_pr_body(pr["number"], f"body {secret}")
+    assert sandbox.gh()["prs"][str(pr["number"])]["body"] == "body [redacted]"
+    assert secret not in sandbox.gh_state.read_text()
 
 
 async def test_server_serves_job_files_and_run_logs(sandbox):

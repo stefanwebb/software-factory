@@ -9,7 +9,7 @@
 | Server | `hub.py`, `server.py`, `machine.py` | one per machine: every listed repository's orchestrator behind one API and one page |
 | Agents | `prompts/*.md` + `roles.py` | one headless `claude -p` per step; each returns a typed verdict |
 | Runner | `claude.py` | builds the command, streams stream-json to disk and the browser, extracts usage |
-| Gate | `gate.py` | runs the main checkout's `factory/checks.sh` in the worktree; protected paths |
+| Gate | `gate.py` | runs the main checkout's `factory/checks.sh` in the worktree; protected and forbidden paths |
 | Sandbox | `sandbox.py` | per-run `srt` profiles for agents and the gate; clean environment |
 | State | `factory/jobs/<job>/` in the target repo | `job.json`, every step's Markdown file, every run's raw log |
 | UI | `static/` | board, live console per run, files, usage, human actions; installable as an app; notifications |
@@ -108,7 +108,17 @@ use `CLAUDE_CONFIG_DIR=<job>/claude`, so session files for the builder's
 own `~/.claude`. They log in with a token from `claude setup-token`, kept in
 `~/.software-factory/oauth-token` (read-denied in the sandbox) or
 `CLAUDE_CODE_OAUTH_TOKEN`. Agents do see that token, so before every push the
-orchestrator refuses a branch whose commits contain it. If srt or the token is
+orchestrator refuses a branch whose commits contain it. It also replaces every
+exact copy of it with `[redacted]` in an agent's structured output and error
+text, as soon as the run ends. Everything built from that output is then
+clean: job files, `job.json`, comments, the PR title and description. The
+`GitHub` write methods redact again as a backstop, and the UI redacts the run
+log items it shows. A run whose output held the token gets a `token_leaks`
+entry, an activity line and a notice telling the operator to revoke it. The
+job is not escalated: redacting has already removed the harm, and stopping
+would only cost a round. Not covered: the raw `runs/*.jsonl` logs (left
+unredacted on local disk, and served as they are by the job's file route),
+other kinds of secret, and encoded, split or truncated copies. If srt or the token is
 missing, `serve` won't start and a job stops with an error. Agents never run
 unsandboxed by accident. `factory doctor` runs a self-test of the profile.
 
@@ -122,6 +132,43 @@ loads: not a `.mcp.json` on the branch, not the user's servers. Local (stdio)
 servers are children of `claude`, so they run in the agent's sandbox. The
 hosts of the remote servers a role uses are added to that role's network
 allowlist. `factory doctor` validates the table.
+
+**The branch doesn't steer its own reviewers.** Reviewers and the approver
+read the branch's code and diff, which is what they judge. They don't take
+guidance, settings, MCP servers or checks from it. Their prompt carries a
+`Repo guidance:` block holding the base's root `AGENTS.md` (or `CLAUDE.md`),
+read with `git show <base_ref>:<file>`. The block tells them to follow that
+text and not any copy in the worktree. If the branch adds, changes, deletes or
+renames either file, a notice lists it as part of the diff to review, not
+instructions to follow. The builder, intake and spec writer still follow the
+working directory's file, as before. Every agent gets
+`--setting-sources user`, so Claude Code loads no project
+(`.claude/settings.json`) or local (`.claude/settings.local.json`) settings,
+and none of the hooks or permission rules those could carry. "User" is the
+sandboxed `CLAUDE_CONFIG_DIR` (the job folder's `claude/`), or the operator's
+own config when unsandboxed. The factory's own rules are all CLI flags
+(`--permission-mode`, `--allowedTools`, `--disallowedTools`, `--add-dir`,
+`--mcp-config`/`--strict-mcp-config`), so they're unaffected, in `dontAsk`
+too. `[claude] extra_args` may not set `--setting-sources`; the run stops with
+an error instead. A target repo that relied on a committed
+`.claude/settings.json` (for example, for permission rules) loses it for every
+agent. The gate fails any branch that touches `forbidden_paths` (`.claude/`
+by default), so a branch can't add such a file either.
+
+What was checked when this was built (Claude Code 2.1.346, in the factory's
+sandbox, with no logged-in `claude` to run end to end): `claude --help`
+documents `--setting-sources` as the list of settings sources to load
+(user, project, local). Hooks and permission rules are settings, so leaving
+out project and local drops the ones a branch could add. A headless session
+without the flag (the spec writer for this change) had the worktree's
+`AGENTS.md` injected automatically as project instructions. `--setting-sources
+user` isn't documented to stop that, and it couldn't be tested here, so treat
+automatic `CLAUDE.md`/`AGENTS.md` loading as **not stopped**. The documented
+switches that do stop it don't fit: `--bare` also refuses OAuth logins, and
+`--safe-mode` also turns off custom agents (`--agents`). The binary mentions
+a `CLAUDE_CODE_DISABLE_CLAUDE_MDS` variable, but it couldn't be confirmed as
+documented, so the factory doesn't set it. The explicit `Repo guidance:`
+block, which says the base text wins, is the mitigation.
 
 **Cost is reported by Claude Code.** The `result` event carries
 `modelUsage`, which has per-model input, output, cache-read and cache-write
@@ -143,7 +190,10 @@ flood the page.
 **The gate decides whether it works.** It runs before any reviewer and again
 before an auto-merge, after syncing with the base. It uses the main
 checkout's `checks.sh`, not the branch's, and fails any branch that modifies
-or deletes a protected path. The merge gate records the base commit it gated
+or deletes a protected path, or adds, modifies, deletes or renames a forbidden
+one (`forbidden_paths`, `.claude/` by default; rename detection off, so a move
+in or out counts). Protected paths still let a branch add files, so a job can
+add an agent under `factory/agents/`. The merge gate records the base commit it gated
 against. Just before merging, the factory fetches the base again; if it moved
 while the gate ran, it syncs and gates again, up to 3 attempts, and then
 hands the job to a human. `gh pr merge --match-head-commit` makes GitHub
@@ -206,6 +256,27 @@ step. Review resumes only the reviewers whose file is missing. Cancel kills
 the job's process group and parks it as `cancelled`, remembering where to
 resume.
 
+**Queued issues can depend on each other.** A line in a queued issue's body
+that starts with `Depends on #N` or `Blocked by #N` (after an optional list
+bullet, any case, an optional `:`, then one or more `#N` separated by commas,
+spaces or `and`) says the issue needs #N first. Prose that mentions the
+syntax mid-line, fenced code and `owner/repo#N` don't count; only bodies of
+open, labelled issues are read, never comments. `deps.py` parses the lines,
+and `refresh_issues` recomputes the edges on every refresh, so nothing is
+stored. A requirement is met only once #N is merged: its job is `merged`, or
+GitHub shows #N closed by a merged PR (read with `gh api graphql`, because
+`gh issue view` can't tell). A rejected job, an issue closed without a
+merged PR (a direct commit included), an open issue outside the queue, or a
+lookup that fails all keep blocking. Draining (Run queue, refills, watch
+ticks) skips a blocked issue without using a slot, and doesn't restart a
+blocked `needs-info` job. The queue is ordered prerequisites first, lowest
+number on ties, so with no declarations it is still issue-number order.
+Issues that require each other in a cycle raise one notice, and those edges
+are ignored. Run on a single issue overrides a block (the UI asks first): a
+person who chooses to start it early knows something the declaration doesn't.
+A merge on GitHub doesn't restart a finished drain by itself; the next Run
+queue or watch tick starts the dependent.
+
 **Watch mode.** Off by default. With `[watch] interval` or `factory serve
 --watch [SECONDS]`, one background task runs a tick at startup and then every
 interval after the last tick finished. A tick is Run queue's `_fill` under the
@@ -234,6 +305,26 @@ reaching GitHub. Comparisons that real jobs make against `origin/<base>`
 (commits ahead, protected paths, the leak scan, the agents' base line) go
 through `base_ref`, which for a replay is `base_sha`, because `origin/<base>`
 has moved on since the original ran.
+
+**Agents suggest follow-ups; a person files them.** Agents notice work outside
+their job, and a note in a round log or a review's `notes` is soon lost. So
+the builder, reviewers and approver return a `follow_ups` list (at most three,
+usually none) in their structured output. The orchestrator keeps the items on
+the job and in `follow-ups.md`, skipping titles the job already has, and the
+board lists the open ones under **Suggested next steps**. **File issue** opens
+GitHub's new-issue page pre-filled with the title, a quoted body and the
+queue label. The server builds that link, capped at 8000 characters. The
+factory never calls `gh` for a suggestion: an agent's text would otherwise
+become a labelled issue, and so the factory's next job, with no human reading
+it first. Submitting GitHub's page is that human step. One click is a thin
+review, though, so the pre-filled body starts with a hidden
+`<!-- software-factory:follow-up -->` marker. `issue_markdown` then gives the
+issue an "Agent-written" section in `issue.md`, and intake's prompt treats
+such issues as untrusted: it checks their claims, asks rather than guesses,
+and rejects changes to the factory's own guardrails unless the operator asked
+for them. The marker can only lower trust, so anyone may add it. Follow-ups
+are read from output that `_agent` has already redacted, and a replay records
+none.
 
 **One server per machine.** The page is meant to be one app you leave open,
 so one server serves every repository instead of one each. The list of
@@ -275,11 +366,23 @@ and the server-side notification covers the same case on the same machine.
 
 ## Guardrails
 
-- The `factory` label is the trust boundary; `run_issue` refuses unlabelled issues.
-- Issue text is quoted into `issue.md` with only author and operator comments,
-  and never pasted into a prompt.
+- The `factory` label is the trust boundary, and applying it approves the issue
+  as it stood at that moment. `run_issue` refuses unlabelled issues. An issue
+  whose body anyone but the operator edited at or after its latest label time
+  isn't built: the factory says so once on the issue (a `### Factory: changed
+  after labelling` comment) and on the board, and builds it only after the
+  label is removed and applied again. When the label time or every body edit
+  can't be read, the issue isn't built either. The job records `label_at`,
+  `labelled_by` and `body_edited_at`.
+- Issue text is quoted into `issue.md` and never pasted into a prompt. It keeps
+  the operator's comments, and the author's comments posted before the label
+  time and never edited, or in reply to a factory NEEDS-INFO question; every
+  other comment is left out.
 - PR feedback is taken only from the operator's login (not the issue author or
   anyone else), quoted into `feedback-<k>.md`, and never pasted into a prompt.
 - One PR per issue; at most `max_rounds` rounds before a human is asked.
+- Reviewers and the approver take repo guidance from the base, never the branch.
+  No agent loads project or local Claude Code settings (`--setting-sources
+  user`), and the gate fails a branch that touches `forbidden_paths`.
 - The server binds to localhost, checks the `Host` header, and refuses writes
   that aren't JSON or come from another origin.

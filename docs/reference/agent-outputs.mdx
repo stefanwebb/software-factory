@@ -71,6 +71,9 @@ human can skim. They appear in the UI, in the files and in the PR.
 <ResponseField name="blocked" type="string" required>
   For BLOCKED: exactly what blocks the builder. Otherwise empty.
 </ResponseField>
+<ResponseField name="follow_ups" type="object[]" required>
+  See [follow-ups](#follow-ups).
+</ResponseField>
 
 ## reviewers → round-N/review-&lt;name&gt;.md
 
@@ -86,6 +89,9 @@ The same schema for `code`, `security`, `ux` and `ui`.
 </ResponseField>
 <ResponseField name="notes" type="string" required>
   Non-blocking observations, or empty.
+</ResponseField>
+<ResponseField name="follow_ups" type="object[]" required>
+  See [follow-ups](#follow-ups).
 </ResponseField>
 
 ## approver → decision.md
@@ -104,6 +110,31 @@ The same schema for `code`, `security`, `ux` and `ui`.
   For ESCALATE: the exact decision or check needed from a human, and the files to look at.
   Posted on the PR. Otherwise empty.
 </ResponseField>
+<ResponseField name="follow_ups" type="object[]" required>
+  See [follow-ups](#follow-ups).
+</ResponseField>
+
+## Follow-ups
+
+The builder, every reviewer and the approver also return `follow_ups`: work
+they noticed that is worth doing but isn't part of this job. Intake and the
+spec writer don't have the field.
+
+<ResponseField name="follow_ups" type="object[]" required>
+  At most 3 items, and usually none. Not for problems that block the job: the builder reports BLOCKED, a
+  reviewer adds a finding and the approver escalates.
+  <Expandable title="properties">
+    <ResponseField name="title" type="string" required>A short imperative issue title.</ResponseField>
+    <ResponseField name="body" type="string" required>What to do, where (files) and why, readable on its own.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+The orchestrator records each item on the job (`follow_ups` in
+[job.json](/concepts/job-folder)) and in `follow-ups.md`, skipping
+items with an empty title and titles the job already has. They appear on the
+board under [Suggested next steps](/guides/web-ui#board), where you can file
+one as a GitHub issue yourself. The factory never files them, and intake
+treats an issue filed this way as agent-written and less trusted.
 
 ## Example: a review file
 
