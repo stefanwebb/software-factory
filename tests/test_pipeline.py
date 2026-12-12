@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
 
-from conftest import settle, sh
-from software_factory import costs
+from conftest import FAKE_BIN, settle, sh
+from software_factory import cli, costs
+from software_factory import config as config_mod
 
 
 def job_files(factory, job) -> set[str]:
@@ -17,12 +19,14 @@ def job_files(factory, job) -> set[str]:
 
 async def test_happy_path_ends_approved_with_cost_in_pr(sandbox):
     sandbox.add_issue(1, "Add a feature file")
+    base_sha = sh(sandbox.repo, "git", "rev-parse", "origin/main").strip()
     f = sandbox.factory()
     job = await f.run_issue(1)
     await settle(f)
 
     assert job["stage"] == "approved", job.get("error")
     assert job["round"] == 1
+    assert job["base_sha"] == base_sha and len(base_sha) == 40
     assert job["reviewers"] == {"code": "haiku"}
     assert {"issue.md", "intake.md", "spec.md", "build.md", "decision.md", "round-1/checks.md",
             "round-1/review-code.md"} <= job_files(f, job)
@@ -58,6 +62,7 @@ async def test_happy_path_ends_approved_with_cost_in_pr(sandbox):
     assert all({"Bash(git push *)", "Bash(gh *)"} <= set(c["disallowed"]) for c in calls)
     assert calls[0]["allowed"] == ["Read", "Grep", "Glob"]
     assert "Job folder: " in builder["prompt"] and "Round: 1 of 3" in builder["prompt"]
+    assert "\nBase branch: origin/main\n" in builder["prompt"]
     assert "Please add it" not in builder["prompt"]  # issue text never goes into a prompt
 
 
@@ -127,7 +132,7 @@ async def test_protected_path_change_is_detected(sandbox):
     (wt / "factory" / "checks.sh").write_text("exit 0\n")
     sh(wt, "git", "commit", "-qam", "weaken checks")
     from software_factory.gate import protected_changes
-    assert await protected_changes(f.config, wt, "main") == ["M factory/checks.sh"]
+    assert await protected_changes(f.config, wt, "origin/main") == ["M factory/checks.sh"]
 
 
 async def test_dirty_tree_gets_one_fixup_turn(sandbox):
@@ -502,3 +507,139 @@ async def test_shutdown_cancels_the_watcher(sandbox):
     await f.shutdown()
     assert watcher.done() and watcher.cancelled()
     assert f.watcher is None
+
+
+# ---- replay -----------------------------------------------------------------------
+
+
+@pytest.fixture
+def replay_env(monkeypatch):
+    monkeypatch.setenv("FACTORY_CLAUDE", str(FAKE_BIN / "claude"))
+    monkeypatch.setenv("FACTORY_SRT", str(FAKE_BIN / "srt"))
+
+
+async def approved_job(sandbox, number: int = 1) -> dict:
+    sandbox.add_issue(number, "Add a feature file")
+    f = sandbox.factory()
+    job = await f.run_issue(number)
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+    return job
+
+
+def folder_bytes(folder: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+def skipped(folder: Path) -> list[dict]:
+    return [json.loads(line) for line in (folder / "skipped.jsonl").read_text().splitlines()]
+
+
+def assert_cleaned_up(sandbox, job: dict) -> None:
+    assert job["worktree"] not in sh(sandbox.repo, "git", "worktree", "list")
+    assert not Path(job["worktree"]).exists()
+    assert sh(sandbox.repo, "git", "branch", "--list", "factory-replay/*").strip() == ""
+
+
+def test_replay_reaches_verdict_without_github_or_push(sandbox, replay_env, capsys):
+    job = asyncio.run(approved_job(sandbox))
+    original_dir = sandbox.repo / "factory" / "jobs" / job["id"]
+    before_files = folder_bytes(original_dir)
+    before_branch = sh(sandbox.repo, "git", "rev-parse", job["branch"])
+    before_remote = sh(sandbox.repo, "git", "ls-remote", str(sandbox.origin))
+    before_pr = sandbox.gh()["prs"][str(job["pr"])]
+    gh_calls = len(sandbox.gh_calls())
+    capsys.readouterr()
+
+    assert cli.main(["replay", job["id"], "--repo", str(sandbox.repo)]) == 0
+    out, err = capsys.readouterr()
+
+    folder = sandbox.repo / "factory" / "replays" / f"{job['id']}-1"
+    replay = json.loads((folder / "job.json").read_text())
+    assert replay["stage"] == "approved", replay.get("error")
+    assert replay["replay_of"] == job["id"] and replay["base_sha"] == job["base_sha"]
+    assert replay["branch"] == f"factory-replay/{job['id']}-1"
+    for name in ("intake.md", "spec.md", "build.md", "round-1/checks.md", "round-1/review-code.md",
+                 "decision.md", "report.md"):
+        assert (folder / name).is_file(), name
+    assert (folder / "issue.md").read_bytes() == (original_dir / "issue.md").read_bytes()
+    assert "intake ACCEPT" in err  # progress notes on stderr
+
+    # Nothing reached GitHub or origin.
+    assert len(sandbox.gh_calls()) == gh_calls
+    after_remote = sh(sandbox.repo, "git", "ls-remote", str(sandbox.origin))
+    assert after_remote == before_remote and "factory-replay/" not in after_remote
+    actions = {e["action"] for e in skipped(folder)}
+    assert {"push", "create_pr", "comment_issue"} <= actions
+
+    # The agents compared against the base commit.
+    builder = [c for c in sandbox.calls() if c["role"] == "builder"][-1]
+    assert f"Base commit: {job['base_sha']} (use it wherever" in builder["prompt"]
+    assert "Base branch:" not in builder["prompt"]
+
+    report = (folder / "report.md").read_text()
+    assert out == report
+    assert f"|  | Original ({job['id']}) | Replay ({job['id']}-1) |" in report
+    assert "| Rounds used | 1 | 1 |" in report
+    assert "| Round 1 review: code | PASS | PASS |" in report
+    assert "| Outcome | APPROVE | APPROVE |" in report
+    assert "| Cost | $0.050 | $0.050 |" in report
+    assert "| Gate passed first time | yes | yes |" in report
+
+    # The original is untouched.
+    assert folder_bytes(original_dir) == before_files
+    assert sh(sandbox.repo, "git", "rev-parse", job["branch"]) == before_branch
+    assert sandbox.gh()["prs"][str(job["pr"])] == before_pr
+    assert_cleaned_up(sandbox, replay)
+
+
+def test_replay_without_base_sha_is_refused(sandbox, replay_env, capsys):
+    job = asyncio.run(approved_job(sandbox))
+    path = sandbox.repo / "factory" / "jobs" / job["id"] / "job.json"
+    data = json.loads(path.read_text())
+    del data["base_sha"]
+    path.write_text(json.dumps(data))
+
+    assert cli.main(["replay", job["id"], "--repo", str(sandbox.repo)]) == 1
+    assert "predates base_sha recording" in capsys.readouterr().err
+    assert not (sandbox.repo / "factory" / "replays").exists()
+
+    assert cli.main(["replay", "999-nope", "--repo", str(sandbox.repo)]) == 1
+    assert "factory: no job 999-nope" in capsys.readouterr().err
+    assert not (sandbox.repo / "factory" / "replays").exists()
+
+
+async def test_replay_stops_where_a_job_would_wait(sandbox, replay_env):
+    from software_factory.replay import run_replay
+
+    job = await approved_job(sandbox)
+    config = config_mod.load(sandbox.repo)
+
+    sandbox.scenario(intake=[{"decision": "NEEDS-INFO", "questions": ["Which colour?"]}])
+    result = await run_replay(config, job["id"])
+    assert result.exit_code == 0 and result.job["stage"] == "needs-info"
+    assert result.folder.name == f"{job['id']}-1"
+    assert "| Outcome | APPROVE | stopped at needs-info |" in (result.folder / "report.md").read_text()
+    assert_cleaned_up(sandbox, result.job)
+
+    sandbox.scenario(builder=[{"status": "BLOCKED", "blocked": "No way to do it.", "_action": "none"}])
+    result = await run_replay(config, job["id"])
+    assert result.exit_code == 0 and result.job["stage"] == "needs-human"
+    assert result.folder.name == f"{job['id']}-2"
+    assert "| Outcome | APPROVE | stopped at needs-human: The builder is blocked: |" in result.report
+    assert_cleaned_up(sandbox, result.job)
+
+
+async def test_replay_never_merges_with_auto_merge(sandbox, replay_env):
+    from software_factory.replay import run_replay
+
+    job = await approved_job(sandbox)
+    gh_calls = len(sandbox.gh_calls())
+    config = config_mod.load(sandbox.repo)
+    config.data["auto_merge"] = True
+
+    result = await run_replay(config, job["id"])
+    assert result.job["stage"] == "approved", result.job.get("error")
+    assert "merge_pr" not in {e["action"] for e in skipped(result.folder)}
+    assert len(sandbox.gh_calls()) == gh_calls
+    assert_cleaned_up(sandbox, result.job)

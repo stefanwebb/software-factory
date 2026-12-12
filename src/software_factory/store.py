@@ -46,23 +46,27 @@ def slugify(title: str) -> str:
 
 
 class Store:
-    def __init__(self, config: Config):
+    def __init__(self, config: Config, root: Path | None = None):
         self.config = config
         self.paths = config.paths
+        self.root = root or self.paths.jobs
         self.jobs: dict[str, dict[str, Any]] = {}
+
+    def dir(self, job_id: str) -> Path:
+        return self.root / job_id
 
     def load_all(self) -> None:
         self.jobs = {}
-        if not self.paths.jobs.exists():
+        if not self.root.exists():
             return
-        for d in sorted(self.paths.jobs.iterdir()):
+        for d in sorted(self.root.iterdir()):
             f = d / "job.json"
             if f.exists():
                 self.jobs[d.name] = json.loads(f.read_text())
 
     def save(self, job: dict) -> None:
         job["updated"] = now()
-        path = self.paths.job_dir(job["id"]) / "job.json"
+        path = self.dir(job["id"]) / "job.json"
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(job, indent=2) + "\n")
         tmp.replace(path)
@@ -80,41 +84,47 @@ class Store:
         return [j for j in self.jobs.values() if j["stage"] in RUNNING]
 
     def create(self, issue: dict) -> dict:
-        self.paths.jobs.mkdir(parents=True, exist_ok=True)
-        numbers = [int(p.name.split("-")[0]) for p in self.paths.jobs.iterdir() if p.name[:3].isdigit()]
+        self.root.mkdir(parents=True, exist_ok=True)
+        numbers = [int(p.name.split("-")[0]) for p in self.root.iterdir() if p.name[:3].isdigit()]
         number = max(numbers, default=0) + 1
         job_id = f"{number:03d}-{slugify(issue['title'])}"
-        self.paths.job_dir(job_id).mkdir()
-        job = {
-            "id": job_id,
-            "number": number,
-            "issue": issue["number"],
-            "title": issue["title"],
-            "issue_url": issue["url"],
-            "pr": None,
-            "pr_url": None,
-            "pr_title": None,
-            "branch": f"factory/{job_id}",
-            "worktree": str(self.paths.worktree(job_id)),
-            "base": self.config.base,
-            "stage": "intake",
-            "resume_stage": None,
-            "round": 0,
-            "round_limit": self.config.max_rounds,
-            "intake": None,
-            "reviewers": None,
-            "gate": None,
-            "reviews": {},
-            "build_reason": None,
-            "builder_session": None,
-            "runs": [],
-            "error": None,
-            "started": now(),
-            "ended": None,
-            "updated": now(),
-        }
+        self.dir(job_id).mkdir()
+        job = blank_job(self.config, job_id, number,
+                        {"issue": issue["number"], "title": issue["title"], "issue_url": issue["url"]},
+                        f"factory/{job_id}", str(self.paths.worktree(job_id)))
         self.save(job)
         return job
+
+
+def blank_job(config: Config, job_id: str, number: int, issue_fields: dict, branch: str, worktree: str) -> dict:
+    """A new job at intake; `issue_fields` gives its `issue`, `title` and `issue_url`."""
+    return {
+        "id": job_id,
+        "number": number,
+        **issue_fields,
+        "pr": None,
+        "pr_url": None,
+        "pr_title": None,
+        "branch": branch,
+        "worktree": worktree,
+        "base": config.base,
+        "base_sha": None,
+        "stage": "intake",
+        "resume_stage": None,
+        "round": 0,
+        "round_limit": config.max_rounds,
+        "intake": None,
+        "reviewers": None,
+        "gate": None,
+        "reviews": {},
+        "build_reason": None,
+        "builder_session": None,
+        "runs": [],
+        "error": None,
+        "started": now(),
+        "ended": None,
+        "updated": now(),
+    }
 
 
 def move(job: dict, stage: str) -> None:
