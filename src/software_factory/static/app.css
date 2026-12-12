@@ -184,6 +184,7 @@ table.denials-table td.example .fine { margin: 4px 0 0; }
 .card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .card.issue { cursor: default; }
 .card.issue:hover { transform: none; box-shadow: var(--shadow); }
+.card .blockers { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .card.finished .title { font-weight: 500; }
 .card .line1 { display: flex; align-items: center; gap: 8px; min-height: 22px; }
 .card .id, .card .by, .card .pr { color: var(--muted); font: 12px var(--mono); }
@@ -248,6 +249,7 @@ table.denials-table td.example .fine { margin: 4px 0 0; }
 .pill.warn { background: var(--warn-bg); color: var(--warn); }
 .pill.bad { background: var(--bad-bg); color: var(--bad); }
 .pill.info { background: var(--info-bg); color: var(--info); }
+.pill.blocked { background: var(--warn-bg); color: var(--warn); cursor: help; }
 .pill.live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: pulse 1.2s infinite; }
 @keyframes pulse { 50% { opacity: .3; } }
 
