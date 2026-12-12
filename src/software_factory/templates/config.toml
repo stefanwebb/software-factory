@@ -21,13 +21,21 @@ merge_method = "squash"
 auto_merge = false
 
 # Files no job may modify or delete (fnmatch patterns; `*` also matches `/`).
-# The gate fails a branch that touches one. Adding new files is fine.
+# The gate fails a branch that touches one. Adding new files is fine (a job
+# may add an agent under factory/agents/); see forbidden_paths for files a
+# branch may not even add.
 protected_paths = [
     "factory/checks.sh",
     "factory/config.toml",
     "factory/agents/*",
     "factory/mcp.json",
 ]
+
+# Files no job may add, modify, delete or rename (fnmatch patterns; `*` also
+# matches `/`). The gate fails a branch that touches one in any way. A new
+# .claude/settings.json on a branch could carry hooks and permission rules,
+# so unlike protected_paths, adding one fails too. `[]` turns this off.
+forbidden_paths = [".claude/*", "*/.claude/*"]
 
 # Files that always need a human (fnmatch patterns; `*` also matches `/`).
 # A job may add, change, delete or rename them, but if its branch touches one
@@ -149,7 +157,9 @@ step = 10
 
 [claude]
 binary = "claude"
-# Extra arguments for every `claude -p` call.
+# Extra arguments for every `claude -p` call. `--setting-sources` is refused:
+# the factory always passes `--setting-sources user`, so no agent loads
+# settings from the branch's .claude/.
 extra_args = []
 
 # Watch mode: while `factory serve` runs, check the queue every `interval`
