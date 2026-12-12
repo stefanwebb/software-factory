@@ -25,19 +25,52 @@ import os
 import shlex
 import shutil
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from .config import Config
 
 ANTHROPIC = ["api.anthropic.com"]
 TOKEN_VAR = "CLAUDE_CODE_OAUTH_TOKEN"
+REDACTED = "[redacted]"
 KEEP_ENV = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ")
 
 
 class SandboxError(Exception):
     pass
+
+
+def redact(text: str, secrets: Iterable[str]) -> str:
+    """`text` with every exact occurrence of each secret replaced by [redacted]."""
+    for secret in secrets:
+        if secret and secret in text:
+            text = text.replace(secret, REDACTED)
+    return text
+
+
+def redact_data(value: Any, secrets: Iterable[str]) -> tuple[Any, bool]:
+    """Redact every string in nested dicts and lists (not dict keys) and say whether anything changed.
+
+    When nothing matched, the input itself comes back."""
+    secrets = [s for s in secrets if s]
+    if not secrets:
+        return value, False
+    if isinstance(value, str):
+        out = redact(value, secrets)
+        return (out, True) if out != value else (value, False)
+    if isinstance(value, dict):
+        items = {k: redact_data(v, secrets) for k, v in value.items()}
+        if any(changed for _, changed in items.values()):
+            return {k: v for k, (v, _) in items.items()}, True
+        return value, False
+    if isinstance(value, list):
+        items = [redact_data(v, secrets) for v in value]
+        if any(changed for _, changed in items):
+            return [v for v, _ in items], True
+        return value, False
+    return value, False
 
 
 @dataclass

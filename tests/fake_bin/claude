@@ -3,12 +3,16 @@
 
 Behaviour comes from $FAKE_CLAUDE_DIR/scenario.json: for each role, a list of
 outputs consumed one per call (the last one repeats). Keys starting with `_`
-control the fake: _action (commit | bad | dirty | leak | resolve | none), _sleep, _fail.
+control the fake: _action (commit | bad | dirty | leak | resolve | none), _sleep, _fail, _exit.
+`_exit` prints its text (with `{token}` filled in) to stderr and exits 1 with no events and no usage,
+as the real CLI does when it can't resume a session.
 `leak` commits the agents' login token, as a hostile builder might. `resolve` merges
 origin/<base> (from the `Base branch:` line), settles feature.txt and commits the merge.
 _files ({path: contents}) makes the builder write those files too, next to feature.txt.
 _denials is a list of permission_denials entries ({tool_name, tool_use_id, tool_input}) for the
-result event; `{token}` anywhere in them becomes $CLAUDE_CODE_OAUTH_TOKEN.
+result event; `{token}` anywhere in them becomes $CLAUDE_CODE_OAUTH_TOKEN. So does `{token}` in any
+string of the structured output, as an agent that read its own login might write it.
+A successful run sends its output as a StructuredOutput tool_use before the result, as the real CLI does.
 Every call is logged to $FAKE_CLAUDE_DIR/calls.jsonl.
 """
 import json, os, subprocess, sys, time, uuid
@@ -72,6 +76,9 @@ defaults = {
 key = "reviewer" if role.startswith("reviewer-") else role
 entries = scenario.get(role) or scenario.get(key) or [{}]
 out = {**defaults[key], **entries[min(n, len(entries) - 1)]}
+if "_exit" in out:
+    print(out["_exit"].replace("{token}", os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")), file=sys.stderr)
+    sys.exit(1)
 
 def emit(obj):
     print(json.dumps(obj), flush=True)
@@ -110,6 +117,7 @@ if role == "builder" and action == "resolve":
 
 fail = out.pop("_fail", None)
 denials = json.loads(json.dumps(out.pop("_denials", [])).replace("{token}", os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")))
+out = json.loads(json.dumps(out).replace("{token}", os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")))
 usage_now = {"inputTokens": 100, "outputTokens": 50, "cacheReadInputTokens": 1000,
              "cacheCreationInputTokens": 500, "costUSD": 0.01}
 sessions_path = root / "sessions.json"
@@ -125,5 +133,7 @@ result = {"type": "result", "subtype": "error_during_execution" if fail else "su
           "total_cost_usd": cumulative["costUSD"], "permission_denials": denials,
           "modelUsage": {full_model: cumulative}, "model_usage_since_last_result": {full_model: usage_now}}
 if not fail:
+    emit({"type": "assistant", "session_id": session, "message": {"id": f"msg-{uuid.uuid4()}", "model": model,
+          "content": [{"type": "tool_use", "id": "t2", "name": "StructuredOutput", "input": out}]}})
     result["structured_output"] = out
 emit(result)

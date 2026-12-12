@@ -110,6 +110,13 @@ change. The important fields:
 <ResponseField name="activity" type="array">
   A timestamped log of what happened, shown in the UI's **Activity** tab (last 200 entries).
 </ResponseField>
+<ResponseField name="token_leaks" type="array">
+  One `{"run", "step", "agent", "at"}` entry for each run whose structured
+  output or error text contained the agents' Claude login token. The token
+  was replaced with `[redacted]` before anything used it, and the job carried
+  on. The job view shows a banner listing these runs until you revoke the
+  token. Absent until the first such run.
+</ResponseField>
 
 ## The worktree
 

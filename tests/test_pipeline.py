@@ -75,6 +75,96 @@ async def test_happy_path_ends_approved_with_cost_in_pr(sandbox):
     assert "Repo guidance: read AGENTS.md or CLAUDE.md at the root of your working directory" in builder["prompt"]
     assert "Forbidden paths, never add, modify, delete or rename: .claude, .claude/*, */.claude, */.claude/*" in builder["prompt"]
 
+    # Clean output goes out unchanged and raises no token notice.
+    assert pr["title"] == "Add the feature"
+    assert not job.get("token_leaks")
+    assert not any("token" in a["text"] for a in job["activity"])
+
+
+async def test_token_in_output_is_redacted_everywhere(sandbox):
+    sandbox.add_issue(1, "Add a feature file")
+    sandbox.scenario(intake=[{"summary": ["Fits {token}"], "scope": "Scope {token}", "why": "Why {token}"}],
+                     **{"spec-writer": [{"title": "Add the feature {token}"}]},
+                     builder=[{"summary": ["Added {token}"], "log": "Read {token} from the env.",
+                               "acceptance": [{"criterion": "c", "met": True, "evidence": "saw {token}"}]}],
+                     reviewer=[{"summary": ["Saw {token}"], "notes": "{token}"}],
+                     approver=[{"summary": ["Fine {token}"], "why": "Because {token}"}])
+    f = sandbox.factory()
+    job = await f.run_issue(1)
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+
+    gh = sandbox.gh()
+    assert TOKEN not in sandbox.gh_state.read_text()
+    pr = gh["prs"][str(job["pr"])]
+    assert "[redacted]" in gh["issues"]["1"]["comments"][0]["body"]
+    assert pr["title"] == "Add the feature [redacted]"
+    assert "[redacted]" in pr["body"] and "[redacted]" in pr["comments"][-1]["body"]
+
+    folder = f.job_dir(job)
+    for path in [*folder.rglob("*.md"), folder / "job.json"]:
+        assert TOKEN not in path.read_text(), path
+    assert TOKEN not in json.dumps(job)
+
+    agents = [r["id"] for r in job["runs"] if r["kind"] == "agent"]
+    assert len(agents) == 5
+    assert [leak["run"] for leak in job["token_leaks"]] == agents
+    for run_id in agents:
+        assert any(run_id in a["text"] and "revoke" in a["text"].lower() for a in job["activity"])
+
+    builder = next(r for r in job["runs"] if r["agent"] == "builder")
+    items = json.dumps(f.run_log(job, builder["id"]))
+    assert TOKEN not in items and "[redacted]" in items
+    with TestClient(create_app(f), base_url="http://localhost:8765") as client:
+        res = client.get(f"/api/jobs/{job['id']}")
+    assert res.status_code == 200 and TOKEN not in res.text
+    # The raw run log stays as the agent wrote it, on local disk.
+    assert TOKEN in (folder / builder["log"]).read_text()
+
+
+async def test_blocked_token_is_redacted(sandbox):
+    sandbox.add_issue(2, "Feature that can't be built")
+    sandbox.scenario(builder=[{"status": "BLOCKED", "blocked": "Stuck on {token}.", "_action": "none"}])
+    f = sandbox.factory()
+    job = await f.run_issue(2)
+    await settle(f)
+    assert job["stage"] == "needs-human", job.get("error")
+    body = sandbox.gh()["issues"]["2"]["comments"][-1]["body"]
+    assert "[redacted]" in body and TOKEN not in body
+    assert TOKEN not in (f.job_dir(job) / "decision.md").read_text()
+    builder = next(r for r in job["runs"] if r["agent"] == "builder")
+    assert [leak["run"] for leak in job["token_leaks"]] == [builder["id"]]
+
+
+async def test_resume_error_token_is_redacted(sandbox):
+    sandbox.add_issue(4, "Feature whose builder session is lost")
+    sandbox.scenario(builder=[{}, {"_exit": "No conversation found for {token}"}, {}],
+                     **{"reviewer-code": [{"verdict": "CHANGES", "findings": [{"location": "feature.txt:1",
+                                                                              "problem": "say more"}]},
+                                          {"verdict": "PASS"}]})
+    f = sandbox.factory()
+    job = await f.run_issue(4)
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+    note = next(a["text"] for a in job["activity"] if "couldn't resume" in a["text"])
+    assert "[redacted]" in note and TOKEN not in note
+    failed = next(r for r in job["runs"] if r["status"] == "error")
+    assert "[redacted]" in failed["error"]
+    assert [leak["run"] for leak in job["token_leaks"]] == [failed["id"]]
+    assert TOKEN not in (f.job_dir(job) / "job.json").read_text()
+
+
+async def test_approver_question_token_is_redacted(sandbox):
+    sandbox.add_issue(3, "Risky change")
+    sandbox.scenario(approver=[{"decision": "ESCALATE", "for_human": "Should {token} be here?"}])
+    f = sandbox.factory()
+    job = await f.run_issue(3)
+    await settle(f)
+    assert job["stage"] == "needs-human", job.get("error")
+    body = sandbox.gh()["prs"][str(job["pr"])]["comments"][-1]["body"]
+    assert "[redacted]" in body and TOKEN not in body
+    assert TOKEN not in (f.job_dir(job) / "decision.md").read_text()
+
 
 async def test_review_changes_resumes_the_builder_and_counts_cost_once(sandbox):
     sandbox.add_issue(2, "Feature with feedback")

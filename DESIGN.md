@@ -107,7 +107,17 @@ use `CLAUDE_CONFIG_DIR=<job>/claude`, so session files for the builder's
 own `~/.claude`. They log in with a token from `claude setup-token`, kept in
 `~/.software-factory/oauth-token` (read-denied in the sandbox) or
 `CLAUDE_CODE_OAUTH_TOKEN`. Agents do see that token, so before every push the
-orchestrator refuses a branch whose commits contain it. If srt or the token is
+orchestrator refuses a branch whose commits contain it. It also replaces every
+exact copy of it with `[redacted]` in an agent's structured output and error
+text, as soon as the run ends. Everything built from that output is then
+clean: job files, `job.json`, comments, the PR title and description. The
+`GitHub` write methods redact again as a backstop, and the UI redacts the run
+log items it shows. A run whose output held the token gets a `token_leaks`
+entry, an activity line and a notice telling the operator to revoke it. The
+job is not escalated: redacting has already removed the harm, and stopping
+would only cost a round. Not covered: the raw `runs/*.jsonl` logs (left
+unredacted on local disk, and served as they are by the job's file route),
+other kinds of secret, and encoded, split or truncated copies. If srt or the token is
 missing, `serve` won't start and a job stops with an error. Agents never run
 unsandboxed by accident. `factory doctor` runs a self-test of the profile.
 
