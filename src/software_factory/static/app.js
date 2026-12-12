@@ -345,7 +345,7 @@ function buildDetail() {
   fill(detail,
     h("div", { class: "detail-head" },
       h("div", { id: "d-title" }), h("div", { id: "d-track" }), h("div", { id: "d-kpis", class: "kpis" }),
-      h("div", { id: "d-banner" }), h("div", { id: "d-actions", class: "actions" })),
+      h("div", { id: "d-leaks" }), h("div", { id: "d-banner" }), h("div", { id: "d-actions", class: "actions" })),
     h("nav", { class: "tabs" }, tabs.map((t) =>
       h("button", { class: `tab${S.tab === t ? " active" : ""}`, dataset: { tab: t }, onclick: () => setTab(t) },
         { live: "Live", files: "Files", usage: "Usage", activity: "Activity" }[t]))),
@@ -384,9 +384,18 @@ function renderDetail(full) {
     job.reviewers ? h("div", { class: "kpi" },
       h("b", {}, Object.entries(job.reviewers).map(([r, m]) => `${r}·${m}`).join("  ")), h("span", {}, "reviewers")) : null,
   );
+  renderLeaks(job);
   renderBanner(job);
   renderActions(job);
   renderBody(full);
+}
+
+function renderLeaks(job) {
+  const leaks = job.token_leaks || [];
+  fill($("d-leaks"), leaks.length ? h("div", { class: "banner" },
+    "The agents' Claude login token appeared in the output of ",
+    leaks.map((l) => `${l.run} · ${l.step} · ${l.agent}`).join(", "),
+    ". It was replaced with [redacted] everywhere, but revoke it: run claude setup-token, then factory token.") : null);
 }
 
 async function renderBanner(job) {

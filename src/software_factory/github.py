@@ -10,9 +10,10 @@ import json
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .proc import run
+from .sandbox import redact
 
 MARKER = "<!-- software-factory -->"
 
@@ -26,6 +27,11 @@ class GitHub:
         self.repo = repo
         self.binary = binary or os.environ.get("FACTORY_GH", "gh")
         self._login: str | None = None
+        self.secrets: Callable[[], list[str]] = lambda: []
+
+    def _clean(self, text: str) -> str:
+        """A backstop: no secret goes out in anything the factory writes to GitHub."""
+        return redact(text, self.secrets())
 
     async def _gh(self, *args: str, input: str | None = None) -> str:
         return (await run([self.binary, *args], self.repo, input=input)).stdout
@@ -58,6 +64,7 @@ class GitHub:
                                 "number,title,body,author,labels,state,url,comments")
 
     async def comment_issue(self, number: int, body: str, *, marker: bool = True) -> None:
+        body = self._clean(body)
         await self._gh("issue", "comment", str(number), "--body-file", "-",
                        input=f"{MARKER}\n{body}" if marker else body)
 
@@ -81,17 +88,17 @@ class GitHub:
 
     async def create_pr(self, base: str, head: str, title: str, body: str) -> dict:
         url = (await self._gh("pr", "create", "--draft", "--base", base, "--head", head,
-                              "--title", title, "--body-file", "-", input=body)).strip().splitlines()[-1]
+                              "--title", self._clean(title), "--body-file", "-", input=self._clean(body))).strip().splitlines()[-1]
         return {"number": int(url.rstrip("/").rsplit("/", 1)[1]), "url": url}
 
     async def pr(self, number: int) -> dict:
         return await self._json("pr", "view", str(number), "--json", "number,url,state,isDraft,body,createdAt")
 
     async def edit_pr_body(self, number: int, body: str) -> None:
-        await self._gh("pr", "edit", str(number), "--body-file", "-", input=body)
+        await self._gh("pr", "edit", str(number), "--body-file", "-", input=self._clean(body))
 
     async def comment_pr(self, number: int, body: str) -> None:
-        await self._gh("pr", "comment", str(number), "--body-file", "-", input=f"{MARKER}\n{body}")
+        await self._gh("pr", "comment", str(number), "--body-file", "-", input=f"{MARKER}\n{self._clean(body)}")
 
     async def ready_pr(self, number: int) -> None:
         if (await self.pr(number))["isDraft"]:
