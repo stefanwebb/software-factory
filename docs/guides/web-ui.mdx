@@ -39,7 +39,9 @@ flowchart LR
 
 ### Top bar
 
-- **Stats**: running jobs against `concurrency`, jobs waiting on you, and total tokens and API-equivalent spend.
+- **Stats**: running jobs against `concurrency`, jobs waiting on you, and total tokens and API-equivalent spend. In
+  [watch mode](/reference/configuration#watch) a further stat shows the interval and the local time of the last
+  successful queue check (`every 60s · watching · checked 14:02:31`). A failed check shows as a notice instead.
 - **Refresh queue**: re-reads open issues labelled `factory`. It also detects PRs merged on GitHub and marks their jobs merged.
 - **Run queue**: drains the queue, keeping `concurrency` jobs running until nothing is left to start.
 
