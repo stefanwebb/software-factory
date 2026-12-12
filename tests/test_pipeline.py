@@ -221,6 +221,103 @@ async def test_auto_merge_merges_and_cleans_up(sandbox):
     assert (f.job_dir(job) / "round-1" / "merge-checks.md").read_text().startswith("GATE: PASS")
 
 
+async def test_escalate_paths_force_needs_human_even_with_auto_merge(sandbox):
+    sandbox.add_issue(40, "Touches CI and the lockfile")
+    sandbox.scenario(builder=[{"_files": {".github/workflows/ci.yml": "on: push\n", "uv.lock": "lock\n"}}])
+    f = sandbox.factory(auto_merge=True)
+    job = await f.run_issue(40)
+    await settle(f)
+
+    assert job["stage"] == "needs-human", job.get("error")
+    assert "approver" in [c["role"] for c in sandbox.calls()]
+    gh = sandbox.gh()
+    pr = gh["prs"][str(job["pr"])]
+    assert pr["state"] == "OPEN"
+    assert not (f.job_dir(job) / "round-1" / "merge-checks.md").exists()
+    labels = gh["issues"]["40"]["labels"]
+    assert "factory:needs-human" in labels and "factory:approved" not in labels
+
+    decision = (f.job_dir(job) / "decision.md").read_text()
+    assert decision.startswith("ESCALATE\n")
+    assert "escalate_paths" in decision and "## Approver's view" in decision
+    for_human = decision.split("## For the human", 1)[1].split("\n## ", 1)[0]
+    for path in (".github/workflows/ci.yml", "uv.lock"):
+        assert path in decision and path in for_human
+        assert path in pr["comments"][-1]
+    assert "escalate_paths" in pr["comments"][-1]
+    assert any("escalate_paths" in a["text"] for a in job["activity"])
+
+
+async def test_escalate_paths_keep_the_approvers_escalation(sandbox):
+    sandbox.add_issue(41, "Adds a migration")
+    sandbox.scenario(builder=[{"_files": {"db/migrations/0001_init.sql": "create table t (x int);\n"}}],
+                     approver=[{"decision": "ESCALATE", "for_human": "Is this schema change wanted?"}])
+    f = sandbox.factory()
+    job = await f.run_issue(41)
+    await settle(f)
+
+    assert job["stage"] == "needs-human", job.get("error")
+    decision = (f.job_dir(job) / "decision.md").read_text()
+    for_human = decision.split("## For the human", 1)[1].split("\n## ", 1)[0]
+    assert "Escalation forced by configuration" in for_human
+    assert "db/migrations/0001_init.sql" in for_human
+    assert "Is this schema change wanted?" in for_human
+
+
+async def test_escalate_paths_match_non_ascii_names(sandbox):
+    # git quotes such names in --name-status output unless -z is used; a quoted name wouldn't match `.github/*`.
+    sandbox.add_issue(45, "Workflow with an accented name")
+    sandbox.scenario(builder=[{"_files": {".github/workflows/cé.yml": "on: push\n"}}])
+    f = sandbox.factory(auto_merge=True)
+    job = await f.run_issue(45)
+    await settle(f)
+    assert job["stage"] == "needs-human", job.get("error")
+    assert ".github/workflows/cé.yml" in (f.job_dir(job) / "decision.md").read_text()
+
+
+async def test_escalate_paths_see_both_sides_of_a_rename(sandbox):
+    from software_factory.gate import escalated_paths
+
+    sandbox.add_issue(46, "Rename into a matching path")
+    f = sandbox.factory()
+    job = await f.run_issue(46)
+    await settle(f)
+    wt = Path(job["worktree"])
+    sh(wt, "git", "mv", "README.md", "Dockerfile")
+    sh(wt, "git", "commit", "-qm", "rename")
+    # With rename detection this would be one R row for the old path, README.md, which matches nothing.
+    assert await escalated_paths(f.config, wt, "origin/main") == [("A", "Dockerfile", "Dockerfile*")]
+
+
+async def test_escalate_paths_no_match_behaves_as_before(sandbox):
+    sandbox.add_issue(42, "Only feature.txt")
+    f = sandbox.factory()
+    assert "uv.lock" in f.config.escalate_paths  # the default list applies
+    job = await f.run_issue(42)
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+    assert not (f.job_dir(job) / "decision.md").read_text().count("escalate_paths")
+
+
+async def test_escalate_paths_empty_list_turns_it_off(sandbox):
+    sandbox.add_issue(43, "Lockfile with the check off")
+    sandbox.scenario(builder=[{"_files": {"uv.lock": "lock\n"}}])
+    f = sandbox.factory(auto_merge=True, escalate_paths=[])
+    job = await f.run_issue(43)
+    await settle(f)
+    assert job["stage"] == "merged", job.get("error")
+
+
+async def test_escalate_paths_invalid_value_stops_the_job(sandbox):
+    sandbox.add_issue(44, "Bad escalate_paths")
+    f = sandbox.factory(auto_merge=True, escalate_paths="uv.lock")
+    job = await f.run_issue(44)
+    await settle(f)
+    assert job["stage"] == "approve"
+    assert "escalate_paths" in job["error"]
+    assert sandbox.gh()["prs"][str(job["pr"])]["state"] == "OPEN"
+
+
 async def test_ui_merge_merges_an_approved_job(sandbox):
     sandbox.add_issue(14, "Merged from the UI")
     f = sandbox.factory()

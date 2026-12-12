@@ -62,14 +62,20 @@ async def delete_remote_branch(repo: Path, branch: str) -> None:
     await git(repo, "push", "origin", "--delete", branch, check=False)
 
 
-async def changed_files(worktree: Path, base_ref: str) -> list[tuple[str, str]]:
-    """(status letter, original path) for each file the branch changes vs. `base_ref`."""
-    out = await git(worktree, "diff", "--name-status", f"{base_ref}...HEAD")
-    rows = []
-    for line in out.splitlines():
-        status, *paths = line.split("\t")
-        if paths:
-            rows.append((status[0], paths[0]))
+async def changed_files(worktree: Path, base_ref: str, *, renames: bool = True) -> list[tuple[str, str]]:
+    """(status letter, original path) for each file the branch changes vs. `base_ref`.
+
+    With renames=False a rename shows as a deletion of the old path plus an addition of the new one.
+    """
+    # -z: paths come raw and NUL-separated, never quoted or escaped (core.quotePath), so patterns match them.
+    out = await git(worktree, "diff", "--name-status", "-z", *([] if renames else ["--no-renames"]),
+                    f"{base_ref}...HEAD")
+    fields = out.split("\0")
+    rows, i = [], 0
+    while i + 1 < len(fields) and fields[i]:
+        status = fields[i]
+        rows.append((status[0], fields[i + 1]))
+        i += 3 if status[0] in "RC" else 2
     return rows
 
 

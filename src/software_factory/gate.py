@@ -31,6 +31,19 @@ async def protected_changes(config: Config, worktree: Path, base_ref: str) -> li
     return hits
 
 
+async def escalated_paths(config: Config, worktree: Path, base_ref: str) -> list[tuple[str, str, str]]:
+    """(status, path, first matching pattern) for each changed file that matches escalate_paths."""
+    patterns = config.escalate_paths
+    if not patterns:
+        return []
+    hits = []
+    for status, path in await gitops.changed_files(worktree, base_ref, renames=False):
+        pattern = next((p for p in patterns if fnmatch.fnmatch(path, p)), None)
+        if pattern is not None:
+            hits.append((status, path, pattern))
+    return hits
+
+
 async def run_checks(config: Config, worktree: Path, emit: Callable[[str], None], procs: set,
                      launch: Launch | None = None) -> tuple[int, str, int]:
     start = time.monotonic()
