@@ -116,8 +116,8 @@ log items it shows. A run whose output held the token gets a `token_leaks`
 entry, an activity line and a notice telling the operator to revoke it. The
 job is not escalated: redacting has already removed the harm, and stopping
 would only cost a round. Not covered: the raw `runs/*.jsonl` logs (left
-unredacted on local disk), other kinds of secret, and encoded, split or
-truncated copies. If srt or the token is
+unredacted on local disk, and served as they are by the job's file route),
+other kinds of secret, and encoded, split or truncated copies. If srt or the token is
 missing, `serve` won't start and a job stops with an error. Agents never run
 unsandboxed by accident. `factory doctor` runs a self-test of the profile.
 

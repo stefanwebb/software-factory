@@ -108,8 +108,10 @@ Be clear-eyed about what isn't covered:
   everything sent to GitHub. Matching is exact only: an encoded, split or
   truncated copy wouldn't be caught. Only the agents' login (or API key) is
   looked for, not other kinds of secret. The raw run logs (`runs/*.jsonl`) keep
-  the token as the agent wrote it, on your local disk; the UI hides it when it
-  shows them.
+  the token as the agent wrote it, on your local disk. The UI hides it when it
+  shows a run's log, but the job's file route (`/api/jobs/<id>/files/runs/…`)
+  serves the raw file, token included. Keep that in mind before serving on a
+  non-local `--host`.
 - **The builder can rewrite local git refs** other than its branch's, since it
   writes the shared git object and ref store. Only the job branch is ever pushed.
 - **A sandbox isn't a VM.** It shares the kernel, and reads outside your home
