@@ -91,10 +91,11 @@ It refuses a watch interval that isn't `0` or a whole number of at least 30 seco
   [Remote access](/guides/web-ui#on-your-tailnet).
 </ParamField>
 <ParamField path="--watch" type="number">
-  Check every repository's queue on a timer, every `SECONDS` (at least 30), doing what **Run queue** does without a
-  click. A bare `--watch` uses each repository's `[watch] interval`, or 60 where that is `0`; `--watch 0` turns watch
-  mode off for this run. Without the flag, each repository's `[watch] interval` decides. See
-  [`[watch]`](/reference/configuration#watch).
+  Start every repository with **Auto-refresh** on, checking its queue every `SECONDS` (at least 30). A bare
+  `--watch` uses each repository's `[watch] interval`, or 60 where that is `0`; `--watch 0` starts Auto-refresh off.
+  The flag overrides each repository's saved toggle state for this run only and isn't saved; the toggle in the page
+  still works. Without the flag, each repository starts as its toggle was last left, or, if it was never used, on
+  when its `[watch] interval` is above `0`. See [`[watch]`](/reference/configuration#watch).
 </ParamField>
 
 ## factory add

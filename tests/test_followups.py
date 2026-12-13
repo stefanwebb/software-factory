@@ -244,6 +244,9 @@ async def suggested(sandbox, *titles: str, body: str = "Do it in src/x.py, becau
     return f, job
 
 
+ON = {"watch": {"interval": 30}}  # auto-refresh on by the config's default; no loop runs unless started
+
+
 def creates(sandbox) -> list[list[str]]:
     return [c for c in sandbox.gh_calls() if c[:2] == ["issue", "create"]]
 
@@ -257,12 +260,7 @@ async def test_file_issue_creates_a_queued_issue_and_starts_its_job(sandbox):
     assert len(text) > 8000
     _, job = await suggested(sandbox, "Add retries", body=text)
     fid = job["follow_ups"][0]["id"]
-    g = sandbox.factory()
-    drains = []
-
-    async def run_queue() -> None:
-        drains.append(1)
-    g.run_queue = run_queue
+    g = sandbox.factory(**ON)
 
     with TestClient(create_app(g), base_url="http://localhost:8765") as client:
         res = client.post(filing(job, fid), json={})
@@ -279,7 +277,7 @@ async def test_file_issue_creates_a_queued_issue_and_starts_its_job(sandbox):
     assert all(f"> {line}" in issue["body"] for line in text.splitlines())
 
     filed = g.store.by_issue(n)
-    assert filed and any(r["agent"] == "intake" for r in filed["runs"]) and drains == []
+    assert filed and any(r["agent"] == "intake" for r in filed["runs"])
     assert "## Agent-written: from a suggested follow-up" in (g.job_dir(filed) / "issue.md").read_text()
 
     source = g.store.get(job["id"])
@@ -291,11 +289,22 @@ async def test_file_issue_creates_a_queued_issue_and_starts_its_job(sandbox):
     keys = {"id", "title", "body", "role", "run", "round", "at", "status", "issue", "issue_url", "filed_at"}
     assert set(public["follow_ups"][0]) == keys | {"new_issue_url"} and set(json.loads(on_disk)["follow_ups"][0]) == keys
     assert any(e["text"] == f"follow-up {fid} filed as issue #{n}" for e in source["activity"])
-    assert not g.filing_waits
+
+
+async def test_filing_while_auto_refresh_is_off_starts_nothing(sandbox):
+    f, job = await suggested(sandbox, "Add retries")
+    assert not f.auto_on
+    before = len(sandbox.gh_calls())
+    await f.file_follow_up(job["id"], job["follow_ups"][0]["id"])
+    await settle(f)
+    n = job["follow_ups"][0]["issue"]
+    assert n and str(n) in sandbox.gh()["issues"] and f.store.by_issue(n) is None
+    assert [c[:2] for c in sandbox.gh_calls()[before:]] == [["issue", "create"]]
+    assert f.auto_checked_at is None and list(f.store.jobs) == [job["id"]]
 
 
 async def test_file_issue_uses_the_configured_queue_label(sandbox):
-    f, job = await suggested(sandbox, "Log the gate time", body="First line\nsecond line")
+    f, job = await suggested(sandbox, "Log the gate time", body="First line\nsecond line", **ON)
     f.config.data["labels"]["queue"] = "build-me"
     calls = len(sandbox.gh_calls())
     q = parse_qs(urlsplit(f.public(job)["follow_ups"][0]["new_issue_url"]).query)  # Open issue's page
@@ -321,7 +330,7 @@ async def test_file_issue_uses_the_configured_queue_label(sandbox):
 
 
 async def test_filed_issue_goes_last_and_waits_for_a_free_slot(sandbox):
-    f, job = await suggested(sandbox, "Add retries", concurrency=1,
+    f, job = await suggested(sandbox, "Add retries", concurrency=1, **ON,
                              intake=[{"_sleep": 4, "decision": "REJECT"}, {"decision": "REJECT"}])
     for number, title in ((61, "Running"), (62, "Queued"), (63, "Queued first")):
         sandbox.add_issue(number, title)
@@ -333,17 +342,16 @@ async def test_filed_issue_goes_last_and_waits_for_a_free_slot(sandbox):
     n = job["follow_ups"][0]["issue"]
     assert [i["number"] for i in f.issues if i["job"] is None] == [63, 62, n]
     assert f.issues[-1]["number"] == n and f.store.by_issue(n) is None
-    assert f.queue_order == [63, 62] and f.filing_waits == {n}
+    assert f.queue_order == [63, 62]
 
     await settle(f, timeout=120)
     started = [j["issue"] for j in sorted(f.store.jobs.values(), key=lambda j: j["number"])]
     assert started == [60, 61, 63, 62, n]
-    assert not f.filing_waits and not f.draining
 
 
 async def test_filing_starts_the_issues_ahead_of_it_first(sandbox):
     slow = {"_sleep": 2, "decision": "REJECT"}
-    f, job = await suggested(sandbox, "Add retries", intake=[slow, slow, {"decision": "REJECT"}])
+    f, job = await suggested(sandbox, "Add retries", intake=[slow, slow, {"decision": "REJECT"}], **ON)
     sandbox.add_issue(62, "Queued")
     sandbox.add_issue(63, "Queued too")
 
@@ -363,7 +371,7 @@ async def test_filing_never_restarts_an_interrupted_job(sandbox):
     stuck = f.store.create({"number": 43, "title": "Interrupted", "url": "u"})
     stuck["stage"] = "build"
     f.store.save(stuck)
-    g = sandbox.factory()  # a restart: startup marks it interrupted
+    g = sandbox.factory(**ON)  # a restart: startup marks it interrupted
     error = g.store.get(stuck["id"])["error"]
     assert error.startswith("Interrupted")
     sandbox.add_issue(61, "Running")
@@ -377,11 +385,11 @@ async def test_filing_never_restarts_an_interrupted_job(sandbox):
     await g.file_follow_up(job["id"], job["follow_ups"][0]["id"])
     n = g.store.get(job["id"])["follow_ups"][0]["issue"]
     untouched()
-    assert g.store.by_issue(n) is None and g.filing_waits == {n}
+    assert g.store.by_issue(n) is None
 
     await settle(g, timeout=120)  # #61 finishing refills the slot
     untouched()
-    assert g.store.by_issue(n) and not g.filing_waits
+    assert g.store.by_issue(n)
 
 
 async def test_a_follow_up_is_filed_once(sandbox):
@@ -424,7 +432,6 @@ async def test_file_issue_refused_when_github_fails(sandbox):
     item = g.store.get(job["id"])["follow_ups"][0]
     assert item["status"] == "open" and "issue" not in item
     assert set(sandbox.gh()["issues"]) == {"60"} and list(g.store.jobs) == [job["id"]]
-    assert not g.filing_waits
 
 
 async def test_follow_up_status_api_and_no_gh(sandbox):

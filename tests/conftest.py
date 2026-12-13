@@ -281,7 +281,7 @@ def build_sandbox(tmp_path: Path, setenv) -> Sandbox:
     (repo / "factory").mkdir()
     (repo / "factory" / "config.toml").write_text(CONFIG.format(auto_merge="false",
                                                                 token_file=tmp_path / "no-token-file"))
-    (repo / ".gitignore").write_text("/factory/jobs/\n/factory/replays/\n/factory/queue-order.json\n/.worktrees/\n")
+    (repo / ".gitignore").write_text("/factory/jobs/\n/factory/replays/\n/factory/queue-order.json\n/factory/auto-refresh.json\n/.worktrees/\n")
     (repo / "README.md").write_text("demo\n")
     sh(repo, "git", "add", ".")
     sh(repo, "git", "commit", "-q", "-m", "init")

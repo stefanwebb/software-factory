@@ -403,15 +403,15 @@ stored. A requirement is met only once #N is merged: its job is `merged`, or
 GitHub shows #N closed by a merged PR (read with `gh api graphql`, because
 `gh issue view` can't tell). A rejected job, an issue closed without a
 merged PR (a direct commit included), an open issue outside the queue, or a
-lookup that fails all keep blocking. Draining (Run queue, refills, watch
-ticks) skips a blocked issue without using a slot, and doesn't restart a
+lookup that fails all keep blocking. Auto-refresh's checks (on the timer,
+after a job finishes, after filing a follow-up) skip a blocked issue without using a slot, and doesn't restart a
 blocked `needs-info` or `on-hold` job. The queue is ordered prerequisites first, lowest
 number on ties, so with no declarations it is still issue-number order.
 Issues that require each other in a cycle raise one notice, and those edges
 are ignored. Run on a single issue overrides a block (the UI asks first): a
 person who chooses to start it early knows something the declaration doesn't.
-A merge on GitHub doesn't restart a finished drain by itself; the next Run
-queue or watch tick starts the dependent. The same declarations order the
+A merge on GitHub starts the dependent at Auto-refresh's next check; with
+Auto-refresh off, nothing starts it but Run. The same declarations order the
 merge queue: a job copies them into `requires` when it is created (and again
 when intake puts it on hold, below), and its
 merge waits for those issues' jobs (see "Approved jobs merge one at a time").
@@ -494,7 +494,7 @@ up/Move down buttons, posts the column's new order to
 `POST …/queue/order`, and the server keeps it in `factory/queue-order.json`
 (a JSON array of issue numbers, written atomically, deleted when empty,
 gitignored like `factory/jobs/`). It lives on the server, not in the browser,
-because draining reads it: Run queue, refills and watch ticks run without a
+because Auto-refresh's checks read it: they run without a
 page open, other windows must agree, and it has to survive a restart.
 `refresh_issues` puts the saved issues that are still queued first, in saved
 order, then everything else in start order, and prunes numbers that got a
@@ -504,19 +504,36 @@ what may start. Saving the order makes no GitHub call; it reorders the
 issues the last refresh read, and is refused until a refresh has happened,
 so it can't wipe a saved order by seeing nothing queued.
 
-**Watch mode.** Off by default. With `[watch] interval` or `factory serve
---watch [SECONDS]`, one background task runs a tick at startup and then every
-interval after the last tick finished. A tick is Run queue's `_fill` under the
-same lock, so it refreshes the queue, notices PRs merged on GitHub, reopens
-`needs-info` jobs whose author replied and `on-hold` jobs whose dependencies
-have merged, and starts new jobs up to `concurrency`. Unlike Run queue, a tick never restarts a job with `error` set,
-including jobs marked interrupted at startup: a timer that retried failures
-would keep paying for a broken job, so only a human's Resume or Run queue
-retries one. Ticks don't touch `draining` or `drain_failed`. The interval is a
-whole number of seconds, at least 30, so the factory doesn't hammer GitHub;
-anything else is refused at startup rather than adjusted. A tick that fails
-(no network, `gh` logged out) becomes a notice in the UI, and the next tick
-runs as usual.
+**Auto-refresh is the one way the queue starts by itself.** Each repository
+has an on/off state, a toggle in the top bar (`POST …/queue/auto`). It replaced a
+button that re-read the queue, one that worked through it once and stopped,
+and a timer that could be set only at startup: three overlapping ways to say
+"keep the queue moving". While it is on, one
+background task runs a check at once and then every interval after the last
+check finished, and `_finished` runs a check in the background whenever a job
+stops, so a freed slot is filled without waiting for the timer. A check is
+`_fill` under the lock: it refreshes the queue, notices PRs merged on GitHub,
+reopens `needs-info` jobs whose author replied and `on-hold` jobs whose
+dependencies have merged, and starts new jobs up to `concurrency`. A check
+never restarts a job with `error` set, including jobs marked interrupted at
+startup: a timer that retried failures would keep paying for a broken job, so
+only a human's Resume retries one. Checks record no actor. While it is off,
+nothing new starts unless someone presses Run on an issue, but jobs that exist
+always run to their end. Turning it off doesn't interrupt a check in progress
+(it finishes, then the loop exits); a sleeping loop is cancelled at once, and
+there is never more than one loop. Jobs cancelled by `shutdown` start no check.
+
+The state is per repository, in `factory/auto-refresh.json` (`{"on": bool}`,
+written atomically, gitignored), so it survives a restart and every window
+agrees: each change and each successful check publishes an `auto` event. With
+nothing saved, `[watch] interval` > 0 means on. `factory serve --watch` (on) or
+`--watch 0` (off) overrides the saved state for one run without writing it.
+The interval comes from `--watch N`, else `[watch] interval`, else 60; it is a
+whole number of seconds, at least 30, so the factory doesn't hammer GitHub,
+and anything else is refused at startup rather than adjusted. A check that
+fails (no network, `gh` logged out) becomes a notice in the UI, and the next
+check runs as usual. Opening or reloading the page still re-reads the queue
+once (`POST …/queue/refresh`), which starts nothing.
 
 **Replay measures a change against a past job.** Every job records the
 commit its worktree started from (`base_sha`). `factory replay <job>` re-runs
@@ -540,7 +557,7 @@ usually none) in their structured output. The orchestrator keeps the items on
 the job and in `follow-ups.md`, skipping titles the job already has, and the
 board lists the open ones under **Next steps**. **File issue** makes
 the server call `gh issue create` with the title, a quoted body and the queue
-label, record the issue on the follow-up and start what the queue allows. No
+label, record the issue on the follow-up and, while Auto-refresh is on, run a check. No
 link has to fit a URL, so the body isn't capped below GitHub's own limit.
 **Open issue** keeps the older path for a suggestion worth editing first: it
 opens GitHub's new-issue page pre-filled with the same title, body and label
@@ -550,9 +567,10 @@ factory never files a suggestion by itself: an agent's text would otherwise
 become a labelled issue, and so the factory's next job, with no human reading
 it first. The click on the board is that human step. A follow-up is filed at
 most once (a lock, and a filed one can't be restored). The new issue has the
-highest number, so it goes last in the queue; its job starts when a slot is
-free, and like a watch tick, this drain never restarts a job that stopped with
-an error. One click is a thin review, though, so the body starts with a hidden
+highest number, so it goes last in the queue; with Auto-refresh on, its job
+starts when a slot is free, and like every check, the one after filing never
+restarts a job that stopped with an error. With it off, filing reads nothing
+more from GitHub. One click is a thin review, though, so the body starts with a hidden
 `<!-- software-factory:follow-up -->` marker. `issue_markdown` then gives the
 issue an "Agent-written" section in `issue.md`, and intake's prompt treats
 such issues as untrusted: it checks their claims, gives a vague one the
