@@ -5,9 +5,12 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import struct
 import subprocess
+import sys
 import time
 import tomllib
+import zlib
 from importlib import resources
 from pathlib import Path
 
@@ -736,6 +739,52 @@ def test_the_page_can_be_installed_as_an_app(sandbox):
         assert "The factory isn't running" in offline.text and "<code id=\"cmd\">factory serve</code>" in offline.text
         # Shown from the cache while the server is down, so it must not need anything else from the server.
         assert "<link" not in offline.text and "src=" not in offline.text and "/api/ping" in offline.text
+
+
+def _png_pixels(data: bytes) -> tuple[int, list[bytes]]:
+    """The width and the RGBA rows of a PNG as make_icons.py writes it: 8-bit RGBA, no row filters."""
+    assert data.startswith(b"\x89PNG\r\n\x1a\n")
+    pos, idat, width = 8, b"", 0
+    while pos < len(data):
+        length, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + length]
+        if kind == b"IHDR":
+            width, height, depth, colour = struct.unpack(">IIBB", body[:10])
+            assert (depth, colour) == (8, 6)
+        elif kind == b"IDAT":
+            idat += body
+        pos += 12 + length
+    raw = zlib.decompress(idat)
+    stride = 1 + 4 * width
+    assert len(raw) == stride * height
+    rows = []
+    for j in range(height):
+        assert raw[j * stride] == 0
+        rows.append(raw[j * stride + 1:(j + 1) * stride])
+    return width, rows
+
+
+def test_the_app_icons_are_drawn_large_and_match_the_script(tmp_path):
+    repo = Path(__file__).resolve().parents[1]
+    subprocess.run([sys.executable, str(repo / "scripts/make_icons.py"), str(tmp_path)], check=True,
+                   capture_output=True)
+    for name in ("icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png"):
+        width, rows = _png_pixels((tmp_path / name).read_bytes())
+        assert (width, rows) == _png_pixels(STATIC.joinpath("icons", name).read_bytes()), f"{name}: run make_icons.py"
+        # Drawing pixels: anything not transparent and not the tile's blue (its antialiased corners keep the blue).
+        drawn = [(i, j) for j, row in enumerate(rows) for i in range(width)
+                 if row[4 * i + 3] and tuple(row[4 * i:4 * i + 3]) != (30, 64, 175)]
+        xs, ys = [i for i, _ in drawn], [j for _, j in drawn]
+        x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+        across = (x1 - x0 + 1) / width
+        if name == "icon-maskable-512.png":
+            assert 0.70 <= across <= 0.72, (name, across)
+            farthest = max(((i + 0.5 - width / 2) ** 2 + (j + 0.5 - width / 2) ** 2) ** 0.5 for i, j in drawn)
+            assert farthest / width <= 0.40, (name, farthest / width)
+        else:
+            assert 0.78 <= across <= 0.82, (name, across)
+            margins = (x0 / width, (width - 1 - x1) / width, y0 / width, (width - 1 - y1) / width)
+            assert min(margins) >= 0.09, (name, margins)
 
 
 def test_page_keeps_every_view_and_call_inside_a_repository():
