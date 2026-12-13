@@ -54,6 +54,9 @@ total $0.18 API-equivalent
 - **Resumed sessions count once.** A resumed builder session reports cumulative
   usage, so the factory records `model_usage_since_last_result`, the part used by
   this run alone. Older CLIs get the previous total subtracted.
+- **A run that fell back** to another model (`[fallback_models]`) is priced
+  under the model that actually ran, as `modelUsage` reports it, while the
+  run keeps the model it was launched with.
 - **Cancelled or crashed runs** report tokens, counted from the assistant
   messages seen, but no price, and they're marked as partial in the table.
 - **Waits for the pull request's checks** use no tokens. Each wait in the

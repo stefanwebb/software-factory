@@ -293,7 +293,9 @@ below the first step that leads to them. **On hold** also sits under intake, joi
 to it by a `WAIT` arrow going out and a dashed `dependency merged` arrow
 coming back; its box reads `back in the queue` and `held by Depends on #N`.
 
-- **Boxes** show each step's settings: the model of each agent; on the
+- **Boxes** show each step's settings: the model of each agent, followed by
+  the models it falls back to (`model: fable → opus`, from
+  [`[fallback_models]`](/reference/configuration#fallback_models)); on the
   builder, that it merges the base in first and how many protected and
   forbidden path patterns there are (not the patterns); whether
   `escalate_paths` is on for the approver; and the GitHub label of each

@@ -36,6 +36,7 @@ transition, and survives restarts because every fact it needs is in
 ```
 claude -p --output-format stream-json --verbose
        --agents '{"<role>": {prompt, tools, model}}' --agent <role> --model <model>
+       [--fallback-model <[fallback_models] for the role>]
        --permission-mode auto --disallowedTools <git push, gh…> --allowedTools <role's rules…>
        --json-schema <role's verdict schema>
        --session-id <uuid>  |  --resume <builder session>
