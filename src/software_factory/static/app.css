@@ -163,6 +163,9 @@ body:not([data-view="tests"]) .tests, body[data-view="tests"] .kanban, body[data
 body:not([data-view="graph"]) .graph, body[data-view="graph"] .kanban, body[data-view="graph"] .layout { display: none; }
 body:not([data-view="blank"]) .blank, body[data-view="blank"] .kanban, body[data-view="blank"] .layout { display: none; }
 body[data-view="job"] .view-toggle, body[data-view="denials"] .view-toggle, body[data-view="blank"] .view-toggle { display: none; }
+body:not([data-view="board"]) .done-toggle { display: none; }
+.done-toggle { flex: none; }
+.done-toggle[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 .view-toggle { flex: none; display: flex; padding: 2px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel-2); }
 .view-toggle a { padding: 4px 12px; border-radius: 7px; color: var(--muted); font-weight: 550; text-decoration: none; }
 .view-toggle a:hover { color: var(--text); }
@@ -210,6 +213,7 @@ table.denials-table td.example .fine { margin: 4px 0 0; }
   padding: 16px 20px 20px;
   overflow-x: auto;
 }
+.kanban.no-done { grid-template-columns: repeat(4, minmax(250px, 1fr)); }  /* the Done column is hidden */
 .column {
   display: flex;
   flex-direction: column;
@@ -499,7 +503,7 @@ table.usage tfoot td { font-weight: 650; border-bottom: none; }
   .stats .stat:nth-child(3) { display: none; }  /* tokens: the first stat to go when the top bar runs out of room */
 }
 @media (max-width: 1100px) {
-  .kanban { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(270px, 78vw); scroll-snap-type: x proximity; }
+  .kanban, .kanban.no-done { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(270px, 78vw); scroll-snap-type: x proximity; }
   .column { scroll-snap-align: start; }
   .stats .stat:nth-child(n+3) { display: none; }
 }

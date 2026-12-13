@@ -494,6 +494,31 @@ def test_app_js_has_suggested_column_without_inner_html():
     assert "window.open(f.file_url" in card and "innerHTML" not in card
 
 
+def test_app_js_board_hides_done_until_asked():
+    from importlib import resources
+    static = resources.files("software_factory").joinpath("static")
+    html = static.joinpath("index.html").read_text()
+    subbar = html[html.index('<div class="subbar"'):]
+    subbar = subbar[:subbar.index("</div>")]
+    button = subbar[subbar.index('id="show-done"') - 20:]
+    button = button[:button.index("</button>")]
+    assert subbar.index('class="view-toggle"') < subbar.index('id="show-done"')
+    assert "<button" in button and 'aria-pressed="false"' in button and "title=" in button
+
+    js = static.joinpath("app.js").read_text()
+    assert 'recall("factory.done") === "shown"' in js and 'remember("factory.done"' in js
+    kanban = js[js.index("function renderKanban("):]
+    kanban = kanban[:kanban.index("\n}\n")]
+    assert "Show done (${groups.done.length})" in kanban and "aria-pressed" in kanban and "no-done" in kanban
+    assert kanban.index("S.showDone", kanban.index("for (const c of COLUMNS)")) < kanban.index('fill(col.querySelector(".column-body")')
+    assert "innerHTML" not in kanban
+
+    css = static.joinpath("app.css").read_text()
+    assert 'body:not([data-view="board"]) .done-toggle' in css
+    no_done = css[css.index(".kanban.no-done {"):]
+    assert "repeat(4," in no_done[:no_done.index("}")]
+
+
 def test_follow_up_link_truncates():
     from urllib.parse import parse_qs, urlsplit
 

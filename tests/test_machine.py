@@ -63,7 +63,7 @@ def test_the_list_names_repositories_uniquely(sandbox, tmp_path, machine_home):
 
 
 def test_only_a_set_up_repository_can_be_listed(tmp_path, machine_home, monkeypatch):
-    # The temporary folder may itself sit inside a checkout (a factory job's TMPDIR does): don't look above it.
+    # git must not find a repository above tmp_path (the temp folder can sit inside one, as in a factory sandbox)
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
     bare = tmp_path / "bare"
     bare.mkdir()
