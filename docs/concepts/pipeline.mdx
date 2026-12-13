@@ -188,6 +188,26 @@ restart; those wait for **Resume**.
 To start one issue on its own, press **Run** next to it in the queue, or
 `POST /api/repos/<repo>/issues/<n>/run`.
 
+### Queue order
+
+By default the queue starts in **start order**: prerequisites first, then
+lowest issue number (see [Dependencies between issues](#dependencies-between-issues)).
+You can [reorder the board's Queue column](/guides/web-ui#reordering-the-queue);
+the order is saved in `factory/queue-order.json`, one per repository, as a JSON
+array of issue numbers. `factory init` adds it to `.gitignore` next to
+`factory/jobs/`. A repository set up before this file existed fails
+`factory doctor`'s "runtime state gitignored" check until you re-run
+`factory init` or add `/factory/queue-order.json` to `.gitignore` yourself.
+
+On each refresh the queue is the saved issues still queued, in saved order,
+then every other issue in start order, so new issues join the end. An issue
+that gets a job, loses the label or is closed drops out of the saved order. A
+drain walks this order but still skips every issue with unmerged
+dependencies, wherever it sits, so a card placed above its prerequisite waits
+and the next unblocked issue starts. With no saved order, or after **Reset
+order**, the queue is in start order. If the file can't be read, the factory
+says so and uses start order, leaving the file alone until the next save.
+
 ### Dependencies between issues
 
 An issue can say it needs another one first. Put a line in its body that

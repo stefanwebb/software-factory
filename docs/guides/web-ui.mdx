@@ -129,7 +129,7 @@ and shows its count. Done is hidden until you press **Show done**, which adds it
 
 | Column | Shows |
 |---|---|
-| **Queue** | Labelled issues without a job yet, in the order they will start, each with a **Run** button to start just that one. |
+| **Queue** | Labelled issues without a job yet, in the order they will start, each with a **Run** button to start just that one. You can [reorder it](#reordering-the-queue). |
 | **Running** | Jobs an agent or the gate is working on. The caption shows slots in use. |
 | **Waiting on you** | `needs-info`, `needs-human`, `approved` and `cancelled` jobs, and jobs that stopped with an error and need **Resume**. |
 | **Suggested next steps** | Open follow-ups that agents suggested, across all jobs, newest first. |
@@ -151,6 +151,33 @@ Hover a chip to see why it blocks. **Run queue** skips these cards. Their
 **Run** button still works, but first asks you to confirm, naming the
 blockers (for example `#30 is blocked by #31 (waiting for #31 to be merged).
 Run it anyway?`).
+
+#### Reordering the queue
+
+The Queue column's order is the order **Run queue**, watch checks and freed
+slots start issues in. To change it:
+
+- **Drag** a card by its handle (`⠿`, left of the issue number) with the
+  mouse, a finger or a pen. The card lifts and a line shows where it will land.
+  Press Escape to cancel; dropping it where it started changes nothing.
+- **Move up** (↑) and **Move down** (↓) on each card do the same from the
+  keyboard: Tab to a button and press Enter. Focus stays on the card, and a
+  screen reader announces the new position (`#81 moved to position 2 of 5`).
+
+A move shows at once and is saved on the server, so it survives a reload, a
+second window and a server restart, and other open pages follow it. If saving
+fails, the card goes back to where it was and a notice says why.
+
+**Reset order** appears in the Queue column's header once an order is saved.
+It goes back to the default order: prerequisites first, then by issue number.
+New issues join the end of a saved order, in default order, and an issue leaves
+the order when it gets a job or leaves the queue.
+
+You can put a card above an issue it depends on. It keeps its place but
+waits there, with its `blocked by #N` chips saying why, and a drain starts the
+next unblocked card instead. While any queued issue is blocked, the column's
+caption says `blocked issues wait their turn`. The job view's side list and
+the graph show the same order but can't be reordered.
 
 A **Suggested next steps** card is work the builder, a reviewer or the
 approver noticed but that isn't part of its job (see
