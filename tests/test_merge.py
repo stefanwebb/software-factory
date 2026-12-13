@@ -243,7 +243,7 @@ async def test_checks_are_waited_for_until_they_finish_or_time_out(sandbox):
     assert merges(sandbox) == [str(job["pr"])]
 
 
-CI_FAST = {"poll": 0.02, "none_after": 0.2, "timeout": 10, "settle": 0}
+CI_FAST = {"poll": 0.02, "none_after": 0.2, "timeout": 10, "settle": 0, "reruns": 0}
 
 
 async def test_another_apps_early_pass_is_not_taken_for_the_workflows_checks(sandbox):
@@ -318,6 +318,119 @@ async def test_base_moving_while_the_checks_run_is_synced_and_checked_again(sand
     pr = sandbox.gh()["prs"][str(stuck["pr"])]
     assert pr["state"] == "OPEN" and "kept moving" in pr["comments"][-1]["body"]
     assert merges(sandbox) == [str(job["pr"])]
+
+
+def reruns(sandbox) -> list[list[str]]:
+    return [c for c in sandbox.gh_calls() if c[:2] == ["run", "rerun"]]
+
+
+async def test_a_check_that_fails_once_is_rerun_and_merges(sandbox):
+    sandbox.add_issue(32, "A flaky test")
+    sandbox.set_ci("flaky")
+    f = sandbox.factory(auto_merge=True, ci={**CI_FAST, "reruns": 1})
+    job = await f.run_issue(32)
+    await settle(f)
+    assert job["stage"] == "merged", job.get("error")
+    assert not any(c["role"] == "merger" for c in sandbox.calls())
+    rd = f.job_dir(job) / "round-1"
+    first = (rd / "ci-1.md").read_text()
+    assert first.startswith("CI: FAIL") and "## Re-run" in first
+    assert f"re-run (1 of 1): Actions run {9000 + job['pr']}" in first
+    assert (rd / "ci-2.md").read_text().startswith("CI: PASS") and not (rd / "ci-3.md").exists()
+    assert reruns(sandbox) == [["run", "rerun", str(9000 + job["pr"]), "--failed"]]
+    assert any("re-running the failed jobs (1 of 1)" in a["text"] for a in job["activity"])
+    # The note is in the failed wait's own run log; each wait is one ci run.
+    runs = [r for r in job["runs"] if r["step"] == "ci"]
+    assert len(runs) == 2
+    log = (f.job_dir(job) / runs[0]["log"]).read_text()
+    assert "re-running the failed jobs (1 of 1)" in log
+
+
+async def test_a_check_that_keeps_failing_is_rerun_once_then_goes_to_the_merger(sandbox):
+    sandbox.add_issue(33, "A real failure")
+    sandbox.set_ci("fail")
+    f = sandbox.factory(auto_merge=True, ci={**CI_FAST, "reruns": 1})
+    job = await f.run_issue(33)
+    await settle(f)
+    assert job["stage"] == "needs-human", job.get("error")
+    rd = f.job_dir(job) / "round-1"
+    assert (rd / "ci-2.md").read_text().startswith("CI: FAIL")
+    mergers = [c for c in sandbox.calls() if c["role"] == "merger"]
+    assert len(mergers) == 2 and "round-1/ci-2.md and round-1/ci-2-failed.log" in mergers[0]["prompt"]
+    # Each head the merge step checked was re-run once: three heads (the build's and two merger fixes).
+    heads = [line for p in sorted(rd.glob("ci-*.md")) for line in p.read_text().splitlines()
+             if line.startswith("COMMIT: ")]
+    assert len(heads) == 6 and len(set(heads)) == 3 and len(reruns(sandbox)) == 3
+    assert "had 2 attempts" in (f.job_dir(job) / "decision.md").read_text()
+
+
+async def test_no_rerun_when_reruns_is_zero(sandbox):
+    sandbox.add_issue(34, "Re-runs off")
+    sandbox.set_ci("fail")
+    f = sandbox.factory(auto_merge=True, ci=CI_FAST, merge={"fix_attempts": 0})
+    job = await f.run_issue(34)
+    await settle(f)
+    assert job["stage"] == "needs-human", job.get("error")
+    assert reruns(sandbox) == []
+    assert "## Re-run" not in (f.job_dir(job) / "round-1" / "ci-1.md").read_text()
+    assert not (f.job_dir(job) / "round-1" / "ci-2.md").exists()
+
+
+async def test_a_failed_commit_status_is_not_rerun(sandbox):
+    sandbox.add_issue(35, "A failing status")
+    sandbox.set_ci("status")
+    f = sandbox.factory(auto_merge=True, ci={**CI_FAST, "reruns": 1}, merge={"fix_attempts": 0})
+    job = await f.run_issue(35)
+    await settle(f)
+    assert job["stage"] == "needs-human", job.get("error")
+    assert reruns(sandbox) == []
+    assert any("not re-run: external/deploy-preview isn't a GitHub Actions job" in a["text"]
+               for a in job["activity"])
+    assert not (f.job_dir(job) / "round-1" / "ci-2.md").exists()
+
+
+async def test_the_stale_failure_after_a_rerun_is_not_its_result(sandbox):
+    sandbox.add_issue(36, "GitHub is slow to show the re-run")
+    sandbox.set_ci("flaky", ci_rerun_stale=3)
+    f = sandbox.factory(auto_merge=True, ci={**CI_FAST, "reruns": 1})
+    job = await f.run_issue(36)
+    await settle(f)
+    assert job["stage"] == "merged", job.get("error")
+    assert not any(c["role"] == "merger" for c in sandbox.calls())
+    url = f"https://github.com/acme/demo/actions/runs/{9000 + job['pr']}/job/"
+    second = (f.job_dir(job) / "round-1" / "ci-2.md").read_text()
+    assert second.startswith("CI: PASS") and f"- pass: `CI / tests` {url}102" in second
+    assert f"{url}2\n" not in second
+
+
+async def test_a_rerun_that_never_shows_keeps_the_failure(sandbox):
+    sandbox.add_issue(37, "The re-run never shows")
+    sandbox.set_ci("flaky", ci_rerun_stale=10 ** 6)
+    f = sandbox.factory(auto_merge=True, ci={**CI_FAST, "reruns": 1, "timeout": 0.3})
+    job = await f.run_issue(37)
+    await settle(f)
+    assert job["stage"] != "needs-human" or "hadn't finished" not in (f.job_dir(job) / "decision.md").read_text()
+    second = (f.job_dir(job) / "round-1" / "ci-2.md").read_text()
+    assert second.startswith("CI: FAIL") and "- fail: `CI / tests`" in second
+    assert "The re-run's results didn't appear within `[ci] timeout`; the earlier failure stands." in second
+    mergers = [c for c in sandbox.calls() if c["role"] == "merger"]
+    assert mergers and "round-1/ci-2.md" in mergers[0]["prompt"]
+
+
+async def test_a_rerun_that_cannot_be_requested_goes_to_the_merger(sandbox):
+    sandbox.add_issue(38, "The re-run request fails")
+    sandbox.set_ci("flaky", ci_rerun_error=True)
+    f = sandbox.factory(auto_merge=True, ci={**CI_FAST, "reruns": 1})
+    job = await f.run_issue(38)
+    await settle(f)
+    mergers = [c for c in sandbox.calls() if c["role"] == "merger"]
+    assert mergers and "round-1/ci-1.md and round-1/ci-1-failed.log" in mergers[0]["prompt"]
+    assert not job.get("error")
+    # No wait again on the same commit: every wait goes to the merger (each merger commit fails once too).
+    steps = [r["step"] for r in job["runs"] if r["step"] in ("ci", "merge")]
+    assert steps[:2] == ["ci", "merge"] and "ci, ci" not in ", ".join(steps)
+    assert any("couldn't re-run the failed jobs" in a["text"] and "HTTP 403" in a["text"] for a in job["activity"])
+    assert "## Re-run" in (f.job_dir(job) / "round-1" / "ci-1.md").read_text()
 
 
 async def approved_then_base_moves(sandbox, f, number: int) -> dict:

@@ -224,7 +224,9 @@ flowchart TD
     sync -->|conflict| fix{"merger attempts<br/>left?"}
     sync -->|clean| push["push"]
     push --> ci{"the PR's checks<br/>on that commit"}
-    ci -->|FAIL| fix
+    ci -->|FAIL| rerun{"re-runs left<br/>on this commit?"}
+    rerun -->|"yes: re-run the<br/>failed Actions jobs"| ci
+    rerun -->|no| fix
     ci -->|none, or not finished in time| human(["needs-human"])
     ci -->|PASS| moved{"base moved while<br/>the checks ran?"}
     moved -->|"yes (up to 3 syncs)"| sync
@@ -250,7 +252,7 @@ flowchart TD
     reports on that exact head commit: GitHub Actions jobs and commit
     statuses. It looks every `[ci] poll` seconds (15 by default) and writes
     what it saw to `round-<N>/ci-<k>.md`. Skipped checks don't hold a merge
-    back. A failing check goes to the merger. If the checks haven't finished
+    back. A failing check is re-run first (below), then goes to the merger. If the checks haven't finished
     after `[ci] timeout` seconds (1800), or no check has appeared after
     `[ci] none_after` seconds (120), the job goes to `needs-human`. With
     `[ci] required = false` the checks are never looked at.
@@ -260,6 +262,20 @@ flowchart TD
     named in `[ci] wait_for` has reported; a named check that never reports
     ends the wait as a timeout. With no names, a pass on a commit the merge
     step has just pushed counts only after `[ci] settle` seconds (30).
+
+    When the checks fail and every failed check is a GitHub Actions job, the
+    orchestrator first re-runs the failed jobs on the same commit (`gh run
+    rerun <id> --failed`) and waits again, without merging the base in or
+    pushing. That happens up to `[ci] reruns` times per head commit (1 by
+    default): a merger fix or a newly merged base is a new commit with its own
+    re-runs, and re-runs don't use up `[merge] fix_attempts`. A re-run job
+    gets a new link, so a failure with the same check name and link as one
+    that was re-run is GitHub still showing the old result: it counts as
+    unfinished. If the re-run's result never shows within `[ci] timeout`, the
+    earlier failure stands and goes to the merger. The failed wait's
+    `ci-<k>.md` gets a `## Re-run` section, and the next wait writes the next
+    `<k>`. A failed commit status from another service, or a re-run request
+    GitHub refuses, means no re-run: the failure goes to the merger at once.
   </Step>
   <Step title="Check the base again">
     If the base moved while the checks ran, the orchestrator syncs and waits

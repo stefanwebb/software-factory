@@ -327,6 +327,24 @@ once. It is one agent run per problem inside the one queue, with one session
 per job resumed across attempts, not one long session across pull requests,
 so a merger remembers only its own job and its cost is recorded on that job.
 
+**Failed checks are re-run before the merger starts.** Many failures at the
+merge step have nothing to do with the branch: a flaky test, a runner that
+lost its network, a cancelled job. So when the checks fail and every failed
+check is a GitHub Actions job, the orchestrator runs `gh run rerun <id>
+--failed` for each failed run and waits again on the same commit, up to
+`[ci] reruns` times per head commit (1 by default) within one merge step. A
+new head (a merger fix, or the base merged in) gets its own re-runs, and
+they don't count against `[merge] fix_attempts`. GitHub can still show the
+old failure just after a re-run is requested. A re-run job gets a new job
+link, so a failed check whose name and link match one that was re-run counts
+as unfinished; that avoids reading attempt numbers from the API. If the
+re-run never shows within `[ci] timeout`, the verdict is FAIL, not TIMEOUT:
+the earlier failure stands and goes to the merger, so a wrong guess about
+links costs one timeout, not a human. A failed commit status from another
+service, or a re-run request that fails, means no re-run at all. The failed
+wait's `ci-<k>.md` ends with `## Re-run`; the wait after it writes the next
+`<k>`.
+
 **Humans approve by merging.** `auto_merge` is off by default: APPROVE marks
 the PR ready and labels the issue `factory:approved`. An approved PR can then
 be merged with the Merge button in the UI, which sends the job to the merge
