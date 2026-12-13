@@ -816,7 +816,7 @@ def test_app_js_has_suggested_column_without_inner_html():
     columns = js[js.index("const COLUMNS = ["):]
     columns = columns[:columns.index("];")]
     assert re.findall(r'key: "(\w+)"', columns) == ["queue", "running", "merging", "waiting", "suggested", "done"]
-    assert '{ key: "suggested", title: "Suggested next steps", empty: "No suggestions." }' in columns
+    assert '{ key: "suggested", title: "Next steps", empty: "No suggestions." }' in columns
     card = js[js.index("function suggestionCard("):]
     card = card[:card.index("\n}\n")]
     assert "innerHTML" not in card and "act(e.currentTarget, () => fileFollowUp(job, f))" in card
