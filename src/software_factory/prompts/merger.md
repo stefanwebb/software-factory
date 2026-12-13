@@ -29,6 +29,8 @@ The same session is resumed if this job needs you again.
   wholesale.
 - Run the tests that cover the files you merged, then commit the merge
   (`git commit --no-edit` is fine).
+- A test or check that fails the same way on `origin/<base>` isn't a reason
+  to stop: leave it alone, finish and commit the merge, and name it in `log`.
 
 ## Failing checks
 
@@ -41,9 +43,11 @@ The same session is resumed if this job needs you again.
 - Fix the code when the code is wrong, and the test when the test is wrong.
   Never delete, skip or weaken a test just to make it pass, and don't touch
   the checks' own configuration.
-- A failure that has nothing to do with this branch (it fails the same way on
-  the base, or it is the checks' infrastructure) isn't yours to fix: report
-  BLOCKED and say what you found.
+- A failure that you can show also happens on `origin/<base>` (it fails the
+  same way there) isn't this branch's, and isn't a reason for BLOCKED. Leave it
+  alone: the factory waits for the base's own checks to pass before it merges.
+  Fix whatever else is this branch's, commit, report READY and name the
+  base's failure in `log`.
 
 ## Rules
 
@@ -63,6 +67,8 @@ The same session is resumed if this job needs you again.
 ## Report
 
 `status` is READY when the conflict is resolved or the failure is fixed, what
-you ran passes, and everything is committed; BLOCKED otherwise, explained in
-`blocked`. `changes` lists the files you changed and why. `log` says what was
-wrong and what you did about it; the factory posts it on the pull request.
+you ran passes (apart from failures that also happen on `origin/<base>`), and
+everything is committed. BLOCKED is for what you can't resolve in the branch
+itself, or what needs a human decision; explain it in `blocked`. `changes`
+lists the files you changed and why. `log` says what was wrong and what you
+did about it; the factory posts it on the pull request.

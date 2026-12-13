@@ -27,6 +27,14 @@ with `ci_rerun_error` set it fails instead. In an attempt after the first, `test
 (job 2 + 100 * (attempt - 1)), and the first `ci_rerun_stale` looks still show the previous attempt's failed `tests`
 with its old link; then the attempt plays like a fresh one (`ci_pending` looks running, then the result).
 
+`api graphql` with the commit-checks query (`commit_checks`) resolves its `ref` in the bare origin and plays that
+commit's checks from the state's `base_ci`: {"<sha>" or "*": {"<job>": "pass" | "fail" | "pending" | "skip"}},
+each job a CheckRun of workflow `CI` (named `CI / <job>`), linked to Actions run 8000; "*" is every commit not
+listed. Without `base_ci`, a commit has no checks; a ref origin doesn't have gives a null object. With
+`base_ci_error` set, the read fails; `base_ci_pending` (a number) makes that many looks at each commit show its
+checks in progress. With `ci_from_base` set, a PR check `<job>` also fails when `base_ci` fails `<job>` on the
+base's head on origin, as it stands at the first look at each head and attempt (so a re-run sees a fixed base).
+
 `issue create` adds an OPEN issue numbered one past the highest issue or PR number, authored by the state's
 `login`, with a label event for each `--label`, and prints its URL. With `issue_create_fails` set, it fails.
 """
@@ -125,24 +133,69 @@ def checks(pr):
     def job(name, n, status, conclusion):
         return {"__typename": "CheckRun", "name": name, "workflowName": "CI", "status": status,
                 "conclusion": conclusion, "detailsUrl": f"https://github.com/acme/demo/actions/runs/{run}/job/{n}"}
+    broken = set()
+    if state.get("ci_from_base"):  # what the base breaks, as the base stood at this head and attempt's first look
+        fixed = state.setdefault("ci_base_broken", {})
+        key = f"{head}:{attempt}"
+        if key not in fixed:
+            fixed[key] = [j for j, s in base_jobs(origin_git("rev-parse", pr["base"])).items() if s == "fail"]
+        broken = set(fixed[key])
+    passed = passed and "tests" not in broken
+    lint = job("lint", 1, "COMPLETED", "FAILURE" if "lint" in broken else "SUCCESS")
     extra = [other] if late else []
     tests = 2 + 100 * (attempt - 1)
     if attempt > 1:
         n = state["ci_rerun_looks"][head] = state["ci_rerun_looks"].get(head, 0) + 1
         if n <= state.get("ci_rerun_stale", 0):
-            return head, [*extra, job("lint", 1, "COMPLETED", "SUCCESS"),
-                          job("tests", tests - 100, "COMPLETED", "FAILURE")]
+            return head, [*extra, lint, job("tests", tests - 100, "COMPLETED", "FAILURE")]
         running = n - state.get("ci_rerun_stale", 0) <= state.get("ci_pending", 0)
     else:
         running = looks[head] - state.get("ci_stale", 0) - late <= state.get("ci_pending", 0)
     if running:
-        return head, [*extra, job("lint", 1, "COMPLETED", "SUCCESS"), job("tests", tests, "IN_PROGRESS", "")]
-    return head, [*extra, job("lint", 1, "COMPLETED", "SUCCESS"),
-                  job("tests", tests, "COMPLETED", "SUCCESS" if passed else "FAILURE")]
+        return head, [*extra, lint, job("tests", tests, "IN_PROGRESS", "")]
+    return head, [*extra, lint, job("tests", tests, "COMPLETED", "SUCCESS" if passed else "FAILURE")]
+
+def origin_git(*a):
+    """Run git in the bare origin; its output, or "" when it fails."""
+    origin = subprocess.run(["git", "remote", "get-url", "origin"], capture_output=True, text=True).stdout.strip()
+    done = subprocess.run(["git", "-C", origin, *a], capture_output=True, text=True)
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+def base_jobs(sha):
+    """{job: state} for a base commit, from `base_ci`."""
+    plays = state.get("base_ci") or {}
+    return plays.get(sha, plays.get("*", {}))
+
+BASE_RUN = {"pass": ("COMPLETED", "SUCCESS"), "fail": ("COMPLETED", "FAILURE"), "skip": ("COMPLETED", "SKIPPED"),
+            "pending": ("IN_PROGRESS", None)}
+
+def commit_checks(ref):
+    """The commit-checks query's answer for `ref`."""
+    sha = origin_git("rev-parse", "--verify", "-q", f"{ref}^{{commit}}")
+    if not sha:
+        return {"data": {"repository": {"object": None}}}
+    looks = state.setdefault("base_ci_looks", {})
+    looks[sha] = looks.get(sha, 0) + 1
+    running = looks[sha] <= state.get("base_ci_pending", 0)
+    nodes = []
+    for i, (name, s) in enumerate(base_jobs(sha).items(), 1):
+        status, conclusion = BASE_RUN["pending" if running else s]
+        nodes.append({"__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion,
+                      "detailsUrl": f"https://github.com/acme/demo/actions/runs/8000/job/{i}",
+                      "checkSuite": {"workflowRun": {"workflow": {"name": "CI"}}}})
+    rollup = {"contexts": {"nodes": nodes}} if nodes else None
+    return {"data": {"repository": {"object": {"oid": sha, "statusCheckRollup": rollup}}}}
 
 group, cmd = args[0], args[1] if len(args) > 1 else None
 if group == "api" and cmd == "user":
     out({"login": state["login"]})
+elif group == "api" and cmd == "graphql" and "statusCheckRollup" in opt("-f", ""):
+    if state.get("base_ci_error"):
+        print("fake gh: GraphQL: Something went wrong while executing your query.", file=sys.stderr)
+        sys.exit(1)
+    answer = commit_checks([a.split("=", 1)[1] for a in opts("-f") if a.startswith("ref=")][0])
+    save()
+    out(answer)
 elif group == "api" and cmd == "graphql" and "ClosedEvent" in opt("-f", ""):
     # The issue_status query: state, labels and the last ClosedEvent's closer.
     fields = dict(f.split("=", 1) for f in opts("-F"))

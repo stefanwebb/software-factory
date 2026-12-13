@@ -164,7 +164,9 @@ finish in time). A card in **Merging** says where it stands in the
 doing (`bringing in main`, `waiting for the checks`, `the merger is fixing a
 conflict` or `the merger is fixing a failing check`), `Waiting for its turn
 (2nd)`, `Waits for #N to merge first` when the issue it depends on is merging
-ahead of it, or `Merges after #N` for a job set aside until #N merges. A set-aside
+ahead of it, `Waiting for main's checks · CI / tests` for a job held because its
+checks fail only as the base's own checks do (the text links to the base's first
+failing run), or `Merges after #N` for a job set aside until #N merges. A set-aside
 job still has its **Merge** button, which merges it without waiting. The strip under
 the title has one segment per step (intake, spec, build, review,
 approve, merge): finished steps are filled and the current one is coloured.
@@ -430,7 +432,10 @@ with their models. A banner shows what needs your attention: a step's error,
 the approver's question from `decision.md`, intake's questions to the author,
 or a reminder that an approved PR is ready to merge. For an on-hold job it
 names what the job waits for: `On hold: this issue builds on #N, which isn't
-merged yet. The job starts again by itself once it is.` The buttons below it are
+merged yet. The job starts again by itself once it is.` For a job held at the merge
+step it names the base's failing checks and commit, with a link to the failing run:
+`Waiting for main's checks: CI / tests fail on main at abc1234 too. The factory merges
+this PR once they pass.` The buttons below it are
 the actions for the job's current stage ([Human in the loop](/guides/human-in-the-loop)).
 An on-hold job has **Run now, without waiting**, which sends it back to
 intake at once, and **Reject…**.

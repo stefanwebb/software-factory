@@ -58,6 +58,9 @@ class RecordingGitHub(GitHub):
     async def issue(self, number: int) -> dict:
         raise Refused("a replay doesn't read GitHub")
 
+    async def commit_checks(self, ref: str) -> dict:
+        raise Refused("a replay doesn't read GitHub")
+
     async def comment_issue(self, number: int, body: str, *, marker: bool = True) -> None:
         record(self.skipped, "comment_issue", number=number, body=body, marker=marker)
 

@@ -39,7 +39,7 @@ curl -s http://localhost:8765/api/repos/my-app/jobs/001-add-a-power-operation | 
 | `GET` | `/api/ping` | `{"app": "software-factory", "version": "…"}`: is this a factory server |
 | `GET` | `/api/state` | The machine: `{"repos": [{"name", "path", "error", "state"}]}`. `state` is that repository's state (the next row), or `null` with the reason in `error` when it couldn't be loaded |
 | `GET` | `/api/settings` | The machine's settings: `{"settings": {"server": {"host", "port"}, "notify": {"native"}}, "home", "token_saved", "writable", "tailnet"}`. Each setting is `{"value", "default", "flag"}`, where `flag` is the `factory serve --host`/`--port` value overriding it, or `null`. `token_saved` says whether `oauth-token` is in the machine folder (the token is never sent); `writable` whether this request may change settings; `tailnet` whether `factory serve --tailnet` is sharing the page, in which case nothing is `writable` |
-| `GET` | `/api/repos/{repo}/state` | Every job (with `active`, `totals`, `merge_position`, `merge_phase` and `merge_waits_for`), the queue, `merge_queue`, config summary, `auto` (Auto-refresh: `{"on", "interval", "checked_at"}`, where `checked_at` is the time of the last successful check or `null`), total spend |
+| `GET` | `/api/repos/{repo}/state` | Every job (with `active`, `totals`, `merge_position`, `merge_phase`, `merge_hold` and `merge_waits_for`), the queue, `merge_queue`, `base_checks`, config summary, `auto` (Auto-refresh: `{"on", "interval", "checked_at"}`, where `checked_at` is the time of the last successful check or `null`), total spend |
 | `GET` | `/api/repos/{repo}/jobs/{id}` | One job, plus `files`, the Markdown and log files it wrote |
 | `GET` | `/api/repos/{repo}/jobs/{id}/files/{path}` | One of those files, as plain text |
 | `GET` | `/api/repos/{repo}/denials` | Every job's refused tool calls, grouped: `{"mode", "patterns": [...]}` (below) |
@@ -89,9 +89,19 @@ the API returns one, has `merge_position`: `0` for the job that is merging,
 `1` and up for those waiting for their turn, and `null` for a job that isn't
 at the merge step. Two more are derived the same way: `merge_phase`, what the
 merging job is doing (`sync`, `checks`, `fix-conflict` or `fix-checks`, held
-in memory only; `null` for every other job), and `merge_waits_for`, the issue
+in memory only; `base` for a job held because its checks fail only as the base's
+own checks do; `null` for every other job), and `merge_waits_for`, the issue
 whose job must merge before a waiting job can (`null` when nothing holds it
-back). A job's own fields are in [job.json](/concepts/job-folder):
+back). A held job also has `merge_hold`, `{base, commit, checks, since}`: the base
+branch, the base commit whose checks fail, those checks as `{name, url}` (the
+base's links) and when the hold began; it is `null` for every other job.
+
+`base_checks` in a repository's state is the base branch's own checks as the
+last queue refresh read them, or `null` when they were never read (or
+`[ci] required = false`): `{branch, commit, verdict, failed, at, stale}`, where
+`verdict` is `PASS`, `FAIL`, `PENDING` or `NONE` (no checks), `failed` lists the
+failing checks as `{name, url}`, `at` is when they were last read, and `stale` is
+`true` when the latest read failed and this is the result before it. A job's own fields are in [job.json](/concepts/job-folder):
 among them `ci` (what the PR's checks said the last time the merge step
 looked: `PASS`, `FAIL`, `NONE` or `TIMEOUT`, or `null`), `requires` (the
 issues its issue depends on, including those an intake WAIT named), `waits`
@@ -325,6 +335,7 @@ Both streams are `text/event-stream`. Each `data:` line is one JSON event, and a
   - `issues`: the queue was refreshed or reordered, or an issue got a job or was put on hold (`issues`, `issues_at`, `dependencies` and `queue_order`; each issue has the same fields as in `/api/state`, `held` included)
   - `auto`: Auto-refresh was turned on or off, or a check read the queue (`auto`, the same object as in `/api/repos/{repo}/state`)
   - `notice`: an error or message for the operator
+  - `base_checks`: the base branch's checks were read at a queue refresh (`base_checks`, as in the state; after a failed read, the last result with `stale: true`)
 
   A page that shows its own notifications connects with `?notify=1`. While
   at least one such connection is open, the server sends no desktop

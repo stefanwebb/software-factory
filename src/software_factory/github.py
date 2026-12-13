@@ -44,6 +44,25 @@ ISSUE_STATUS_QUERY = """query($owner: String!, $name: String!, $number: Int!) {
   }
 }"""
 
+COMMIT_CHECKS_QUERY = """query($owner: String!, $name: String!, $ref: String!) {
+  repository(owner: $owner, name: $name) {
+    object(expression: $ref) {
+      ... on Commit {
+        oid
+        statusCheckRollup {
+          contexts(first: 100) {
+            nodes {
+              __typename
+              ... on CheckRun { name status conclusion detailsUrl checkSuite { workflowRun { workflow { name } } } }
+              ... on StatusContext { context state targetUrl }
+            }
+          }
+        }
+      }
+    }
+  }
+}"""
+
 CHANGED_HEADING = "### Factory: changed after labelling"
 QUESTION_HEADING = "### Factory intake: NEEDS-INFO"
 
@@ -201,6 +220,23 @@ class GitHub:
         data = await self._json("pr", "view", str(number), "--json", "headRefOid,statusCheckRollup")
         return {"head": data["headRefOid"], "checks": [check_state(c) for c in data.get("statusCheckRollup") or []]}
 
+    async def commit_checks(self, ref: str) -> dict:
+        """A branch's or commit's full sha and its checks (Actions jobs and commit statuses), as `check_state`s
+        named as `pr_checks` names them. Raises when `ref` doesn't name a commit on GitHub."""
+        data = await self._json("api", "graphql", "-f", f"query={COMMIT_CHECKS_QUERY}", "-F", "owner={owner}",
+                                "-F", "name={repo}", "-f", f"ref={ref}")
+        commit = ((data.get("data") or {}).get("repository") or {}).get("object")
+        if not commit or not commit.get("oid"):
+            raise RuntimeError(f"{ref} isn't a commit on GitHub")
+        checks = []
+        for c in ((commit.get("statusCheckRollup") or {}).get("contexts") or {}).get("nodes") or []:
+            if c and c.get("__typename") == "CheckRun":
+                run = (c.get("checkSuite") or {}).get("workflowRun") or {}
+                c = {**c, "workflowName": (run.get("workflow") or {}).get("name") or ""}
+            if c:
+                checks.append(check_state(c))
+        return {"commit": commit["oid"], "checks": checks}
+
     async def failed_log(self, url: str | None) -> str | None:
         """The failed steps' output of the Actions run behind a check's link; None when the link isn't a run's."""
         m = RUN_URL.search(url or "")
@@ -246,6 +282,13 @@ def checks_verdict(checks: list[dict]) -> str:
         return "NONE"
     states = {c["state"] for c in checks}
     return "PENDING" if "pending" in states else "FAIL" if "fail" in states else "PASS"
+
+
+def base_failures(failed: list[str], base_checks: list[dict]) -> tuple[list[str], list[str]]:
+    """Split a PR's failed check names into (on_base, own): those that also fail on the base commit whose
+    checks are `base_checks`, and the rest. Names match exactly; both keep the order of `failed`."""
+    broken = {c["name"] for c in base_checks if c["state"] == "fail"}
+    return [n for n in failed if n in broken], [n for n in failed if n not in broken]
 
 
 def quote(text: str) -> str:
