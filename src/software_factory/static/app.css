@@ -213,6 +213,7 @@ table.denials-table td.example .fine { margin: 4px 0 0; }
   background: var(--panel);
   color: var(--text);
 }
+.settings input:disabled { opacity: .5; cursor: default; }  /* read-only, like button:disabled */
 .settings input.path { flex: 1; min-width: 260px; }
 .settings .grid { width: 100%; display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; align-items: center; margin-top: 10px; }
 

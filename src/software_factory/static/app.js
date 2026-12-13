@@ -1183,8 +1183,12 @@ function showSettings(data) {
 function renderSettingsRepos() {
   const el = $("settings-repos");
   if (!el) return;
-  const off = !(S.settings && S.settings.writable);
-  const typed = $("repo-path") ? $("repo-path").value : "";
+  // Only a page the server says may not write is read-only. The list doesn't depend on config.toml, so a
+  // settings file that can't be read doesn't lock it, and the server refuses a remote write anyway.
+  const off = !!S.settings && !S.settings.writable;
+  const old = $("repo-path");
+  const typed = old ? old.value : "";
+  const typing = old && document.activeElement === old ? [old.selectionStart, old.selectionEnd] : null;
   const add = h("button", { type: "submit", class: "primary", disabled: off }, "Add");
   fill(el,
     S.order.length ? S.order.map((name) => {
@@ -1194,12 +1198,17 @@ function renderSettingsRepos() {
           h("strong", {}, name),
           h("div", { class: "fine" }, r.path),
           r.error ? h("div", { class: "why" }, r.error) : h("div", { class: "fine" }, "loaded")),
-        h("button", { class: "danger small", disabled: off, onclick: (e) => removeRepo(e.currentTarget, name) }, "Remove"));
+        h("button", { class: "danger small", disabled: off, "aria-label": `Remove ${name}`,
+                      onclick: (e) => removeRepo(e.currentTarget, name) }, "Remove"));
     }) : h("p", { class: "fine" }, "No repositories on this machine's list yet."),
     h("form", { onsubmit: (e) => { e.preventDefault(); act(add, addRepo); } },
       h("input", { type: "text", id: "repo-path", class: "path", value: typed, disabled: off, spellcheck: "false",
                    placeholder: "/full/path/to/a/repository", "aria-label": "Repository path" }),
       add));
+  if (typing) {  // a hub event arrived mid-typing: carry on where the caret was
+    $("repo-path").focus();
+    $("repo-path").setSelectionRange(...typing);
+  }
 }
 
 async function addRepo() {
