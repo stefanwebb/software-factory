@@ -22,8 +22,10 @@ function pipelineLines(step) {
   if (step.kind === "start") return [`label: ${step.queue_label}`];
   if (step.kind === "reviewer") {
     if (step.off) return ["off"];
-    return [...step.by_risk.map((r) => `${r.risks.join(", ")}: ${withFallbacks(r.model, r.fallback_models)}`),
-      ...step.by_surface.map((s) => `+ ${s.surface} surface: ${withFallbacks(s.model, s.fallback_models)}`)];
+    // a reviewer's box is narrower than the others: its fallbacks go on a line of their own, so they aren't cut off
+    const entry = (text, fallbacks) => [text, ...(fallbacks && fallbacks.length ? [`→ ${fallbacks.join(" → ")}`] : [])];
+    return [...step.by_risk.flatMap((r) => entry(`${r.risks.join(", ")}: ${r.model}`, r.fallback_models)),
+      ...step.by_surface.flatMap((s) => entry(`+ ${s.surface} surface: ${s.model}`, s.fallback_models))];
   }
   if (step.id === "merging") {
     const reruns = step.ci_reruns === 1 ? "once" : `${step.ci_reruns} times`;

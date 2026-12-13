@@ -1387,8 +1387,8 @@ def test_pipeline_lines_show_fallbacks(sandbox):
         lines = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
     assert lines["intake"][0] == "model: haiku → opus → sonnet"
     assert lines["spec"][0] == "model: haiku"
-    assert lines["reviewer-code"] == ["low: haiku → sonnet", "medium, high: sonnet"]
-    assert lines["reviewer-ui"] == ["+ ui surface: haiku → sonnet"]
+    assert lines["reviewer-code"] == ["low: haiku", "→ sonnet", "medium, high: sonnet"]
+    assert lines["reviewer-ui"] == ["+ ui surface: haiku", "→ sonnet"]
     assert lines["merging"][-2:] == ["merger: haiku → sonnet", "up to 2 fixes"]
 
 

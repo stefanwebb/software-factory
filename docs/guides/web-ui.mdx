@@ -309,6 +309,8 @@ coming back; its box reads `back in the queue` and `held by Depends on #N`.
 - **Reviewers** sit together in one frame, one box each. A box lists the
   risk levels that run that reviewer, grouped by model (`low: haiku`,
   `medium, high: sonnet`), and the surfaces that add it (`+ ui surface: haiku`).
+  A reviewer's fallbacks go on the line under its model (`→ sonnet`), because
+  its box is narrower than the others.
   A reviewer that no risk level or surface runs is faded and reads `off`.
 - **Arrows** carry the rule that takes a job along them, such as `ACCEPT`,
   `CHANGES, rounds left (max 3)` or `all PASS`. Solid arrows go forward, dashed
