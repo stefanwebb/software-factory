@@ -44,6 +44,9 @@ if "--disallowedTools" in args:
         if a.startswith("--"):
             break
         disallowed.append(a)
+# one value per --fallback-model given, so a test can check it came exactly once
+fallback_models = [args[i + 1] for i, a in enumerate(args[:-1]) if a == "--fallback-model"]
+fallback_models += [a.split("=", 1)[1] for a in args if a.startswith("--fallback-model=")]
 
 def update(name, change):
     """Read, change and rewrite a JSON file in $FAKE_CLAUDE_DIR under a lock: agents (reviewers) run at once."""
@@ -58,6 +61,7 @@ def update(name, change):
 with (root / "calls.jsonl").open("a") as f:
     fcntl.flock(f, fcntl.LOCK_EX)  # a long line written by two agents at once could interleave
     f.write(json.dumps({"role": role, "session": session, "resume": bool(resume), "model": model,
+                        "fallback_models": fallback_models,
                         "cwd": os.getcwd(), "prompt": prompt, "allowed": allowed, "disallowed": disallowed,
                         "mode": opt("--permission-mode"), "setting_sources": opt("--setting-sources"),
                         "env": {k: os.environ.get(k) for k in ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_TMPDIR", "TMPDIR", "GIT_CONFIG_GLOBAL",

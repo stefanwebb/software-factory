@@ -198,7 +198,7 @@ def agent_spec(config: Config, role: str, model: str, worktree: Path | None) -> 
     return AgentSpec(role=role, system_prompt=system_prompt(config, role), model=model, tools=tools,
                      allowed=allowed, schema=schema_for(role), budget=config.budget(role),
                      permission_mode=mode, disallowed=[*DENY, *perms.get("deny", [])],
-                     mcp_config=mcp_path, mcp_hosts=hosts)
+                     mcp_config=mcp_path, mcp_hosts=hosts, fallback_models=config.fallback_models(role, model))
 
 
 # ---- Structured output → the step's Markdown file ---------------------------

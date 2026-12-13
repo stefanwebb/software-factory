@@ -5,6 +5,7 @@ Each run is
     claude -p --output-format stream-json --verbose
            --agents <one role> --agent <role> --model <model>
            --permission-mode auto|dontAsk
+           [--fallback-model <[fallback_models] for the role>]
            --disallowedTools <never: git push, gh…> --allowedTools <pre-approved…>
            --json-schema <verdict schema> [--mcp-config <[mcp] config>] --strict-mcp-config
            --setting-sources user [<[claude] extra_args>]
@@ -60,6 +61,7 @@ class AgentSpec:
     disallowed: list[str] = field(default_factory=list)
     mcp_config: Path | None = None
     mcp_hosts: list[str] = field(default_factory=list)
+    fallback_models: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -127,6 +129,8 @@ def build_command(binary: str, spec: AgentSpec, session_id: str, resume: bool,
         cmd += ["--add-dir", str(d)]
     if spec.budget is not None:
         cmd += ["--max-budget-usd", str(spec.budget)]
+    if spec.fallback_models:
+        cmd += ["--fallback-model", ",".join(spec.fallback_models)]
     if spec.mcp_config is not None:
         cmd += ["--mcp-config", str(spec.mcp_config)]  # variadic: ends at the next flag
     # Only the factory's MCP servers, ever: never a .mcp.json from the branch or the user's config.

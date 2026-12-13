@@ -727,9 +727,11 @@ class Factory:
         suggests = role in ("builder", "approver") or role.startswith("reviewer-")
         issues = None
         try:
-            extra_args = self.config.claude_extra_args
+            extra_args = self.config.claude_extra_args_for(role)
             launch = await self._agent_launch(job, run, spec, cwd)
-            emit({"type": "note", "text": f"$ {'srt … ' if launch else ''}claude -p --agent {role} --model {model} "
+            fallback = f" --fallback-model {','.join(spec.fallback_models)}" if spec.fallback_models else ""
+            emit({"type": "note", "text": f"$ {'srt … ' if launch else ''}claude -p --agent {role} --model {model}"
+                                          f"{fallback} "
                                           f"--setting-sources {SETTING_SOURCES} "
                                           f"{'--resume' if resume else '--session-id'} {session}  (cwd {cwd})"})
             prompt = self._header(job, cwd, role)

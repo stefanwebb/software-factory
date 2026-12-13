@@ -130,6 +130,11 @@ security = { security = "opus" }
 [budget]
 # builder = 10.0
 
+# Models a role falls back to, in order, when its own model is busy or
+# unavailable (passed to claude as --fallback-model). A role not listed has none.
+[fallback_models]
+intake = ["opus"]
+
 [permissions]
 # How headless agents get permission for actions:
 #   "auto"    - Claude Code's auto mode: a classifier approves or denies each

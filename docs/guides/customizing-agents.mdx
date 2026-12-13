@@ -119,7 +119,13 @@ security = { security = "opus" }
 
 [budget]            # USD cap per run, by role
 builder = 5.0
+
+[fallback_models]   # models to fall back to, in order, by role
+intake = ["opus"]   # the default; intake = [] turns it off
+builder = ["sonnet"]
 ```
+
+See [`[fallback_models]`](/reference/configuration#fallback_models) for the rules.
 
 ## Pre-approve more commands
 
@@ -152,3 +158,8 @@ or local Claude Code settings (`.claude/settings.json`,
 `.claude/settings.local.json`) from its working directory. `extra_args` may not
 contain `--setting-sources`: a run with it stops with an error, and
 `factory doctor` reports it.
+
+A role's own `[fallback_models]` entry replaces the `--fallback-model` from
+`extra_args` for that role. With the example above and the default
+`[fallback_models] intake = ["opus"]`, intake falls back to `opus` and every
+other role to `sonnet`.

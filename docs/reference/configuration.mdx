@@ -214,6 +214,36 @@ builder = 10.0
 reviewer-code = 1.0
 ```
 
+## [fallback_models]
+
+The models a role falls back to, in order, when its own model is busy or
+unavailable. The factory passes them to `claude` as one `--fallback-model a,b`;
+when to fall back is the CLI's decision. This needs a `claude` that supports
+`--fallback-model`.
+
+```toml
+[fallback_models]
+intake = ["opus"]               # the default
+builder = ["sonnet", "haiku"]
+reviewer-code = "sonnet"        # one string is a list of one
+```
+
+- Keys are roles: `intake`, `spec-writer`, `builder`, `reviewer-code`,
+  `reviewer-ux`, `reviewer-ui`, `reviewer-security`, `approver`, `merger`.
+  A role not listed has no fallback. A reviewer's list applies whichever model
+  `[routing]` or `[surface_reviewers]` picked for the run.
+- Values are model aliases or full ids. A model may not be empty, contain a
+  comma or white space, or start with `-`. A repeated model is dropped.
+- By default intake falls back to `opus`. `intake = []` turns that off.
+- A model equal to the one the run is launched with is dropped (a plain string
+  comparison, so `opus` and a full opus id count as different). When none is
+  left, no `--fallback-model` is passed.
+- For a role listed here, any `--fallback-model` in `[claude] extra_args` is
+  removed from that role's runs. Roles not listed keep `extra_args` as it is.
+
+A bad table stops the config from loading, and `factory doctor` reports it on
+its `FAIL  factory/config.toml` line.
+
 ## [permissions]
 
 <ParamField path="mode" type="string" default="auto">
@@ -440,6 +470,10 @@ builder = 3.0
 intake = 1.0
 spec-writer = 1.0
 approver = 1.0
+
+[fallback_models]
+intake = ["sonnet"]
+builder = ["haiku"]
 
 [permissions]
 builder_bash = ["uv sync *", "uv run *", "uv lock *"]

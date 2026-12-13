@@ -145,6 +145,7 @@ the next refresh, and the factory replies on the PR once it's pushed.
 | `[models]` | fable / opus | model per fixed role (intake, spec-writer, builder, approver, merger) |
 | `[routing]`, `[surface_reviewers]` | | reviewers and their models by risk and surface |
 | `[budget]` | none | per-role `--max-budget-usd` cap |
+| `[fallback_models]` | `intake = ["opus"]` | per-role models to fall back to, in order, passed as `--fallback-model` |
 | `[permissions] mode` | `auto` | `auto` (classifier) or `dontAsk` (strict allowlist) |
 | `[permissions] builder_bash` | `[]` | extra Bash patterns pre-approved for the builder and the merger, e.g. `"npm *"` |
 | `[permissions] extra_tools` | `[]` | extra rules pre-approved for every agent, for tools it already has, e.g. `"Bash(make *)"` |

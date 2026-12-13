@@ -298,17 +298,23 @@ below the first step that leads to them. **On hold** also sits under intake, joi
 to it by a `WAIT` arrow going out and a dashed `dependency merged` arrow
 coming back; its box reads `back in the queue` and `held by Depends on #N`.
 
-- **Boxes** show each step's settings: the model of each agent; on the
+- **Boxes** show each step's settings: the model of each agent, followed by
+  the models it falls back to (`model: fable → opus`, from
+  [`[fallback_models]`](/reference/configuration#fallback_models)); on the
   builder, that it merges the base in first and how many protected and
   forbidden path patterns there are (not the patterns); whether
   `escalate_paths` is on for the approver; and the GitHub label of each
   waiting state. The merging box shows the merge method, `one PR at a time,
   base merged in`, whether it waits for the PR's checks and for how long
   (`[ci] timeout`), and the merger's model with its number of fixes
-  (`merger: opus, up to 2 fixes`, or `merger off`).
+  (`merger: opus, up to 2 fixes`, or `merger off`). When the merger has
+  fallbacks, the fixes go on a line of their own (`merger: opus → sonnet`,
+  then `up to 2 fixes`), so the fallbacks fit in the box.
 - **Reviewers** sit together in one frame, one box each. A box lists the
   risk levels that run that reviewer, grouped by model (`low: haiku`,
   `medium, high: sonnet`), and the surfaces that add it (`+ ui surface: haiku`).
+  A reviewer's fallbacks go on the line under its model (`→ sonnet`), because
+  its box is narrower than the others.
   A reviewer that no risk level or surface runs is faded and reads `off`.
 - **Arrows** carry the rule that takes a job along them, such as `ACCEPT`,
   `CHANGES, rounds left (max 3)` or `all PASS`. Solid arrows go forward, dashed

@@ -136,16 +136,19 @@ loaded and changes nothing.
   `approve`, `approved` (only when `auto_merge` is off), `merging`, `merged`,
   `needs-info`, `on-hold`, `needs-human` and `rejected`. Each has `id`, `kind` (`start`,
   `agent`, `reviewer`, `wait` or `end`), `stage` (the job stage, or
-  `null` for `queue`), `label` and `group`, plus its settings: `model` and
-  `role` for agents, `queue_label`, `label_name` for waiting states that have a
-  GitHub label, `depends` on `on-hold` (the text `Depends on #N`, which is what
-  holds its issue in the queue), and on
-  `build` the number of `protected_paths` and `forbidden_paths` patterns.
-  `approve` has `escalate_paths` (whether the list is non-empty). `merging` has
-  `merge_method`, `merge_attempts`, `ci_required`, `ci_timeout` (seconds),
-  `ci_reruns` (`[ci] reruns`: how many times failed Actions jobs are re-run on
-  one commit), `fix_attempts`, and the merger's `role` and `model`. A reviewer has `by_risk`
-  (risk levels grouped by model), `by_surface` and `off`.
+  `null` for `queue`), `label` and `group`, plus its settings: `model`,
+  `fallback_models` (the models `[fallback_models]` gives the role, without
+  `model` itself; `[]` when there are none) and `role` for agents,
+  `queue_label`, `label_name` for waiting states that have a GitHub label,
+  `depends` on `on-hold` (the text `Depends on #N`, which is what holds its
+  issue in the queue), and on `build` the number of `protected_paths` and
+  `forbidden_paths` patterns. `approve` has `escalate_paths` (whether the list
+  is non-empty). `merging` has `merge_method`, `merge_attempts`,
+  `ci_required`, `ci_timeout` (seconds), `ci_reruns` (`[ci] reruns`: how many
+  times failed Actions jobs are re-run on one commit), `fix_attempts`, and the
+  merger's `role`, `model` and `fallback_models`. A reviewer has `by_risk`
+  (risk levels grouped by model), `by_surface` and `off`. Each `by_risk` and
+  `by_surface` entry has its `model` and `fallback_models`.
 - `groups`: `[{"id": "review", "label": "Reviewers", "stage": "review"}]`. The
   reviewers belong to it, and edges into or out of review use its id.
 - `edges`: `{"from", "to", "kind", "label"}`, where `kind` is `next` (forward),
@@ -160,13 +163,14 @@ loaded and changes nothing.
 {
   "steps": [
     {"id": "build", "kind": "agent", "stage": "build", "label": "Builder", "group": null,
-     "role": "builder", "model": "opus", "protected_paths": 3, "forbidden_paths": 5},
+     "role": "builder", "model": "opus", "fallback_models": [], "protected_paths": 3, "forbidden_paths": 5},
     {"id": "reviewer-code", "kind": "reviewer", "stage": "review", "label": "code", "group": "review",
-     "by_risk": [{"risks": ["low"], "model": "haiku"}, {"risks": ["medium", "high"], "model": "sonnet"}],
+     "by_risk": [{"risks": ["low"], "model": "haiku", "fallback_models": []},
+                 {"risks": ["medium", "high"], "model": "sonnet", "fallback_models": []}],
      "by_surface": [], "off": false},
     {"id": "merging", "kind": "end", "stage": "merging", "label": "Merging", "group": null,
      "merge_method": "squash", "merge_attempts": 3, "ci_required": true, "ci_timeout": 1800,
-     "ci_reruns": 1, "fix_attempts": 2, "role": "merger", "model": "opus"}
+     "ci_reruns": 1, "fix_attempts": 2, "role": "merger", "model": "opus", "fallback_models": []}
   ],
   "groups": [{"id": "review", "label": "Reviewers", "stage": "review"}],
   "edges": [{"from": "review", "to": "build", "kind": "loop", "label": "CHANGES, rounds left (max 3)"},
