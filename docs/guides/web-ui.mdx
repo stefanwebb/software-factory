@@ -68,7 +68,7 @@ flowchart LR
     end
     subgraph testsview["Tests (…/tests)"]
         setup["What is set up<br/>checks · path rules · reviewers · after approval"]
-        gone["How it has gone<br/>summary · every gate run"]
+        gone["How it has gone<br/>summary · every gate run · review history"]
     end
     subgraph feedbackview["Feedback (…/feedback)"]
         dens["Denials"]
@@ -284,7 +284,7 @@ figures are served by
 ## Tests
 
 The Tests view shows what stands between an agent's change and a merge, and how
-the [gate](/guides/writing-checks) has gone so far. It only reads: nothing on the
+the [gate](/guides/writing-checks) and the reviews have gone so far. It only reads: nothing on the
 page runs checks or changes a setting. It loads each time you open it, so
 reopen it (or switch repository and back) to see new gate runs.
 
@@ -308,6 +308,13 @@ above a table of every gate run, newest first: each job's `round-N/checks.md`
 (kind `build`) and `round-N/merge-checks.md` (kind `merge`). Each row links to
 the job, shows the round, the verdict and the seconds `checks.sh` took, and
 opens `checks.md` and `checks.log` in a new tab.
+
+Below it, **Review history** has one row per reviewer, by name: how many reviews
+it has written across every job and round (`round-N/review-<reviewer>.md`), how
+many passed and how many asked for changes, from each file's `VERDICT:` first
+line. An **invalid** column appears only when some review's first line is
+missing or isn't `VERDICT: PASS` or `VERDICT: CHANGES`. Without any reviews it
+says "No reviews yet."
 
 ## Job view
 
