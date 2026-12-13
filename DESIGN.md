@@ -689,7 +689,9 @@ make the page installable as a desktop app. The service worker does one thing:
 when a navigation fails because the server isn't running, it answers with a
 cached page that says so and how to start it. It caches nothing else, because
 a stale board is worse than none. The page still has no build step: the icons
-are committed PNGs drawn by `scripts/make_icons.py`.
+are committed PNGs drawn by `scripts/make_icons.py`. They draw the conveyor
+large in its tile: about 80% of the tile's width, and in the maskable icon as
+large as its safe circle allows.
 
 **A phone gets the same page.** The page narrows in steps: at 1300, 1100 and 900 CSS px a desktop window loses
 stats and stacks the job view; at 600 (a phone held upright), and at 900 wide and 500 tall (one turned sideways),

@@ -132,8 +132,10 @@ def icon(size, radius, glyph_scale):
 
 
 dest = Path(sys.argv[1])
-# The drawing is 71% of the box wide. A maskable icon may be cropped to a circle 80% across, so it is drawn smaller.
-for name, size, radius, scale in (("icon-192.png", 192, 0.22, 1.0), ("icon-512.png", 512, 0.22, 1.0),
-                                  ("icon-maskable-512.png", 512, 0.0, 0.8), ("apple-touch-icon.png", 180, 0.0, 0.9)):
+# At scale 1.0 the drawing's farthest point (the belt's rounded ends) is about 37% of the box from the centre, so it
+# fits the maskable icon's safe circle (40% radius). The others are scaled so the drawing is about 80% of the tile's
+# width, with about 10% margin each side.
+for name, size, radius, scale in (("icon-192.png", 192, 0.22, 1.12), ("icon-512.png", 512, 0.22, 1.12),
+                                  ("icon-maskable-512.png", 512, 0.0, 1.0), ("apple-touch-icon.png", 180, 0.0, 1.12)):
     (dest / name).write_bytes(icon(size, radius, scale))
     print(name, (dest / name).stat().st_size, "bytes")
