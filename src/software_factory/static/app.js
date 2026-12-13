@@ -1406,7 +1406,7 @@ const REPORTS = [
             h("td", {}, s.label),
             h("td", { class: "n" }, fmtN(s.requests)),
             h("td", { class: "n" }, fmtN(s.jobs)),
-            h("td", {}, s.causes.length ? s.causes.map((c) => `${c.label} ×${c.count}`).join(", ") : "—"))))),
+            h("td", { class: "causes" }, s.causes.length ? s.causes.map((c) => `${c.label} ×${c.count}`).join(", ") : "—"))))),
         leftOut,
       ];
     },

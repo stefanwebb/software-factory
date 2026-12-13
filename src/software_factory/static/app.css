@@ -232,6 +232,7 @@ table.denials-table td { vertical-align: top; }
 table.denials-table td.example, table.denials-table td.suggestion { white-space: normal; }
 table.denials-table td.example code { word-break: break-all; }
 table.denials-table td.example .fine { margin: 4px 0 0; }
+table.requests-table td.causes { white-space: normal; }
 
 /* ---- usage ---- */
 .usage-view { display: flex; flex-direction: column; overflow: hidden; }

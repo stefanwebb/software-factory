@@ -840,6 +840,9 @@ def test_feedback_view_has_a_requests_section():
     assert "No requests for input recorded across ${jobs}." in requests
     assert "Couldn't load the requests for input" in requests and "isEmpty: () => false" in requests
     assert "innerHTML" not in reports
+    assert 'h("td", { class: "causes" }' in requests  # wraps on a narrow screen, unlike other usage cells
+    css = resources.files("software_factory").joinpath("static", "app.css").read_text()
+    assert "table.requests-table td.causes { white-space: normal; }" in css
 
 
 def test_follow_up_link_truncates():
