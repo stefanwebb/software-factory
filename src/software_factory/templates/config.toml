@@ -195,6 +195,12 @@ loopback = []
 # ports. It runs inside the agent's sandbox as one process, so it reaches
 # only what the agent does: local pages, not the internet or your files.
 browser = ""
+# The Python 3.8+ that `browser run` (clicking and typing in a page) uses in
+# the sandbox (a path, or a name on PATH), e.g. "/opt/homebrew/bin/python3".
+# Empty: the factory's own. It can't be in your home folder, a folder above it
+# or one directly in it (~/.local): without such a Python the roles keep
+# screenshots and DOM dumps only. A set one that doesn't qualify is an error.
+python = ""
 # Unix socket paths every role may connect to (macOS; Linux can't filter by
 # path), e.g. a tool's control socket.
 unix_sockets = []

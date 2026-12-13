@@ -97,7 +97,7 @@ can see exactly what any run was allowed.
 
 By default no agent can bind a port or connect to anything on this machine's
 loopback (`localhost`, `127.0.0.1`), so no agent can start a dev server or
-load a page. Three per-repository settings in `[sandbox]` change that:
+load a page. Four per-repository settings in `[sandbox]` change that:
 
 ```toml factory/config.toml
 [sandbox]
@@ -106,6 +106,8 @@ loopback = ["builder", "reviewer-ux", "reviewer-ui"]
 # The headless browser those roles get: a Chromium-family binary (a path, or
 # a name on PATH). Empty: the chrome-headless-shell that Playwright installs.
 browser = ""
+# The Python for `browser run`. Empty: the factory's own.
+python = ""
 # Unix socket paths every role may connect to.
 unix_sockets = []
 ```
@@ -136,16 +138,20 @@ What a role in `loopback` gets:
   `<job folder>/sandbox/browser` that starts it, pre-approves that script for
   the role, makes the browser's folder readable, and puts the commands to use
   in the agent's prompt. For `browser run`, which clicks and types through a
-  few steps, it also copies a small driver script next to it and makes the
-  factory's own Python installation readable (the interpreter's folder and
-  its standard library), read-only, so the driver runs inside the sandbox.
-  Only roles with a browser get that read access. If either folder is your
-  home folder, one above it, or a folder directly in it (a Python built with
-  `--prefix=$HOME/.local`, say), reading it would open far more than Python,
-  so those roles get no browser. Without a browser the role gets the ports
-  only, and you are told why: `factory serve` prints a warning,
+  few steps, it also copies a small driver script next to it and makes one
+  Python installation readable (the interpreter's folder and its standard
+  library), read-only, so the driver runs inside the sandbox: `python` when it
+  is set, otherwise the factory's own. Only roles with a browser get that read
+  access. If either folder is your home folder, one above it, or a folder
+  directly in it (a Python built with `--prefix=$HOME/.local`, say), reading
+  it would open far more than Python, so it isn't made readable. Then those
+  roles keep the browser's screenshots and DOM dumps but have no
+  `browser run`. A `python` that is set but doesn't qualify (that rule, not
+  found, or older than 3.8) is a configuration error; the factory's own Python
+  is never used in its place. Without a browser the role gets the ports
+  only. Either way you are told why: `factory serve` prints a warning,
   `factory doctor` marks it `warn`, the repository's board shows a banner,
-  and the agents' prompts say there is no browser and why.
+  and the agents' prompts say what is missing and why.
   [Browser checks and local apps](/guides/local-apps) shows how agents use it.
 
 The script starts Chromium as **one process** (`--headless --no-sandbox
@@ -208,9 +214,10 @@ read = ["~/.local/bin", "~/.local/share/uv", "~/.cache/uv", "~/.cargo", "~/.rust
 write = ["~/.cache/uv", "~/.npm", "~/.cargo/registry", "~/go/pkg"]
 # Environment variables passed through. Agents can read them.
 env = []
-# See "Local ports" above before changing these three.
+# See "Local ports" above before changing these four.
 loopback = []
 browser = ""
+python = ""
 unix_sockets = []
 ```
 

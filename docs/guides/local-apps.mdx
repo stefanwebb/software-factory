@@ -124,8 +124,9 @@ The script starts Chromium as one process inside the agent's own sandbox.
 Chromium's usual helper processes can't start there, which is why a normal
 Chrome or a Playwright test run won't work in the sandbox and this does. For
 `run`, a small Python script copied next to the browser script starts
-Chromium and talks to it over a pipe with the DevTools protocol, using the
-factory's own Python and no extra packages.
+Chromium and talks to it over a pipe with the DevTools protocol, using no
+extra packages. It runs on `[sandbox] python` when that is set, otherwise on
+the factory's own Python; either must be Python 3.8 or later.
 [Local ports](/security/sandbox#local-ports) has the details.
 
 ### Limits
@@ -141,16 +142,22 @@ factory's own Python and no extra packages.
   pages served from this machine, not the internet, and not your home folder.
 - **No browser, ports only.** When no browser is found, the listed roles
   still get local ports (a dev server and `curl` work) but no script and no
-  browser commands in their prompt. The same happens when the factory's own
-  Python is installed straight into your home folder or a folder directly in
-  it, such as `~/.local`: `run` needs to read that Python inside the
-  sandbox, and that would open too much. Either way you are told why and
-  how to fix it: `factory serve` prints a `warning:` line for the
-  repository, `factory doctor` marks it `warn`, the repository's board
-  shows a yellow banner, and each listed role's prompt says it has no
-  browser and why, so its report says the page wasn't loaded and why. The
-  job's activity log gets one line the first time a listed role runs
-  without one.
+  browser commands in their prompt.
+- **No `run` without a Python the sandbox may read.** `run` needs to read its
+  Python inside the sandbox. When `[sandbox] python` is empty and the
+  factory's own Python is installed straight into your home folder or a
+  folder directly in it, such as `~/.local`, that would open too much. Then
+  the listed roles keep the script, `--screenshot` and `--dump-dom`, but
+  `browser run` prints `browser run: not available: <why>` and exits 2.
+  Set `[sandbox] python` to another Python 3.8 or later, such as Homebrew's,
+  to get `run` back. A `[sandbox] python` that doesn't qualify is an error
+  instead: the repository isn't served and `factory doctor` fails.
+- **You are told.** In both cases `factory serve` prints a `warning:` line
+  for the repository, `factory doctor` marks it `warn`, the repository's
+  board shows a yellow banner, and each listed role's prompt says what it
+  lacks and why, so its report says what it couldn't check. The job's
+  activity log gets one line the first time a listed role runs with no
+  browser at all.
 - **The sandbox must be on.** With `[sandbox] enabled = false` the factory
   writes no browser script.
 
