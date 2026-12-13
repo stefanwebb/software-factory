@@ -39,6 +39,7 @@ const S = {
 const FRONT_VIEWS = {
   board: { label: "Board", rest: "", back: "Back to the board" },
   graph: { label: "Graph", rest: "/graph", back: "Back to the graph" },
+  pipeline: { label: "Pipeline", rest: "/pipeline", back: "Back to the pipeline" },
   usage: { label: "Usage", rest: "/usage", back: "Back to usage" },
   tests: { label: "Tests", rest: "/tests", back: "Back to the tests" },
   feedback: { label: "Feedback", rest: "/feedback", back: "Back to the feedback view" },
@@ -140,16 +141,28 @@ S.railOpen = recall("factory.rail") === "open";  // whether the job view's side 
 S.showDone = recall("factory.done") === "shown";  // whether the board shows its Done column; hidden until asked for
 
 async function act(button, fn) {
+  // Icon buttons keep their SVGs and show they're busy; text buttons show "…" instead of their label.
+  const icon = button.classList.contains("icon");
   const label = button.textContent;
   button.disabled = true;
-  button.textContent = "…";
+  if (icon) {
+    button.classList.add("busy");
+    button.setAttribute("aria-busy", "true");
+  } else {
+    button.textContent = "…";
+  }
   try {
     await fn();
   } catch (e) {
     toast(e.message);
   } finally {
     button.disabled = false;
-    button.textContent = label;
+    if (icon) {
+      button.classList.remove("busy");
+      button.removeAttribute("aria-busy");
+    } else {
+      button.textContent = label;
+    }
   }
 }
 
@@ -201,6 +214,7 @@ function showRepo(name) {
 
 // The switcher under the top bar, and everything that counts what is waiting across repositories.
 function renderRepos() {
+  const selected = S.view === "settings" ? null : S.repo;  // Settings is the machine's: no repository tab is the current page
   let total = 0;
   $("subbar").hidden = !S.order.length;
   fill($("repos"), S.order.map((name) => {
@@ -208,10 +222,10 @@ function renderRepos() {
     const n = waitingIn(r);
     total += n;
     return h("a", {
-        class: `repo-tab${name === S.repo ? " active" : ""}${r.error ? " broken" : ""}`,
+        class: `repo-tab${name === selected ? " active" : ""}${r.error ? " broken" : ""}`,
         href: here(frontRest(), name),
         title: r.error ? `${r.path}\n${r.error}` : r.path,
-        "aria-current": name === S.repo ? "page" : null,
+        "aria-current": name === selected ? "page" : null,
       },
       name,
       n ? h("span", { class: "badge", title: `${n} waiting on you` }, n) : null,
@@ -289,12 +303,14 @@ function renderBell() {
   bell.disabled = state === "blocked";
   bell.classList.toggle("on", state === "on");
   bell.setAttribute("aria-pressed", String(state === "on"));
-  $("bell-text").textContent = { on: "Notifying", off: "Notify me", blocked: "Notifications blocked" }[state];
-  bell.title = {
-    on: "This page tells you when a job needs you. Click to turn that off.",
-    off: "Get a desktop notification when a job needs you, while this page is open.",
-    blocked: "Your browser is blocking notifications from this page; allow them in its site settings.",
+  bell.classList.toggle("blocked", state === "blocked");
+  const label = {
+    on: "Notifications on: click to turn off",
+    off: "Notifications off: click to turn on",
+    blocked: "Notifications blocked by the browser",
   }[state];
+  bell.setAttribute("aria-label", label);
+  bell.title = label;
 }
 
 // ---- board ---------------------------------------------------------------------
@@ -401,7 +417,10 @@ function renderStats() {
       : null,
   );
   const btn = $("run-queue");
-  btn.textContent = st.draining ? "Draining queue…" : "Run queue";
+  btn.classList.toggle("draining", !!st.draining);
+  const label = st.draining ? "Draining the queue" : "Run queue";
+  btn.setAttribute("aria-label", label);
+  btn.title = label;
 }
 
 function jobCard(job) {
@@ -861,9 +880,9 @@ function renderGraph() {
 // ---- detail ----------------------------------------------------------------------
 
 // The address says what is showing: #/r/<repo> is that repository's board, #/r/<repo>/graph its
-// dependency graph, #/r/<repo>/usage its tokens, cost and time, #/r/<repo>/tests its checks and gate history,
-// #/r/<repo>/feedback what its runs tell you about the setup (the old #/r/<repo>/denials address goes there),
-// and #/r/<repo>/job/<id> one of its jobs.
+// dependency graph, #/r/<repo>/pipeline its pipeline as its config sets it up, #/r/<repo>/usage its tokens,
+// cost and time, #/r/<repo>/tests its checks and gate history, #/r/<repo>/feedback what its runs tell you
+// about the setup (the old #/r/<repo>/denials address goes there), and #/r/<repo>/job/<id> one of its jobs.
 // #/settings belongs to no repository: the machine's list of repositories and its config.toml.
 function selectJob(id) {
   location.hash = id ? here(`/job/${encodeURIComponent(id)}`) : frontHash();
@@ -880,7 +899,7 @@ const savedView = () => (isFront(recall("factory.view")) ? recall("factory.view"
 const NAMED_VIEWS = [...Object.keys(FRONT_VIEWS).filter((v) => FRONT_VIEWS[v].rest), "denials"].join("|");
 
 function route() {
-  if (location.hash === "#/settings") {  // the machine's, not a repository's: no redirect, and the tabs stay as they are
+  if (location.hash === "#/settings") {  // the machine's, not a repository's: no redirect, and the tabs stay but none is selected
     const opening = S.view !== "settings";
     S.view = document.body.dataset.view = "settings";
     renderRepos();
@@ -937,6 +956,11 @@ function route() {
   }
   if (view === "usage") {
     renderUsage();
+    return;
+  }
+  if (view === "pipeline") {
+    renderStats();
+    renderPipeline();
     return;
   }
   if (view === "tests") {
@@ -1474,6 +1498,57 @@ async function renderUsage() {
     h("section", { class: "usage-block" }, h("h3", {}, "By job"), usageJobTable(data)));
 }
 
+// ---- pipeline --------------------------------------------------------------------------
+
+// A step's box: its title, its settings, and an empty footer kept for future controls.
+function pipelineBox(step, pos) {
+  return h("div", {
+      class: `pnode ${step.kind}${step.off ? " off" : ""}`,
+      style: `left:${pos.x}px;top:${pos.y}px;width:${pos.w}px;height:${pos.h}px`,
+    },
+    h("div", { class: "pnode-title", title: step.label }, step.label),
+    pipelineLines(step).map((line) => h("div", { class: "pnode-line", title: line }, line)),
+    h("div", { class: "pnode-controls" }));
+}
+
+let pipelineFetches = 0;
+
+// The repository's pipeline as its config sets it up; fetched each time the view opens.
+async function renderPipeline() {
+  const el = $("pipeline");
+  const ticket = ++pipelineFetches;
+  const current = () => ticket === pipelineFetches && document.body.dataset.view === "pipeline";
+  fill(el, h("div", { class: "empty" }, "Loading…"));
+  let data;
+  try {
+    data = await api("GET", repoPath("/pipeline"));
+  } catch (e) {
+    if (current()) fill(el, h("div", { class: "empty" }, `Couldn't load the pipeline: ${e.message}`));
+    return;
+  }
+  if (!current()) return;
+  const layout = pipelineLayout(data.steps, data.groups, data.edges);
+  const frames = data.groups.filter((g) => layout.units[g.id]).map((g) => {
+    const pos = layout.units[g.id];
+    return h("div", { class: "pgroup", style: `left:${pos.x}px;top:${pos.y}px;width:${pos.w}px;height:${pos.h}px` },
+      h("div", { class: "pgroup-title" }, g.label));
+  });
+  const boxes = data.steps.map((s) => pipelineBox(s, layout.members[s.id] || layout.units[s.id]));
+  const edges = data.edges.map((e, i) => {
+    const p = layout.paths[i];
+    return svg("g", { class: `pedge ${e.kind}` },
+      svg("title", {}, e.label),
+      svg("path", { class: "line", d: p.d, "marker-end": `url(#pipe-arrow-${e.kind})` }),
+      svg("text", { x: p.lx, y: p.ly, "text-anchor": p.anchor }, e.label));
+  });
+  const arrow = (kind) => svg("marker", { id: `pipe-arrow-${kind}`, class: kind, viewBox: "0 0 10 10", refX: "9", refY: "5",
+    markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" }, svg("path", { d: "M0 0L10 5L0 10z" }));
+  fill(el, h("div", { class: "pipeline-canvas", style: `width:${layout.width}px;height:${layout.height}px` },
+    frames, boxes,
+    svg("svg", { width: layout.width, height: layout.height },
+      svg("defs", {}, ["next", "loop", "exit"].map(arrow)), edges)));
+}
+
 // ---- tests ---------------------------------------------------------------------------
 
 const PATH_RULES = [
@@ -1488,7 +1563,7 @@ const jobFileLink = (job, path, label) => h("a", {
   href: repoPath(`/jobs/${encodeURIComponent(job)}/files/${path.split("/").map(encodeURIComponent).join("/")}`),
   target: "_blank", rel: "noopener" }, label);
 
-// What stands between a change and a merge, and how the gate has gone; fetched each time the view opens.
+// What stands between a change and a merge, and how the gate and reviews have gone; fetched each time the view opens.
 async function renderTests() {
   const el = $("tests");
   fill(el, h("div", { class: "empty" }, "Loading…"));
@@ -1503,7 +1578,9 @@ async function renderTests() {
     return;
   }
   if (document.body.dataset.view !== "tests" || S.repo !== repo) return;  // another view or repository since
-  const { checks, paths, reviewers, merge, history, summary } = data;
+  const { checks, paths, reviewers, merge, history, summary, reviews } = data;
+  const showInvalid = reviews.some((r) => r.invalid > 0);
+  const reviewCols = ["reviewer", "reviews", "passed", "changes", ...(showInvalid ? ["invalid"] : [])];
   const jobLink = (j) => h("a", { href: here(`/job/${encodeURIComponent(j.job)}`) }, j.job);
   const reviewerRows = (part) => part.error ? [h("tr", {}, h("td", { colspan: 2 }, part.error))]
     : part.entries.map((e) => h("tr", {}, h("th", {}, e.name),
@@ -1554,7 +1631,17 @@ async function renderTests() {
         h("td", { class: "n" }, e.seconds === null ? "—" : e.seconds),
         h("td", {}, jobFileLink(e.job, e.md, e.md.split("/").pop()),
           e.log ? [" ", jobFileLink(e.job, e.log, e.log.split("/").pop())] : null)))))
-      : h("div", { class: "empty" }, "No gate runs yet.")));
+      : h("div", { class: "empty" }, "No gate runs yet."),
+    h("h3", {}, "Review history"),
+    reviews.length ? h("table", { class: "usage tests-reviews" },
+      h("thead", {}, h("tr", {}, reviewCols.map((c) => h("th", { class: c === "reviewer" ? null : "n" }, c)))),
+      h("tbody", {}, reviews.map((r) => h("tr", {},
+        h("td", {}, r.reviewer),
+        h("td", { class: "n" }, r.reviews),
+        h("td", { class: "n" }, h("span", { class: "pill ok" }, r.passed)),
+        h("td", { class: "n" }, h("span", { class: "pill bad" }, r.changes)),
+        showInvalid ? h("td", { class: "n" }, r.invalid) : null))))
+      : h("div", { class: "empty" }, "No reviews yet.")));
 }
 
 // ---- settings ----------------------------------------------------------------------------
@@ -1587,6 +1674,10 @@ async function renderSettings() {
 function showSettings(data) {
   S.settings = data;
   $("settings-notice").hidden = data.writable;
+  if (data.tailnet) {
+    $("settings-notice").textContent = "Settings can't be changed here while factory serve --tailnet shares this "
+      + "page. Use factory add and factory remove, or edit config.toml in the machine's folder.";
+  }
   renderSettingsRepos();
   renderServerSettings();
 }
@@ -1675,6 +1766,11 @@ function saveSettings(button) {
   const host = $("set-host").value.trim();
   const port = $("set-port").value.trim();
   const native = $("set-native").checked;
+  if (!port) {  // a number input reads "" when empty and when it holds text that isn't a number
+    toast("Enter a port number from 1 to 65535.");
+    $("set-port").focus();
+    return;
+  }
   if (host !== String(server.host.value)) changes.host = host;
   if (port !== String(server.port.value)) changes.port = Number(port);  // the server refuses anything but 1–65535
   if (native !== !!notify.native.value) changes.native = native;

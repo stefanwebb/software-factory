@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import settle
-from software_factory import cli, costs, denials, github, roles
+from software_factory import cli, costs, denials, github, roles, tailnet
 from software_factory.claude import AgentSpec, build_command, view
 from software_factory.config import ConfigError, check_claude_extra_args
 from software_factory.server import create_app
@@ -415,6 +415,39 @@ def test_server_refuses_cross_origin_and_non_json(sandbox):
         assert client.get("/static/app.js").status_code == 200
 
 
+def test_server_allows_only_the_tailnet_name(sandbox):
+    app = create_app(sandbox.factory())
+    assert app.state.tailnet_host is None
+    name = "mac.tail1234.ts.net"
+    with TestClient(app, base_url="http://localhost:8765") as client:
+        assert client.get("/api/state", headers={"host": name}).status_code == 403
+        app.state.tailnet_host = name
+        assert client.get("/", headers={"host": name}).status_code == 200
+        assert client.get("/api/state", headers={"host": name}).status_code == 200
+        assert client.get("/api/state", headers={"host": "MAC.tail1234.ts.net"}).status_code == 200
+        assert client.post("/api/repos/repo/queue/refresh", json={},
+                           headers={"host": name, "origin": f"https://{name}"}).status_code == 200
+        assert client.post("/api/repos/repo/queue/refresh", json={},
+                           headers={"host": name, "origin": "https://evil.example"}).status_code == 403
+        assert client.get("/api/state", headers={"host": "evil.example"}).status_code == 403
+        assert client.get("/api/state", headers={"host": "other.tail1234.ts.net"}).status_code == 403
+        # Tailscale marks what comes in over Funnel (the public internet); that is never served.
+        assert client.get("/", headers={"host": name, "tailscale-funnel-request": "?1"}).status_code == 403
+
+
+def test_tailnet_reads_which_ports_are_already_served():
+    status = {"Web": {"mac.tail1234.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8765"},
+                                                               "/b": {"Proxy": "http://localhost:8001/"},
+                                                               "/c": {"Proxy": "http://10.0.0.5:8002"},
+                                                               "/d": {"Path": "/srv"}}}},
+              "TCP": {"443": {"HTTPS": True}, "8443": {"TCPForward": "127.0.0.1:8003"}, "9443": {"TCPForward": "8004"},
+                      "9444": {"TCPForward": "[::1]:8005"}}}
+    assert tailnet.served_ports(status) == {8765, 8001, 8003, 8004, 8005}
+    assert tailnet.served_ports({}) == set()
+    assert not tailnet.funnel_on(status) and not tailnet.funnel_on({"AllowFunnel": {"mac:443": False}})
+    assert tailnet.funnel_on({"AllowFunnel": {"mac:443": True}})
+
+
 def test_page_load_refresh_reads_queue_without_starting_jobs(sandbox):
     sandbox.add_issue(1, "Add a feature file")
     app = create_app(sandbox.factory())
@@ -456,6 +489,60 @@ def test_app_js_refreshes_queue_on_load():
     assert onopen and not any("refresh" in line.lower() for line in onopen)
 
 
+def test_top_bar_icon_buttons_have_names():
+    from importlib import resources
+    static = resources.files("software_factory").joinpath("static")
+    html = static.joinpath("index.html").read_text()
+    js = static.joinpath("app.js").read_text()
+    actions = html[html.index('<div class="top-actions">'):html.index("</header>")]
+    for button_id, svgs in (("run-queue", 2), ("refresh", 1), ("bell", 2)):
+        start = actions.index(f'<button id="{button_id}"')
+        button = actions[start:actions.index("</button>", start)]
+        tag = button[:button.index(">") + 1]
+        assert re.search(r'class="[^"]*\bicon\b', tag), button_id
+        assert re.search(r'aria-label="[^"]+"', tag) and re.search(r'title="[^"]+"', tag), button_id
+        assert len(re.findall(r'<svg [^>]*aria-hidden="true"', button)) == svgs, button_id
+        # nothing visible but the icons
+        assert not re.sub(r"<[^>]*>", "", button[len(tag):]).strip(), button_id
+    assert 'class="i-play"' in actions and 'class="i-drain"' in actions
+    assert 'class="i-bell"' in actions and 'class="i-bell-off"' in actions
+    assert 'id="bell-text"' not in html and "bell-text" not in js
+    css = static.joinpath("app.css").read_text()
+    rule = re.search(r"^button\.icon \{([^}]*)\}", css, re.M).group(1)
+    width = int(re.search(r"\bwidth: (\d+)px", rule).group(1))
+    height = int(re.search(r"\bheight: (\d+)px", rule).group(1))
+    assert width == height >= 32 and "padding: 0" in rule
+    assert re.search(r"\.draining [^{]*\{[^}]*animation:", css)
+    assert re.search(r"\.bell\.blocked \{[^}]*dashed", css)
+    narrow = css[css.index("@media (max-width: 900px)"):]
+    narrow = narrow[:narrow.index("\n}\n")]
+    assert ".bell span" not in narrow and "#install { display: none; }" in narrow
+
+
+def test_act_keeps_icon_button_children():
+    from importlib import resources
+    js = resources.files("software_factory").joinpath("static/app.js").read_text()
+    start = js.index("async function act(")
+    body = js[start:js.index("\n}\n", start)]
+    assert 'classList.contains("icon")' in body and '"busy"' in body and "aria-busy" in body
+    assert body.count('textContent = "…"') == 1
+    icon_branch = body[body.index("if (icon) {"):body.index("} else {")]
+    assert "textContent" not in icon_branch
+    assert "toast(e.message)" in body
+    assert "innerHTML" not in js
+
+
+def test_top_bar_state_labels():
+    from importlib import resources
+    js = resources.files("software_factory").joinpath("static/app.js").read_text()
+    assert re.search(r'st\.draining \? "Draining the queue" : "Run queue"', js)
+    for label in ("Notifications on: click to turn off", "Notifications off: click to turn on",
+                  "Notifications blocked by the browser"):
+        assert f'"{label}"' in js
+    for gone in ("Draining queue…", "Notify me", '"Notifying"'):
+        assert gone not in js
+
+
 def test_app_js_issue_card_shows_blocked_reason_as_text():
     from importlib import resources
     js = resources.files("software_factory").joinpath("static/app.js").read_text()
@@ -486,18 +573,33 @@ def test_app_js_rail_collapsible():
     assert "rail-collapsed" in css[start:css.index("\n}\n", start)]
 
 
+def test_top_bar_wraps_on_narrow_screens():
+    from importlib import resources
+    css = resources.files("software_factory").joinpath("static").joinpath("app.css").read_text()
+    start = css.index(".topbar {")
+    assert "flex-wrap: wrap" in css[start:css.index("}", start)]
+    start = css.index(".top-actions {")
+    assert "flex-wrap: wrap" in css[start:css.index("}", start)]
+    start = css.index("@media (max-width: 900px)")
+    media = css[start:css.index("\n}\n", start)]
+    start = media.index(".top-actions {")
+    assert "margin-left: auto" in media[start:media.index("}", start)]
+
+
 def test_server_serves_graph_js_before_app_js(sandbox):
     app = create_app(sandbox.factory())
     with TestClient(app, base_url="http://localhost:8765") as client:
         assert client.get("/static/graph.js").status_code == 200
         page = client.get("/").text
         assert "/static/graph.js" in page and page.index("/static/graph.js") < page.index("/static/app.js")
+        assert client.get("/static/pipeline.js").status_code == 200
+        assert "/static/pipeline.js" in page and page.index("/static/pipeline.js") < page.index("/static/app.js")
 
 
 def test_static_js_has_no_inner_html():
     from importlib import resources
     files = [f for f in resources.files("software_factory").joinpath("static").iterdir() if f.name.endswith(".js")]
-    assert {f.name for f in files} >= {"app.js", "graph.js"}
+    assert {f.name for f in files} >= {"app.js", "graph.js", "pipeline.js"}
     for f in files:
         js = f.read_text()
         for bad in ("innerHTML", "outerHTML", "insertAdjacentHTML"):
@@ -551,7 +653,7 @@ def test_page_has_a_feedback_view():
     assert "Denials" not in actions[:actions.index("</div>")]
     toggle = html[html.index('<nav class="view-toggle"'):]
     toggle = toggle[:toggle.index("</nav>")]
-    assert re.findall(r'data-view="([a-z]+)"', toggle) == ["board", "graph", "usage", "tests", "feedback"]
+    assert re.findall(r'data-view="([a-z]+)"', toggle) == ["board", "graph", "pipeline", "usage", "tests", "feedback"]
     assert 'id="feedback"' in html and 'id="denials"' not in html
 
     js = static.joinpath("app.js").read_text()
@@ -598,6 +700,66 @@ def test_follow_up_link_truncates():
     short = parse_qs(urlsplit(followups.issue_link(job, short_item, "factory")).query)["body"][0]
     assert "runcated" not in short and "follow-ups.md" not in short and short.endswith("> Just this.")
     assert "Pull request" not in short
+
+
+def test_follow_up_titles_normalised():
+    from software_factory.followups import normalise
+    assert normalise("  Add   RETRIES.\n") == "add retries"
+    assert normalise("Fix the bug?!") == "fix the bug"
+    assert normalise("Use (x)") == "use (x"
+    assert normalise("Add\tretries … ") == "add retries"
+    assert normalise(" ?! ") == ""
+
+
+def test_counted_issues_filter_and_order():
+    from software_factory.followups import counted_issues
+    issues = [{"number": 1, "state": "CLOSED", "stateReason": "COMPLETED", "updatedAt": "2026-03-01T00:00:00Z"},
+              {"number": 2, "state": "CLOSED", "stateReason": "NOT_PLANNED", "updatedAt": "2026-03-01T00:00:00Z"},
+              {"number": 3, "state": "OPEN", "stateReason": None, "updatedAt": "2026-01-01T00:00:00Z"},
+              {"number": 4, "state": "CLOSED", "stateReason": "DUPLICATE", "updatedAt": "2026-03-01T00:00:00Z"},
+              {"number": 5, "state": "OPEN", "stateReason": "REOPENED", "updatedAt": "2026-02-01T00:00:00Z"},
+              {"number": 6, "state": "CLOSED", "stateReason": "NOT_PLANNED", "updatedAt": "2026-04-01T00:00:00Z"},
+              {"number": 7, "state": "CLOSED", "stateReason": None, "updatedAt": "2026-04-01T00:00:00Z"}]
+    assert [i["number"] for i in counted_issues(issues)] == [5, 3, 6, 2]
+
+
+def test_follow_up_record_skips_known_work():
+    from software_factory import followups
+    other = {"id": "001-a", "follow_ups": [{"id": "02-builder-1", "title": "Add retries", "status": "dismissed"}]}
+    known = followups.known([other], [{"number": 9, "title": "Cache the token."}])
+    assert known == {"add retries": "job 001-a, suggestion 02-builder-1 (dismissed)", "cache the token": "issue #9"}
+    job = {"id": "002-b", "round": 1, "follow_ups": []}
+    added, skipped = followups.record(job, {"id": "03-builder"}, "builder",
+                                      [{"title": "Log it"}, {"title": "log IT!"}, {"title": "ADD retries"},
+                                       {"title": "Cache the token"}], known)
+    assert added == 1 and [r["title"] for r in job["follow_ups"]] == ["Log it"]
+    assert skipped == [("log IT!", "job 002-b, suggestion 03-builder-1 (open)"),
+                       ("ADD retries", "job 001-a, suggestion 02-builder-1 (dismissed)")]
+
+
+def test_existing_work_prompt_block():
+    from software_factory import followups
+    assert followups.prompt_block([], [], False) == "" and followups.prompt_block([{"id": "1"}], None, True) == ""
+
+    jobs = [{"id": f"{n:03d}-x", "follow_ups": [{"id": f"{n}-1", "title": f"Idea {n}", "status": "open",
+                                                  "at": f"2026-01-01T00:00:{n:02d}Z"}]} for n in range(55)]
+    jobs[0]["follow_ups"].append({"id": "0-2", "title": "idea 54.", "status": "filed", "at": "2025-01-01T00:00:00Z"})
+    issues = [{"number": n, "title": "z" * 300 if n == 1 else f'Say "hi"\nnow {n}', "state": "OPEN"}
+              for n in range(1, 60)] + [{"number": 99, "title": "Not wanted", "state": "CLOSED"}]
+    block = followups.prompt_block(jobs, issues, False)
+    lines = block.splitlines()
+    inside = lines[lines.index(followups.BEGIN) + 1:lines.index(followups.END)]
+    assert block.endswith(followups.END + "\n\n") and lines.index(followups.BEGIN) == 1
+    suggestions = [line for line in inside if line.startswith("- open:") or line.startswith("- filed:")]
+    assert len(suggestions) == 50 and suggestions[0] == '- open: "Idea 54"' and "(5 more not shown)" in inside
+    issue_lines = [line for line in inside if line.startswith("- #")]
+    assert len(issue_lines) == 50 and "(10 more not shown)" in inside
+    assert issue_lines[0] == f'- #1 open: "{"z" * 120}…"'
+    assert issue_lines[1] == '- #2 open: "Say \\"hi\\" now 2"'
+    assert '- #99 not planned: "Not wanted"' in followups.prompt_block([], issues[-1:], False)
+    assert "couldn't be read" not in block
+    assert "couldn't be read" in followups.prompt_block(jobs, None, True)
+    assert "- (none)" in followups.prompt_block(jobs, None, True)
 
 
 def test_issue_filed_from_a_follow_up_is_marked_agent_written_for_intake():
@@ -693,6 +855,142 @@ def test_app_js_reorders_the_queue():
     assert '<div id="queue-live" class="visually-hidden" aria-live="polite"></div>' in html
     css = static.joinpath("app.css").read_text()
     assert ".visually-hidden" in css and "touch-action: none" in css
+
+
+PIPELINE_ROUTING = {"low": {"code": "haiku"}, "medium": {"code": "sonnet"}, "high": {"code": "sonnet", "security": "opus"}}
+
+
+def _pipeline(sandbox, **overrides) -> dict:
+    factory = sandbox.factory(routing=PIPELINE_ROUTING, surface_reviewers={"ui": {"ui": "haiku"}}, **overrides)
+    with TestClient(create_app(factory), base_url="http://localhost:8765") as client:
+        r = client.get("/api/repos/repo/pipeline")
+        assert r.status_code == 200
+        data = r.json()
+    # every edge between two stages is a move the orchestrator may make
+    stages = {s["id"]: s["stage"] for s in data["steps"]} | {g["id"]: g["stage"] for g in data["groups"]}
+    assert len(stages) == len(data["steps"]) + len(data["groups"])
+    for e in data["edges"]:
+        a, b = stages[e["from"]], stages[e["to"]]
+        assert a is None or b is None or b in TRANSITIONS[a], e
+    # the gate shows how many path patterns there are, never the patterns
+    cfg = factory.config
+    gate = next(s for s in data["steps"] if s["id"] == "gate")
+    assert gate["protected_paths"] == len(cfg["protected_paths"]) and gate["forbidden_paths"] == len(cfg.forbidden_paths)
+    text = json.dumps(data)
+    patterns = cfg["protected_paths"] + cfg.forbidden_paths + cfg["escalate_paths"]
+    for pattern in patterns:
+        if pattern != gate["checks"]:  # the gate names the script it runs, which is also protected
+            assert json.dumps(pattern) not in text, pattern
+    return data
+
+
+def test_pipeline_endpoint_non_default_routing(sandbox):
+    data = _pipeline(sandbox, auto_merge=False, max_rounds=4)
+    steps = {s["id"]: s for s in data["steps"]}
+    edges = {(e["from"], e["to"]): e for e in data["edges"]}
+    assert [s["id"] for s in data["steps"]] == [
+        "queue", "intake", "spec", "build", "gate", "reviewer-code", "reviewer-security", "reviewer-ux", "reviewer-ui",
+        "approve", "approved", "merging", "merged", "needs-info", "needs-human", "rejected"]
+    assert steps["reviewer-code"]["by_risk"] == [{"risks": ["low"], "model": "haiku"},
+                                                {"risks": ["medium", "high"], "model": "sonnet"}]
+    assert steps["reviewer-security"]["by_risk"] == [{"risks": ["high"], "model": "opus"}]
+    assert steps["reviewer-ui"]["by_surface"] == [{"surface": "ui", "model": "haiku"}]
+    assert steps["reviewer-ui"]["off"] is False and steps["reviewer-code"]["by_surface"] == []
+    assert steps["reviewer-ux"]["off"] is True and steps["reviewer-ux"]["by_risk"] == []
+    assert all(steps[f"reviewer-{r}"]["group"] == "review" for r in roles.REVIEWERS)
+    assert data["groups"] == [{"id": "review", "label": "Reviewers", "stage": "review"}]
+    models = sandbox.factory().config["models"]
+    for step, role in (("intake", "intake"), ("spec", "spec-writer"), ("build", "builder"), ("approve", "approver")):
+        assert steps[step]["model"] == models[role] and steps[step]["role"] == role
+    assert steps["queue"]["queue_label"] == "factory" and edges[("queue", "intake")]["label"] == "labelled factory"
+    assert steps["approved"]["label_name"] == "factory:approved"
+    assert ("approve", "approved") in edges and ("approved", "merging") in edges and ("approve", "merging") not in edges
+    assert "max 4" in edges[("gate", "build")]["label"] and "max 4" in edges[("review", "build")]["label"]
+    assert edges[("gate", "needs-human")]["label"] == "FAIL in round 4"
+    assert any(e["label"] == "branch touches escalate_paths" for e in data["edges"])
+    assert data["settings"] == {"queue_label": "factory", "max_rounds": 4, "auto_merge": False, "merge_method": "squash",
+                                "escalate_paths": True, "merge_attempts": 3}
+    assert {e["kind"] for e in data["edges"]} == {"next", "loop", "exit"}
+
+
+def test_pipeline_endpoint_auto_merge_and_no_escalate_paths(sandbox):
+    data = _pipeline(sandbox, auto_merge=True, escalate_paths=[])
+    ids = [s["id"] for s in data["steps"]]
+    edges = {(e["from"], e["to"]): e for e in data["edges"]}
+    assert "approved" not in ids and edges[("approve", "merging")]["label"] == "APPROVE + auto_merge"
+    assert not any("escalate_paths" in e["label"] for e in data["edges"])
+    assert data["settings"]["escalate_paths"] is False and data["settings"]["auto_merge"] is True
+    assert next(s for s in data["steps"] if s["id"] == "approve")["escalate_paths"] is False
+
+
+def test_pipeline_known_reviewers_include_custom_ones(sandbox):
+    from software_factory import pipeline
+    cfg = sandbox.factory(routing={"low": {"perf": "haiku"}}, surface_reviewers={"docs": {"writer": "sonnet"}}).config
+    assert pipeline.known_reviewers(cfg) == [*roles.REVIEWERS, "perf", "writer"]
+    steps = {s["id"]: s for s in pipeline.describe(cfg)["steps"]}
+    assert steps["reviewer-code"]["off"] and not steps["reviewer-perf"]["off"] and not steps["reviewer-writer"]["off"]
+
+
+def test_pipeline_layout(sandbox):
+    import shutil
+    from importlib import resources
+
+    from software_factory import pipeline
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    cfg = sandbox.factory(routing=PIPELINE_ROUTING, surface_reviewers={"ui": {"ui": "haiku"}}).config
+    data = pipeline.describe(cfg)
+    with resources.as_file(resources.files("software_factory").joinpath("static/pipeline.js")) as path:
+        script = (f"const {{ pipelineLayout, pipelineLines }} = require({json.dumps(str(path))});"
+                  f"const d = {json.dumps(data)};"
+                  "console.log(JSON.stringify({layout: pipelineLayout(d.steps, d.groups, d.edges),"
+                  "lines: Object.fromEntries(d.steps.map((s) => [s.id, pipelineLines(s)]))}));")
+        out = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    layout, lines = out["layout"], out["lines"]
+    units, members = layout["units"], layout["members"]
+    unit = {s["id"]: s["group"] or s["id"] for s in data["steps"]}
+    assert set(units) == {"review"} | {s["id"] for s in data["steps"] if not s["group"]}
+    assert set(members) == {s["id"] for s in data["steps"] if s["group"]}
+    # each `next` edge goes to a strictly later column
+    for e in data["edges"]:
+        if e["kind"] == "next":
+            a, b = units[unit.get(e["from"], e["from"])], units[unit.get(e["to"], e["to"])]
+            assert b["col"] > a["col"] and a["row"] == b["row"] == "main", e
+    # states reached only by exits sit below the main row
+    main_bottom = max(u["y"] + u["h"] for u in units.values() if u["row"] == "main")
+    for state in ("needs-info", "needs-human", "rejected"):
+        assert units[state]["row"] == "exit" and units[state]["y"] > main_bottom
+    assert units["needs-info"]["col"] == units["rejected"]["col"] == units["intake"]["col"]
+    # no two boxes overlap; a group's members sit inside its frame
+    boxes = [(k, v) for k, v in units.items() if k != "review"] + list(members.items())
+    for i, (k1, p) in enumerate(boxes):
+        for k2, q in boxes[i + 1:]:
+            apart = (p["x"] + p["w"] <= q["x"] or q["x"] + q["w"] <= p["x"]
+                     or p["y"] + p["h"] <= q["y"] or q["y"] + q["h"] <= p["y"])
+            assert apart, (k1, k2)
+        assert p["x"] + p["w"] <= layout["width"] and p["y"] + p["h"] <= layout["height"]
+    frame = units["review"]
+    for k, m in members.items():
+        assert frame["x"] <= m["x"] and m["x"] + m["w"] <= frame["x"] + frame["w"], k
+        assert frame["y"] <= m["y"] and m["y"] + m["h"] <= frame["y"] + frame["h"], k
+    assert len(layout["paths"]) == len(data["edges"]) and all(p["d"].startswith("M") for p in layout["paths"])
+    # the routing strings on the reviewer boxes
+    assert lines["reviewer-code"] == ["low: haiku", "medium, high: sonnet"]
+    assert lines["reviewer-security"] == ["high: opus"]
+    assert lines["reviewer-ui"] == ["+ ui surface: haiku"] and lines["reviewer-ux"] == ["off"]
+    assert lines["gate"][2:] == [f"{len(cfg['protected_paths'])} protected", f"{len(cfg.forbidden_paths)} forbidden patterns"]
+    assert lines["approve"][-1] == "escalate_paths on"
+
+
+def test_app_js_front_views():
+    from importlib import resources
+    js = resources.files("software_factory").joinpath("static/app.js").read_text()
+    assert 'pipeline: { label: "Pipeline", rest: "/pipeline", back: "Back to the pipeline" },' in js
+    route = js[js.index("function route() {"):]
+    route = route[:route.index("\n}\n")]
+    assert "if (isFront(view)) {" in route and "renderPipeline();" in route
+    assert ': "board");' in js[js.index("const savedView"):]  # savedView falls back to the board
 
 
 def test_redact_data():
@@ -1109,3 +1407,16 @@ def test_usage_endpoint(sandbox):
     assert recent["since"] and recent["total"]["runs"] == 11
     assert_usage_agrees(recent)
     assert bogus.status_code == 400 and "7d" in bogus.json()["error"]
+
+
+def test_startup_tolerates_run_without_status(sandbox):
+    bare = {"id": "01-intake", "agent": "intake", "kind": "agent"}
+    running = {"id": "02-spec-writer", "agent": "spec-writer", "kind": "agent", "status": "running"}
+    write_job(sandbox.repo, "001-mixed", [dict(bare), running])
+    path = write_job(sandbox.repo, "002-bare", [dict(bare)])
+    before = path.read_bytes()
+    f = sandbox.factory()  # runs startup()
+    runs = f.store.get("001-mixed")["runs"]
+    assert runs[0] == bare
+    assert runs[1]["status"] == "interrupted" and runs[1]["ended"]
+    assert path.read_bytes() == before

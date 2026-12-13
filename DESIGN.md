@@ -342,6 +342,23 @@ for them. The marker can only lower trust, so anyone may add it. Follow-ups
 are read from output that `_agent` has already redacted, and a replay records
 none.
 
+Repeats are stopped in two layers. First, each builder, reviewer and approver
+run reads the repository's issues once (`gh issue list --state all`, 500 at
+most), and its prompt lists existing suggestion and issue titles as data:
+capped, JSON-quoted one per line, redacted and fenced, so the agent can skip
+work that is already known even when it would word it differently. Second,
+the orchestrator drops any item whose normalised title (case-folded,
+whitespace collapsed, trailing punctuation removed) matches a suggestion in
+the pool or an issue that counts, and notes each skip in the activity log.
+The pool is every suggestion of every job in this repository's store,
+whatever its status, so it is per repository. An issue counts while it is
+open or once it is closed as not planned; one closed as completed doesn't,
+since its work may need doing again. Matching is by title only: anything
+smarter would need a model call. If the issue read fails, the run carries on
+with the pool alone and the log says the issue check was skipped, so GitHub
+being down never fails a job. A replay neither reads issues nor shows the
+block.
+
 **One server per machine.** The page is meant to be one app you leave open,
 so one server serves every repository instead of one each. The list of
 repositories is the machine's (`~/.software-factory/repos.json`, edited by
@@ -405,5 +422,14 @@ and the server-side notification covers the same case on the same machine.
   (`POST /api/repos`, `/api/repos/remove`, `/api/settings`) also need a loopback
   `Host` and a loopback peer address, whatever `--host` allows: they decide
   where the server listens and which folders agents run in, and once `--host`
-  opens the server up, a remote client can send any `Host` it likes. A proxy on
-  this machine would still look local (left to #49).
+  opens the server up, a remote client can send any `Host` it likes.
+- `factory serve --tailnet` shares the page on the machine's Tailscale tailnet by running a foreground
+  `tailscale serve <port>` (never `funnel`, never `--bg`) as a child it stops on exit; a port already served is
+  left alone. The `Host` check then accepts exactly one more name, the machine's own tailnet name; the binding,
+  `allow_remote` and the `Origin` check don't change. Any Tailscale failure prints one line and serving carries on
+  locally. With Funnel turned on anywhere in `tailscale serve status` it refuses to share, and the server refuses
+  any request carrying Tailscale's `Tailscale-Funnel-Request` header, so the page never reaches the public internet.
+  `tailscale serve` is a proxy on this machine, so what comes from the tailnet arrives from a loopback address
+  with whatever `Host` its sender chose, and would pass for local. While the page is shared, the Settings view's
+  writes are therefore refused from everywhere, this machine included: `factory add`, `factory remove` and
+  `~/.software-factory/config.toml` still work.

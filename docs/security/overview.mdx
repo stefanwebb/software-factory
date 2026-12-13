@@ -82,6 +82,13 @@ flowchart TB
     repository, unless your comment on the issue asks for exactly that. The
     marker can only lower trust, so it doesn't matter who adds it. If you
     remove it before submitting, you take on the issue as your own words.
+
+    So that agents don't suggest work that already exists, the builder,
+    reviewers and approver are shown the titles of earlier suggestions and of
+    the repository's open and not-planned issues, whoever wrote them. Those
+    titles are capped (50 of each, 120 characters per title), JSON-quoted one
+    per line so none can add a line or a fake end marker, redacted, placed
+    between BEGIN and END markers, and marked as data, not instructions.
   </Accordion>
   <Accordion title="The orchestrator is the only actor on GitHub" icon="code-branch">
     Agents never push, comment, label or merge. The orchestrator does, after
@@ -128,6 +135,15 @@ flowchart TB
     peer address are loopback, even when `--host` serves the page to other
     machines: `--host` lets a remote client send any `Host` it likes, and these
     routes decide where the server listens and which folders agents run in.
+
+    With `factory serve --tailnet` the `Host` check accepts one more name, the
+    machine's own tailnet name, and nothing else. It won't share while Tailscale
+    Funnel is on, and it refuses any request Tailscale marks as coming over
+    Funnel (from the public internet). Tailscale's proxy runs on this machine,
+    so a request from the tailnet arrives from a loopback address and could
+    name `localhost` as its `Host`. While the page is shared, the Settings
+    page's writes are therefore refused from everywhere, this machine included;
+    use `factory add`, `factory remove` or edit `~/.software-factory/config.toml`.
   </Accordion>
 </AccordionGroup>
 
@@ -157,7 +173,12 @@ Be clear-eyed about what isn't covered:
   the token as the agent wrote it, on your local disk. The UI hides it when it
   shows a run's log, but the job's file route (`/api/repos/<repo>/jobs/<id>/files/runs/…`)
   serves the raw file, token included. Keep that in mind before serving on a
-  non-local `--host`.
+  non-local `--host` or sharing with `--tailnet`.
+- **`--tailnet` shares the page with everyone your tailnet lets reach this
+  machine.** The page has no login of its own, so anyone your tailnet's access
+  rules let through can run, merge and reject jobs, and read the raw run logs
+  (which can hold the agents' login token) through the job's file route. Check
+  who your tailnet's access rules let reach this machine before you use it.
 - **The builder can rewrite local git refs** other than its branch's, since it
   writes the shared git object and ref store. Only the job branch is ever pushed.
 - **A sandbox isn't a VM.** It shares the kernel, and reads outside your home

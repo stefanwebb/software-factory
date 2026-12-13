@@ -21,13 +21,18 @@
     <div class="top-actions">
       <span class="conn" id="conn" title="Connection to the factory server"><i></i></span>
       <button id="install" class="ghost" hidden title="Install the factory as an app on this computer">Install app</button>
-      <button id="bell" class="ghost bell" hidden aria-pressed="false">
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5a4 4 0 0 0-4 4v2.6L2.6 11a.6.6 0 0 0 .5.9h9.8a.6.6 0 0 0 .5-.9L12 8.1V5.5a4 4 0 0 0-4-4zM6.3 13a1.8 1.8 0 0 0 3.4 0z"/></svg>
-        <span id="bell-text">Notify me</span>
+      <button id="bell" class="ghost bell icon" hidden aria-pressed="false" aria-label="Notifications off: click to turn on" title="Notifications off: click to turn on">
+        <svg class="i-bell" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5a4 4 0 0 0-4 4v2.6L2.6 11a.6.6 0 0 0 .5.9h9.8a.6.6 0 0 0 .5-.9L12 8.1V5.5a4 4 0 0 0-4-4zM6.3 13a1.8 1.8 0 0 0 3.4 0z"/></svg>
+        <svg class="i-bell-off" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2a3.4 3.4 0 0 0-3.4 3.4v2.7L3.2 11.2h9.6L11.4 8.3V5.6A3.4 3.4 0 0 0 8 2.2zM6.3 13a1.8 1.8 0 0 0 3.4 0" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M2 2l12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
       </button>
       <a id="settings-link" href="#/settings" class="ghost" title="This machine's repositories and server settings">Settings</a>
-      <button id="refresh" class="ghost">Refresh queue</button>
-      <button id="run-queue" class="primary">Run queue</button>
+      <button id="refresh" class="ghost icon" aria-label="Refresh queue" title="Refresh queue">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M13.6 1.6v4.1H9.5z"/></svg>
+      </button>
+      <button id="run-queue" class="primary icon" aria-label="Run queue" title="Run queue">
+        <svg class="i-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 2.5v11l9-5.5z"/></svg>
+        <svg class="i-drain" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5a5.5 5.5 0 1 1-5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
     </div>
   </header>
 
@@ -36,6 +41,7 @@
     <nav class="view-toggle" aria-label="View">
       <a href="#/" data-view="board">Board</a>
       <a href="#/graph" data-view="graph">Graph</a>
+      <a href="#/pipeline" data-view="pipeline">Pipeline</a>
       <a href="#/usage" data-view="usage">Usage</a>
       <a href="#/tests" data-view="tests">Tests</a>
       <a href="#/feedback" data-view="feedback">Feedback</a>
@@ -50,6 +56,7 @@
 
   <main class="kanban" id="kanban" aria-label="Board"></main>
   <main class="graph" id="graph" aria-label="Dependency graph"></main>
+  <main class="pipeline" id="pipeline" aria-label="Pipeline"></main>
 
   <div class="layout">
     <aside class="board" id="board" aria-label="Jobs"></aside>
@@ -67,6 +74,7 @@
   <div class="toasts" id="toasts" role="status"></div>
   <div id="queue-live" class="visually-hidden" aria-live="polite"></div>
   <script src="/static/graph.js"></script>
+  <script src="/static/pipeline.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

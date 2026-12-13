@@ -91,8 +91,10 @@ textarea {
 /* ---- top bar ---- */
 .topbar {
   display: flex;
+  flex: none;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 16px;
+  gap: 8px 16px;
   padding: 10px 20px;
   background: var(--panel);
   border-bottom: 1px solid var(--border);
@@ -107,7 +109,7 @@ textarea {
 .stat span { color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; white-space: nowrap; }
 .stat.attention { background: var(--warn-bg); }
 .stat.attention b, .stat.attention span { color: var(--warn); }
-.top-actions { display: flex; align-items: center; gap: 8px; }
+.top-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
 
 /* under the top bar: which repository is showing, and which view of it */
 .subbar { display: flex; align-items: center; gap: 16px; padding: 6px 20px; background: var(--panel); border-bottom: 1px solid var(--border); }
@@ -141,9 +143,19 @@ textarea {
 .badge.bad { background: var(--bad-bg); color: var(--bad); }
 
 /* notifications and installing */
-.bell { display: inline-flex; align-items: center; gap: 6px; }
-.bell svg { width: 14px; height: 14px; fill: currentColor; }
 .bell.on { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.bell.blocked { border-style: dashed; }
+.bell .i-bell, .bell.on .i-bell-off { display: none; }
+.bell.on .i-bell { display: block; }
+
+/* the top bar's icon buttons: one fixed size, whatever their state, so the bar doesn't shift */
+button.icon { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; }
+button.icon svg { width: 16px; height: 16px; fill: currentColor; }
+button.icon.busy { cursor: progress; }
+button.icon.busy svg { opacity: .5; }
+#run-queue .i-drain, #run-queue.draining .i-play { display: none; }
+#run-queue.draining .i-drain { display: block; animation: spin 1.6s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
 [hidden] { display: none !important; }
 .down {
   padding: 8px 20px;
@@ -161,20 +173,21 @@ textarea {
 .blank h2 { font-size: 18px; color: var(--text); margin-bottom: 8px; }
 .blank p { margin: 0 0 10px; }
 .blank .why { color: var(--bad); white-space: pre-wrap; }
-.conn { display: inline-flex; align-items: center; gap: 6px; color: var(--bad); font-size: 12px; margin-right: 4px; }
+.conn { display: inline-flex; align-items: center; gap: 6px; color: var(--bad); font-size: 12px; margin-right: 4px; white-space: nowrap; }
 .conn i { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
 .conn::after { content: "offline"; }
 .conn.live { color: var(--ok); }
 .conn.live::after { content: "live"; }
 
-/* ---- the views: board, graph, usage, tests, feedback, job, blank, settings ---- */
-.kanban, .graph, .layout, .usage-view, .tests, .feedback, .blank, .settings { flex: 1; min-height: 0; }
+/* ---- the views: board, graph, pipeline, usage, tests, feedback, job, blank, settings ---- */
+.kanban, .graph, .pipeline, .layout, .usage-view, .tests, .feedback, .blank, .settings { flex: 1; min-height: 0; }
 body:not([data-view="settings"]) .settings, body[data-view="settings"] .kanban, body[data-view="settings"] .layout,
 body[data-view="settings"] .view-toggle { display: none; }
 body[data-view="board"] .layout, body[data-view="job"] .kanban { display: none; }
 body:not([data-view="feedback"]) .feedback, body[data-view="feedback"] .kanban, body[data-view="feedback"] .layout { display: none; }
 body:not([data-view="tests"]) .tests, body[data-view="tests"] .kanban, body[data-view="tests"] .layout { display: none; }
 body:not([data-view="graph"]) .graph, body[data-view="graph"] .kanban, body[data-view="graph"] .layout { display: none; }
+body:not([data-view="pipeline"]) .pipeline, body[data-view="pipeline"] .kanban, body[data-view="pipeline"] .layout { display: none; }
 body:not([data-view="usage"]) .usage-view, body[data-view="usage"] .kanban, body[data-view="usage"] .layout { display: none; }
 body:not([data-view="blank"]) .blank, body[data-view="blank"] .kanban, body[data-view="blank"] .layout { display: none; }
 body[data-view="job"] .view-toggle, body[data-view="blank"] .view-toggle { display: none; }
@@ -201,6 +214,7 @@ body:not([data-view="board"]) .done-toggle { display: none; }
   border-radius: 8px;
   padding: 6px 13px;
   text-decoration: none;
+  white-space: nowrap;
 }
 .top-actions a.ghost:hover { border-color: var(--accent); }
 
@@ -380,6 +394,42 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
 .graph-strip h2 { margin: 0 2px 8px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
 .strip-nodes { display: grid; grid-template-columns: repeat(auto-fill, 230px); gap: 10px; }
 
+/* ---- pipeline: boxes placed by pipelineLayout() in pipeline.js, edges on an SVG on top ---- */
+.pipeline { overflow: auto; padding: 16px 20px 20px; }
+.pipeline-canvas { position: relative; flex: none; background: var(--tray); border-radius: 14px; }
+.pipeline-canvas svg { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
+.pgroup { position: absolute; border: 1px dashed var(--border); border-radius: 12px; background: var(--panel-2); }
+.pgroup-title { padding: 5px 10px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+/* heights are fixed: PIPE_HEAD_H, PIPE_LINE_H and PIPE_CONTROLS_H in pipeline.js size each box to fit its lines */
+.pnode {
+  --tone: var(--info);
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0 11px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--tone);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.pnode.start { --tone: var(--accent); }
+.pnode.gate { --tone: var(--muted); }
+.pnode.wait { --tone: var(--warn); }
+.pnode.end { --tone: var(--ok); }
+.pnode.off { opacity: .5; border-style: dashed; border-left-style: solid; --tone: var(--border); }
+.pnode-title { flex: none; height: 30px; line-height: 30px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
+.pnode-line { flex: none; height: 18px; line-height: 18px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font-size: 12px; font-family: var(--mono); }
+.pnode-controls { flex: none; height: 26px; margin-top: auto; }
+.pedge .line { fill: none; stroke: var(--muted); stroke-width: 1.5px; pointer-events: stroke; }
+.pedge.loop .line { stroke-dasharray: 5 4; }
+.pedge.exit .line { stroke: var(--warn); }
+.pedge text { fill: var(--muted); font-size: 11px; paint-order: stroke; stroke: var(--tray); stroke-width: 4px; pointer-events: auto; }
+.pedge.exit text { fill: var(--warn); }
+#pipe-arrow-next path, #pipe-arrow-loop path { fill: var(--muted); }
+#pipe-arrow-exit path { fill: var(--warn); }
+
 /* ---- cards (board columns and the job view's side list) ---- */
 .card {
   background: var(--panel);
@@ -402,7 +452,7 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
 .column.queue .caption { white-space: normal; text-align: right; }
 /* with a saved order, Reset order drops to its own line in a narrow column instead of spilling past its edge */
 .column.queue .column-head { flex-wrap: wrap; row-gap: 4px; }
-#queue-reset { margin-left: auto; flex: none; }
+#queue-reset { flex: none; }  /* no auto margin of its own: with the caption's, the two would split the free space */
 .card .blockers { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .card.issue.blocked { border-left: 3px solid var(--warn); }
 .card.issue.blocked .why { margin: 0 0 4px; padding: 6px 9px; border-radius: 7px; font-size: 12.5px; background: var(--warn-bg); color: var(--warn); }
@@ -616,7 +666,8 @@ table.usage tfoot td { font-weight: 650; border-bottom: none; }
   .layout.rail-collapsed .rail-head { flex-direction: row; justify-content: flex-start; margin-bottom: 0; }
   .runs { width: 200px; }
   .stats { display: none; }
-  .bell span, #install { display: none; }
+  #install { display: none; }
+  .top-actions { margin-left: auto; }  /* push the actions right now that .stats is hidden */
 }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }

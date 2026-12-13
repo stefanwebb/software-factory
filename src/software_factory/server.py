@@ -14,6 +14,7 @@ Everything about one repository is under /api/repos/{repo}:
 
     GET  …/state                              jobs, queue, totals
     GET  …/denials                            every job's refused tool calls, grouped by pattern
+    GET  …/pipeline                           the pipeline as this repository's config sets it up
     GET  …/tests                              the checks, path rules, reviewers and every gate run so far
     GET  …/usage?period=all|7d|30d            tokens, cost and time by step, model, round and job
     GET  …/jobs/{id}                          one job, with its files
@@ -27,12 +28,14 @@ Everything about one repository is under /api/repos/{repo}:
 /manifest.webmanifest and /sw.js let a browser install the page as an app; the
 service worker's only job is to show static/offline.html when the server isn't running.
 
-The server binds to localhost. Requests that change anything must be JSON and
+The server binds to localhost and answers only to a loopback Host, plus the
+machine's tailnet name while `factory serve --tailnet` shares it. Requests that change anything must be JSON and
 come from the page itself, so another website can't drive the factory. The three
 routes that change the machine (POST /api/repos, /api/repos/remove and /api/settings)
 also refuse anything that doesn't come from this computer, by both its Host header and
 its peer address: they decide where the server listens and which folders agents run in,
-and `--host` lets a remote client send any Host it likes.
+and `--host` lets a remote client send any Host it likes. While the page is shared on the
+tailnet they refuse everything, because Tailscale's proxy makes every request look local.
 """
 
 from __future__ import annotations
@@ -52,7 +55,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, machine
+from . import __version__, machine, pipeline
 from .config import ConfigError
 from .factory import Factory
 from .hub import Hub, UnknownRepo
@@ -71,6 +74,10 @@ class FollowUpStatus(BaseModel):
     status: str = ""
 
 
+NOT_WHILE_SHARED = ("Settings can't be changed from the page while `factory serve --tailnet` shares it. Use "
+                    "`factory add` and `factory remove`, or edit config.toml in the machine's folder.")
+
+
 class NotLocal(Exception):
     """A request to change the machine that didn't come from this computer."""
 
@@ -81,7 +88,13 @@ def _host(request: Request) -> str:
 
 
 def is_local(request: Request) -> bool:
-    """Whether the request names this computer in its Host header and also comes from it."""
+    """Whether the request names this computer in its Host header and also comes from it.
+
+    While `factory serve --tailnet` shares the page, no request does: `tailscale serve` is a proxy on this
+    computer, so what comes from the tailnet arrives from a loopback address too, with any Host its sender chose.
+    """
+    if getattr(request.app.state, "tailnet_host", None):
+        return False
     if _host(request) not in LOOPBACK or request.client is None:
         return False
     try:
@@ -147,14 +160,19 @@ def create_app(target: Hub | Factory) -> FastAPI:
 
     app = FastAPI(title="Software factory", lifespan=lifespan)
     app.state.hub = hub
+    app.state.tailnet_host = None  # the machine's tailnet name while `factory serve --tailnet` shares the page
     app.state.flags = {"host": None, "port": None}  # `factory serve --host/--port`, when given (cli.py)
     app.mount("/static", StaticFiles(directory=str(static)), name="static")
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
-        host = _host(request)
-        if host not in LOOPBACK and not getattr(app.state, "allow_remote", False):
+        host = _host(request).lower()
+        tailnet_host = getattr(app.state, "tailnet_host", None)
+        if (host not in LOOPBACK and not (tailnet_host and host == tailnet_host)
+                and not getattr(app.state, "allow_remote", False)):
             return PlainTextResponse("forbidden host", status_code=403)
+        if "tailscale-funnel-request" in request.headers:  # Tailscale marks requests from the public internet
+            return PlainTextResponse("not served over Tailscale Funnel", status_code=403)
         if request.method not in ("GET", "HEAD", "OPTIONS"):
             origin = request.headers.get("origin")
             if origin and urlsplit(origin).netloc != request.headers.get("host"):
@@ -180,6 +198,8 @@ def create_app(target: Hub | Factory) -> FastAPI:
 
     @app.exception_handler(NotLocal)
     async def not_local(request: Request, exc: NotLocal):
+        if getattr(app.state, "tailnet_host", None):
+            return JSONResponse({"error": NOT_WHILE_SHARED}, status_code=403)
         return JSONResponse({"error": "Settings can only be changed from the computer the factory server runs on."},
                             status_code=403)
 
@@ -252,6 +272,7 @@ def create_app(target: Hub | Factory) -> FastAPI:
             "home": str(machine.home()),
             "token_saved": (machine.home() / "oauth-token").is_file(),
             "writable": is_local(request),
+            "tailnet": bool(getattr(app.state, "tailnet_host", None)),  # shared on the tailnet: never writable
         }
 
     @app.get("/api/settings")
@@ -294,6 +315,10 @@ def create_app(target: Hub | Factory) -> FastAPI:
     @one.get("/denials")
     async def denials(factory: Factory = Depends(repository)):
         return factory.denials()
+
+    @one.get("/pipeline")
+    async def repo_pipeline(factory: Factory = Depends(repository)):
+        return pipeline.describe(factory.config)
 
     @one.get("/tests")
     async def tests(factory: Factory = Depends(repository)):

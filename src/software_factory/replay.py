@@ -52,6 +52,9 @@ class RecordingGitHub(GitHub):
     async def list_issues(self, label: str) -> list[dict]:
         raise Refused("a replay doesn't read GitHub")
 
+    async def issue_titles(self, limit: int = 500) -> list[dict]:
+        raise Refused("a replay doesn't read GitHub")
+
     async def issue(self, number: int) -> dict:
         raise Refused("a replay doesn't read GitHub")
 
@@ -124,7 +127,13 @@ class ReplayFactory(Factory):
     async def _merge(self, job: dict) -> None:
         raise Refused("a replay never merges")
 
-    def _record_follow_ups(self, job: dict, run: dict, role: str, items: list) -> None:
+    async def _existing_issues(self, job: dict, run: dict) -> list[dict] | None:
+        return []  # a replay records no follow-ups, so it has nothing to check them against
+
+    def _existing_work(self, issues: list[dict] | None) -> str:
+        return ""
+
+    def _record_follow_ups(self, job: dict, run: dict, role: str, items: list, issues: list[dict] | None) -> None:
         pass  # a replay's suggestions would repeat the original's; nothing to file
 
     async def _cleanup(self, job: dict) -> None:

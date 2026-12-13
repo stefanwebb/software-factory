@@ -159,6 +159,13 @@ instead of the line above. It holds the base's `AGENTS.md` (or `CLAUDE.md`),
 read from `origin/<base>`, says there is none if the base has neither, and
 adds a notice when the branch changes either file.
 
+The builder, reviewers and approver also get an "existing suggestions and
+issues" block before the task. It lists up to 50 earlier
+[follow-up](/reference/agent-outputs#follow-ups) titles from this repository
+and up to 50 issues that are open or closed as not planned, so they don't
+suggest the same work again. Each title is JSON-quoted on its own line between
+BEGIN and END markers and labelled as data, not instructions.
+
 ## Budgets
 
 Cap any role's spend per run with `[budget]`. The value is passed as
