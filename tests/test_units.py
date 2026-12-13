@@ -458,6 +458,86 @@ def test_extra_args_may_not_set_setting_sources():
     assert check_claude_extra_args(["--effort", "low"]) == ["--effort", "low"]
 
 
+def test_sync_checkout_setting_is_a_boolean(sandbox):
+    cfg = sandbox.factory().config
+    assert cfg.sync_checkout is True
+    cfg.data["sync_checkout"] = False
+    assert cfg.sync_checkout is False
+    for bad in ("yes", 1, None):
+        cfg.data["sync_checkout"] = bad
+        with pytest.raises(ConfigError, match="sync_checkout must be true or false"):
+            cfg.sync_checkout
+
+
+async def test_update_checkout_fast_forwards_only(sandbox):
+    from software_factory.gitops import update_checkout
+    repo = sandbox.repo
+    git = lambda *a: subprocess.run(["git", *a], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()  # noqa: E731
+    old = git("rev-parse", "main")
+
+    # current
+    res = await update_checkout(repo, "main")
+    assert res.outcome == "current"
+
+    # updated: the fields say what moved
+    sandbox.push_from_elsewhere("a.txt", "a\n")
+    new = sandbox.push_from_elsewhere("sub/b.txt", "b\n")
+    res = await update_checkout(repo, "main")
+    assert (res.outcome, res.old, res.new, res.count) == ("updated", old, new, 2)
+    assert sorted(res.changed) == ["a.txt", "sub/b.txt"]
+    assert git("rev-parse", "HEAD") == new and (repo / "sub" / "b.txt").read_text() == "b\n"
+
+    # files-in-way: a modified tracked file and an untracked file that the incoming commit both changes
+    sandbox.push_from_elsewhere("a.txt", "a2\n")
+    sandbox.push_from_elsewhere("c.txt", "c\n")
+    (repo / "a.txt").write_text("mine\n")
+    (repo / "c.txt").write_text("mine too\n")
+    res = await update_checkout(repo, "main")
+    assert res.outcome == "files-in-way" and res.behind == 2
+    assert set(res.files) == {"a.txt", "c.txt"}
+    assert git("rev-parse", "HEAD") == new and (repo / "a.txt").read_text() == "mine\n"
+    git("checkout", "--", "a.txt")
+    (repo / "c.txt").unlink()
+
+    # busy: a merge in progress or a locked index
+    for marker in ("MERGE_HEAD", "index.lock"):
+        (repo / ".git" / marker).write_text(new + "\n")
+        assert (await update_checkout(repo, "main")).outcome == "busy"
+        (repo / ".git" / marker).unlink()
+    assert git("rev-parse", "HEAD") == new
+
+    # another branch checked out: the ref moves, HEAD and the tree don't
+    git("switch", "-q", "-c", "other")
+    (repo / "README.md").write_text("edited\n")
+    res = await update_checkout(repo, "main")
+    origin_main = git("rev-parse", "origin/main")
+    assert res.outcome == "updated" and git("rev-parse", "main") == origin_main
+    assert git("branch", "--show-current") == "other" and git("rev-parse", "HEAD") == new
+    assert (repo / "README.md").read_text() == "edited\n" and not (repo / "c.txt").exists()
+    git("checkout", "--", "README.md")
+    git("switch", "-q", "main")
+
+    # local-commits: main has a commit origin lacks
+    sandbox.push_from_elsewhere("d.txt", "d\n")
+    (repo / "mine.txt").write_text("local\n")
+    git("add", "mine.txt")
+    git("commit", "-q", "-m", "local work")
+    local = git("rev-parse", "HEAD")
+    res = await update_checkout(repo, "main")
+    assert res.outcome == "local-commits" and res.behind == 1 and git("rev-parse", "main") == local
+
+    # offline: origin can't be reached
+    url = git("remote", "get-url", "origin")
+    git("remote", "set-url", "origin", str(repo.parent / "missing.git"))
+    assert (await update_checkout(repo, "main")).outcome == "offline"
+    git("remote", "set-url", "origin", url)
+
+    # no-branch: nothing is created
+    git("branch", "-m", "main", "other2")
+    assert (await update_checkout(repo, "main")).outcome == "no-branch"
+    assert git("branch", "--list", "main") == ""
+
+
 async def test_extra_args_setting_sources_stops_the_job_before_claude_runs(sandbox):
     sandbox.add_issue(1, "Bad extra_args")
     f = sandbox.factory()
@@ -839,7 +919,13 @@ def test_app_js_merging_column():
                 {"stage": "merging", "merge_position": 0, "merge_phase": None},
                 {"stage": "merging", "merge_position": 1},
                 {"stage": "merging", "merge_position": 2, "merge_waits_for": 46},
-                {"stage": "approved", "merge_after": 5}, {"stage": "merging"}, {"stage": "build"}]
+                {"stage": "approved", "merge_after": 5}, {"stage": "merging"}, {"stage": "build"},
+                {"stage": "merging", "merge_position": 1, "merge_phase": "base", "merge_hold": {
+                    "base": "main", "commit": "abc1234def", "since": "t", "checks": [
+                        {"name": "CI / tests", "url": "https://x/runs/1"}, {"name": "lint", "url": None}]}},
+                {"stage": "merging", "merge_position": 1, "merge_phase": "base", "merge_hold": {
+                    "base": "main", "commit": "abc1234def", "since": "t", "checks": [
+                        {"name": "deploy", "url": None}]}}]
     parity = [{"stage": "needs-info"}, {"stage": "needs-human"}, {"stage": "approved", "pr": 7},
               {"stage": "build", "error": "boom"}, {"stage": "cancelled"}, {"stage": "build"},
               {"stage": "approved", "pr": 7, "merge_after": 3}, {"stage": "merging", "merge_position": 1},
@@ -863,7 +949,9 @@ def test_app_js_merging_column():
         {"tone": "idle", "text": "Waiting for its turn (2nd)"},
         {"tone": "idle", "text": "Waits for #46 to merge first"},
         {"tone": "idle", "text": "Merges after #5"},
-        None, None]
+        None, None,
+        {"tone": "idle", "text": "Waiting for main's checks · CI / tests, lint", "url": "https://x/runs/1"},
+        {"tone": "idle", "text": "Waiting for main's checks · deploy", "url": None}]
     assert out["ordinals"] == ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "23rd", "101st",
                                "111th"]
     assert out["slots"] == [True, False]
@@ -1852,6 +1940,57 @@ def test_check_states_and_verdicts():
     assert verdict() == "NONE" and verdict("pass", "skip") == "PASS" and verdict("skip") == "PASS"
     # A failure is only final once nothing is still running: the failed output is read once, complete.
     assert verdict("fail", "pending") == "PENDING" and verdict("fail", "pass") == "FAIL"
+
+
+def test_base_failures_match_by_exact_name():
+    from software_factory.github import base_failures
+
+    base = [{"name": "CI / tests", "state": "fail", "url": "u1"}, {"name": "CI / lint", "state": "pending", "url": None},
+            {"name": "CI / docs", "state": "skip", "url": None}, {"name": "CI / build", "state": "pass", "url": None},
+            {"name": "CI / extended", "state": "fail", "url": "u2"}, {"name": "deploy", "state": "fail", "url": "u3"}]
+    failed = ["deploy", "CI / lint", "ci / tests", "CI / docs", "CI / build", "CI / tests"]
+    assert base_failures(failed, base) == (["deploy", "CI / tests"], ["CI / lint", "ci / tests", "CI / docs",
+                                                                        "CI / build"])
+    assert base_failures(["CI / tests"], base) == (["CI / tests"], [])
+    assert base_failures([], base) == ([], []) and base_failures(["CI / tests"], []) == ([], ["CI / tests"])
+
+
+async def test_commit_checks_maps_graphql_like_pr_checks(tmp_path, monkeypatch):
+    calls = []
+    answer = {"data": {"repository": {"object": {"oid": "a" * 40, "statusCheckRollup": {"contexts": {"nodes": [
+        {"__typename": "CheckRun", "name": "tests", "status": "COMPLETED", "conclusion": "FAILURE",
+         "detailsUrl": "https://github.com/a/b/actions/runs/7/job/1",
+         "checkSuite": {"workflowRun": {"workflow": {"name": "CI"}}}},
+        {"__typename": "CheckRun", "name": "Mintlify Deployment", "status": "IN_PROGRESS", "conclusion": None,
+         "detailsUrl": "https://mintlify.com", "checkSuite": {"workflowRun": None}},
+        {"__typename": "StatusContext", "context": "external/deploy-preview", "state": "SUCCESS",
+         "targetUrl": "https://ci.example.com/build/7"}]}}}}}}
+
+    async def fake(*args, input=None):
+        calls.append(args)
+        return json.dumps(answer)
+    gh = github.GitHub(tmp_path)
+    monkeypatch.setattr(gh, "_gh", fake)
+    assert await gh.commit_checks("main") == {"commit": "a" * 40, "checks": [
+        {"name": "CI / tests", "state": "fail", "url": "https://github.com/a/b/actions/runs/7/job/1"},
+        {"name": "Mintlify Deployment", "state": "pending", "url": "https://mintlify.com"},
+        {"name": "external/deploy-preview", "state": "pass", "url": "https://ci.example.com/build/7"}]}
+    assert calls[0][:2] == ("api", "graphql") and "ref=main" in calls[0] and "-F" in calls[0]
+    assert "statusCheckRollup" in calls[0][calls[0].index("-f") + 1]
+
+    answer["data"]["repository"]["object"]["statusCheckRollup"] = None
+    assert await gh.commit_checks("b" * 40) == {"commit": "a" * 40, "checks": []}
+    answer["data"]["repository"]["object"] = None
+    with pytest.raises(RuntimeError, match="gone isn't a commit"):
+        await gh.commit_checks("gone")
+
+
+async def test_recording_github_refuses_commit_checks(tmp_path):
+    from software_factory.replay import RecordingGitHub
+    gh = RecordingGitHub(tmp_path, tmp_path / "skipped.jsonl")
+    gh.binary = str(tmp_path / "no-gh")  # running it would fail
+    with pytest.raises(Refused, match="a replay doesn't read GitHub"):
+        await gh.commit_checks("main")
 
 
 def test_watch_interval_below_minimum_is_refused(sandbox, capsys):

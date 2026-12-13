@@ -136,6 +136,19 @@ class Sandbox:
         state.update(fields)
         self.gh_state.write_text(json.dumps(state))
 
+    def set_base_ci(self, plays: dict | None = None, **fields) -> None:
+        """How the fake gh plays a base commit's checks: `plays` is base_ci, {"<sha>" or "*": {"<job>": state}};
+        `fields` are base_ci_error, base_ci_pending or ci_from_base (see fake_bin/gh)."""
+        state = self.gh()
+        if plays is not None:
+            state["base_ci"] = plays
+        state.update(fields)
+        self.gh_state.write_text(json.dumps(state))
+
+    def base_sha(self) -> str:
+        """The base branch's commit on origin."""
+        return sh(self.origin, "git", "rev-parse", "main").strip()
+
     def set_issue_list_fails(self, flag: bool) -> None:
         """Make `gh issue list --state all` (the read of every issue) fail, and no other call."""
         state = self.gh()
@@ -200,6 +213,21 @@ class Sandbox:
         sh(self.repo, "git", "commit", "-q", "-m", f"base changes {path}")
         sh(self.repo, "git", "push", "-q", "origin", "HEAD:main")
         return sh(self.repo, "git", "rev-parse", "HEAD").strip()
+
+    def push_from_elsewhere(self, path: str, text: str, subject: str | None = None) -> str:
+        """Commit `path` with `text` on main in a second clone of origin and push it, leaving the repo's checkout
+        behind; returns the commit."""
+        clone = self.repo.parent / "elsewhere"
+        if not clone.exists():
+            sh(self.repo.parent, "git", "clone", "-q", str(self.origin), str(clone))
+            identify(clone)
+        sh(clone, "git", "pull", "-q", "--ff-only", "origin", "main")
+        (clone / path).parent.mkdir(parents=True, exist_ok=True)
+        (clone / path).write_text(text)
+        sh(clone, "git", "add", path)
+        sh(clone, "git", "commit", "-q", "-m", subject or f"elsewhere changes {path}")
+        sh(clone, "git", "push", "-q", "origin", "HEAD:main")
+        return sh(clone, "git", "rev-parse", "HEAD").strip()
 
     def factory(self, **overrides) -> Factory:
         cfg = config_mod.load(self.repo)

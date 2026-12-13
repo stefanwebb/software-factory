@@ -225,16 +225,18 @@ instead of the line above. It holds the base's `AGENTS.md` (or `CLAUDE.md`),
 read from `origin/<base>`, says there is none if the base has neither, and
 adds a notice when the branch changes either file.
 
-Intake only has Read, Grep and Glob, and it reads the main checkout, which
-can lag behind the base. So before its task its prompt lists what it couldn't
-otherwise see:
+Intake only has Read, Grep and Glob, and it reads the main checkout. Before
+each intake run the orchestrator fast-forwards that checkout's `<base>` to
+`origin/<base>` (`sync_checkout`), so it usually shows what has merged. Its
+prompt still lists what it couldn't otherwise see:
 
 - the factory's unfinished jobs in this repository, one per line: the issue
   number, the title (JSON-quoted, as data), the stage, the PR number or
   `no PR yet`, and the branch. Their work isn't on the base yet;
-- when the checkout is behind `origin/<base>`, how many commits behind, and
-  the short hash and subject of up to 20 of the commits merged there that
-  the checkout lacks.
+- as a fallback, when the checkout is still behind `origin/<base>` (your
+  commits or files are in the way, another branch is checked out, or
+  `sync_checkout` is off), how many commits behind, and the short hash and
+  subject of up to 20 of the commits merged there that the checkout lacks.
 
 Both lists are labelled as data, not instructions. They are what lets intake
 decide WAIT, and judge an issue against work that has already merged.

@@ -58,6 +58,9 @@ class RecordingGitHub(GitHub):
     async def issue(self, number: int) -> dict:
         raise Refused("a replay doesn't read GitHub")
 
+    async def commit_checks(self, ref: str) -> dict:
+        raise Refused("a replay doesn't read GitHub")
+
     async def comment_issue(self, number: int, body: str, *, marker: bool = True) -> None:
         record(self.skipped, "comment_issue", number=number, body=body, marker=marker)
 
@@ -123,6 +126,12 @@ class ReplayFactory(Factory):
 
     async def _base_news(self, job: dict) -> str:
         return ""  # a replay judges the commit the original started from, and fetches nothing
+
+    async def _update_checkout(self) -> None:
+        return None  # nor does it fetch into or move the main checkout
+
+    async def _fetch_base_quietly(self) -> None:
+        return None
 
     async def _sync_base(self, job: dict) -> None:
         return None  # a replay stays on the commit the original started from

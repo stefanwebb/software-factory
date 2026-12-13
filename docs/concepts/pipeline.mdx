@@ -102,8 +102,10 @@ A few more moves aren't drawn, to keep the diagram readable:
     before the `factory` label (and never edited) or in reply to a NEEDS-INFO question, quoted as data. (An issue whose
     body someone else edited after it was labelled isn't picked up until the label is re-applied.)
     Intake can only read files, so its prompt also lists what the checkout can't show: the factory's
-    unfinished jobs (issue number, title, stage, PR and branch), and, when the checkout is behind
-    `origin/<base>`, up to 20 of the commits merged there that the checkout lacks.
+    unfinished jobs (issue number, title, stage, PR and branch). Before intake runs, the orchestrator
+    fast-forwards the checkout's `<base>` to `origin/<base>` (`sync_checkout`). As a fallback, when the checkout
+    is still behind (your commits or files are in the way, another branch is checked out, or the setting is off),
+    the prompt also lists up to 20 of the commits merged there that the checkout lacks.
     It decides:
 
     - **ACCEPT**, possibly as a smaller first slice (`rescoped: true`). It writes the `scope` the spec writer will follow. Where the issue leaves a design or behaviour choice open, intake doesn't ask: it picks the most sensible reading and records each choice in `assumptions` (see [Intake settles open questions itself](#intake-settles-open-questions-itself)). The orchestrator comments on the issue, creates the worktree on branch `factory/<job>`, and picks reviewers from the risk and surfaces.
@@ -238,7 +240,10 @@ flowchart TD
     push --> ci{"the PR's checks<br/>on that commit"}
     ci -->|FAIL| rerun{"re-runs left<br/>on this commit?"}
     rerun -->|"yes: re-run the<br/>failed Actions jobs"| ci
-    rerun -->|no| fix
+    rerun -->|no| base{"every failed check<br/>fails on the base too?"}
+    base -->|"no, or the base's<br/>checks are unknown"| fix
+    base -->|yes| held["held: gives up its turn,<br/>keeps its place"]
+    held -->|"the base moved, or<br/>its checks pass"| turn
     ci -->|none, or not finished in time| human(["needs-human"])
     ci -->|PASS| moved{"base moved while<br/>the checks ran?"}
     moved -->|"yes (up to 3 syncs)"| sync
@@ -289,6 +294,33 @@ flowchart TD
     `<k>`. A failed commit status from another service, or a re-run request
     GitHub refuses, means no re-run: the failure goes to the merger at once.
   </Step>
+  <Step title="Hold while the base's own checks fail">
+    When the checks still fail, the orchestrator reads the checks of the base
+    commit the branch was just synced with, waiting up to `[ci] timeout` while
+    any of them is still running. If every failed check (matched by its exact
+    name, such as `CI / tests`) also fails on that base commit, the failure
+    isn't the branch's, and the job is **held**: it stays `merging` with the
+    phase `base`, gives up its turn and its slot so the jobs behind it (a fix
+    for the base, say) can merge, and keeps its place in the queue. No merger
+    runs and nothing waits on you. The first time a job is held, a
+    `### Factory: waiting for the base's checks` comment on its PR names the
+    base commit and its failing checks.
+
+    The held job looks again whenever the factory merges a job, and every
+    `[ci] poll` seconds, with no time limit. It tries again, from the top of
+    its turn, once the base branch on origin has a new commit, or once the held
+    checks pass on the held commit (re-run on GitHub). In that second case its
+    own head hasn't changed, so its failed Actions jobs are re-run once more,
+    outside `[ci] reruns`. Jobs that try again take their turns in the order
+    they arrived.
+
+    When only some of the failures are the base's, the merger runs as usual,
+    told which ones fail on the base too and to leave them alone. When the base
+    commit has no checks, its checks can't be read, or they are still running
+    after `[ci] timeout`, the failure goes to the merger as if the base hadn't
+    been looked at. This needs your checks to run on pushes to the base branch
+    too (see [Writing checks](/guides/writing-checks)).
+  </Step>
   <Step title="Check the base again">
     If the base moved while the checks ran, the orchestrator syncs and waits
     for the checks again, up to 3 syncs in one merge step. After that the job
@@ -320,6 +352,10 @@ builder's tools and sandbox profile: it can edit, commit and run
 - For failing checks, its task names `round-<N>/ci-<k>.md` (which checks
   failed) and `round-<N>/ci-<k>-failed.log` (the failed GitHub Actions jobs'
   output, the last 400 lines of each run). It finds the cause and fixes it.
+- A failure it can show also happens on `origin/<base>` isn't a reason for
+  BLOCKED: it leaves that failure alone, finishes its work (a conflict
+  resolution included), reports READY and names the failure in its log. If
+  the checks then fail only as the base's do, the job is held.
 
 When the merger finishes, the orchestrator runs the same branch checks as
 after a build round (job branch, clean tree, path rules, token), pushes,

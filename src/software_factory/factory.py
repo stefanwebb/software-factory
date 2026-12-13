@@ -31,7 +31,8 @@ from . import costs, deps, denials, followups, gitops, roles, verifications
 from .bus import Bus
 from .claude import SETTING_SOURCES, AgentError, RunOutcome, run_agent, view
 from .config import Config, check_watch_interval
-from .github import (CHANGED_HEADING, MARKER, QUESTION_HEADING, RUN_URL, GitHub, _time, after_marker, author_login, checks_verdict,
+from .github import (CHANGED_HEADING, MARKER, QUESTION_HEADING, RUN_URL, GitHub, _time, after_marker, author_login,
+                     base_failures, checks_verdict,
                      describe_feedback, is_factory_comment, issue_markdown, pr_feedback, pr_feedback_markdown,
                      replied_since_question, unapproved_edits)
 from .pathrules import escalated_paths, forbidden_changes, protected_changes
@@ -47,6 +48,7 @@ HOLD_KINDS = ("waiting", "approved", "not-queued")  # the `_blocker` kinds that 
 MAX_WAITS = 3  # times intake may put one job on hold before the factory asks a person instead
 BEHIND_SHOWN = 20  # commits the main checkout lacks that intake is told about
 SYNCED_KINDS = ("initial", "changes", "feedback")  # build rounds that start by merging the latest base
+ONCE_MORE = "once more, as the base's checks pass now"  # the re-run after a hold, outside `[ci] reruns`
 FAILED_LOG_LINES = 400  # of each failed check's output kept in round-N/ci-<k>-failed.log
 
 
@@ -102,10 +104,18 @@ class Factory:
         self.merge_queue: list[str] = []  # jobs at the merge step, in order of arrival; one merges at a time
         self.merge_holder: str | None = None  # the job whose turn it is
         self.merge_phase: str | None = None  # what the holder is doing: sync, checks, fix-conflict or fix-checks
+        self.merge_held: dict[str, dict] = {}  # job id -> its hold: it waits, in the queue, for the base's checks
+        self.base_checks: dict | None = None  # the base branch's checks at the last refresh; None: never read
         self._merge_changed = asyncio.Event()  # set (and replaced) whenever the queue or a job's stage changes
         self.lock = asyncio.Lock()
         self.filing = asyncio.Lock()  # one follow-up filed at a time, so none is filed twice
         self._background: set[asyncio.Task] = set()
+        self._checkout_lock = asyncio.Lock()  # one update of the main checkout at a time
+        self._intakes = 0  # intake runs reading the main checkout; no update starts while there are any
+        self._checkout_pending = False  # a trigger came during an intake run: update when the last one ends
+        self._checkout_blocked: str | None = None  # what the last "couldn't update the checkout" notice was about
+        self._restart_said = False
+        self.package_dir = Path(__file__).resolve().parent  # the code this server runs
         self.claude_bin = os.environ.get("FACTORY_CLAUDE") or config["claude"]["binary"]
         self.sandbox = Sandbox(config)
         self.gh.secrets = self.sandbox.secrets
@@ -132,7 +142,9 @@ class Factory:
         queue = self.config.labels["queue"]
         return {**job, "active": job["id"] in self.tasks, "totals": costs.totals(job),
                 "merge_position": self._merge_position(job["id"]),
-                "merge_phase": self.merge_phase if job["id"] == self.merge_holder else None,
+                "merge_phase": "base" if job["id"] in self.merge_held
+                               else self.merge_phase if job["id"] == self.merge_holder else None,
+                "merge_hold": self.merge_held.get(job["id"]),
                 "merge_waits_for": self._merge_waits_for(job),
                 "follow_ups": [{**f, "new_issue_url": followups.issue_link(job, f, queue)}
                                for f in job.get("follow_ups") or []]}
@@ -145,6 +157,7 @@ class Factory:
             "config": {k: self.config[k] for k in ("concurrency", "max_rounds", "base_branch", "auto_merge")}
                       | {"labels": self.config.labels, "sandbox": self.sandbox.enabled},
             "merge_queue": list(self.merge_queue),
+            "base_checks": self.base_checks,
             "jobs": [self.public(j) for j in jobs],
             "issues": self.issues,
             "issues_at": self.issues_at,
@@ -253,6 +266,26 @@ class Factory:
         self.dependencies = {"edges": [{"issue": a, "requires": n} for a, n in sorted(edges)], "cycles": found}
         self.issues_at = now()
         self._publish_issues()
+        await self._read_base_checks()
+        await self.sync_checkout()
+
+    async def _read_base_checks(self) -> None:
+        """Keep the base branch's own checks in `base_checks`, when the PR's checks are required. A failed read
+        keeps the last result, marked stale."""
+        if not self.config.ci["required"]:
+            return
+        branch = self.config.base
+        try:
+            data = await self.gh.commit_checks(branch)
+        except Exception:  # noqa: BLE001 - the refresh goes on; the page shows the last result as stale
+            if self.base_checks:
+                self.base_checks = {**self.base_checks, "stale": True}
+        else:
+            self.base_checks = {"branch": branch, "commit": data["commit"], "verdict": checks_verdict(data["checks"]),
+                                "failed": [{"name": c["name"], "url": c["url"]} for c in data["checks"]
+                                           if c["state"] == "fail"],
+                                "at": now(), "stale": False}
+        self.bus.publish({"type": "base_checks", "base_checks": self.base_checks})
 
     def _entry(self, number: int, title: str, url: str, author: str | None, job: dict | None) -> dict:
         """One issue of the queue. An issue whose job is on hold counts as queued again: `held` names that job."""
@@ -783,14 +816,99 @@ class Factory:
         except Exception as e:  # noqa: BLE001 - a stale PR description shouldn't stop the job
             self.notice(f"{job['id']}: couldn't update PR #{job['pr']}: {e}")
 
+    # ---- the main checkout ----------------------------------------------------
+
+    async def sync_checkout(self) -> None:
+        """After a merge and a queue refresh: fast-forward the main checkout's base branch, unless an update is
+        already running, or intake is reading the checkout (then it runs when the last intake run ends)."""
+        try:
+            if not self.config.sync_checkout or self._checkout_lock.locked():
+                return
+        except Exception as e:  # noqa: BLE001 - a bad setting is the config check's to report
+            log.warning("%s: not updating the checkout: %s", self.name, e)
+            return
+        if self._intakes:
+            self._checkout_pending = True
+            return
+        async with self._checkout_lock:
+            await self._update_checkout()
+
+    @contextlib.asynccontextmanager
+    async def _intake_checkout(self):
+        """Around an intake run: bring the checkout up to date first (only fetch when the setting is off, or
+        another intake run is reading it), and hold off updates until the run ends."""
+        async with self._checkout_lock:
+            try:
+                sync = self.config.sync_checkout
+            except Exception:  # noqa: BLE001 - a bad setting is the config check's to report
+                sync = False
+            if sync and not self._intakes:
+                await self._update_checkout()
+            else:
+                await self._fetch_base_quietly()
+            self._intakes += 1
+        try:
+            yield
+        finally:
+            self._intakes -= 1
+            if not self._intakes and self._checkout_pending:
+                self._checkout_pending = False
+                task = asyncio.get_running_loop().create_task(self.sync_checkout())
+                self._background.add(task)
+                task.add_done_callback(self._background.discard)
+
+    async def _fetch_base_quietly(self) -> None:
+        try:
+            await gitops.git(self.paths.repo, "fetch", "origin", self.config.base)
+        except Exception:  # noqa: BLE001 - offline, or no such ref: intake judges from what is here
+            pass
+
+    async def _update_checkout(self) -> None:
+        """Fast-forward the main checkout's base branch, and say once what the operator must fix if they must."""
+        base = self.config.base
+        try:
+            res = await gitops.update_checkout(self.paths.repo, base)
+        except Exception as e:  # noqa: BLE001 - the checkout is the operator's; nothing may fail over it
+            log.warning("%s: couldn't update the checkout's %s: %s", self.name, base, e)
+            return
+        if res.outcome in ("updated", "current"):
+            self._checkout_blocked = None
+        if res.outcome == "updated":
+            log.info("%s: fast-forwarded %s %s..%s (%d commit%s)", self.name, base, res.old[:7], res.new[:7],
+                     res.count, "" if res.count == 1 else "s")
+            package = self.package_dir.resolve()
+            if not self._restart_said and any((self.paths.repo / p).resolve().is_relative_to(package)
+                                              for p in res.changed):
+                self._restart_said = True
+                self.notice(f"{self.name}: the checkout now has newer factory code than this server is running. "
+                            "Restart it (`factory serve`) to run the new code.", level="info")
+        elif res.outcome in ("local-commits", "files-in-way"):
+            key = res.outcome + ("\0" + "\0".join(sorted(res.files)) if res.files else "")
+            if key == self._checkout_blocked:
+                return
+            self._checkout_blocked = key
+            behind = f"{res.behind} commit{'' if res.behind == 1 else 's'} behind origin/{base}"
+            if res.outcome == "local-commits":
+                self.notice(f"{self.name}: couldn't update the checkout: its {base} has commits that origin/{base} "
+                            f"lacks, and it is {behind}. Pull or rebase {base} yourself.")
+            else:
+                self.notice(f"{self.name}: couldn't update the checkout: its {base} is {behind}, and these "
+                            f"uncommitted or untracked files are in the way: {', '.join(res.files)}. Commit, "
+                            "stash or move those files.")
+        elif res.outcome == "failed":
+            log.info("%s: didn't update the checkout's %s: %s", self.name, base, res.detail)
+        else:
+            log.debug("%s: checkout's %s not updated: %s", self.name, base, res.outcome)
+
     # ---- the steps ------------------------------------------------------------
 
     async def _intake(self, job: dict) -> None:
         task = "Task: decide whether the factory should build this issue, and at what scope."
         if note := job.get("intake_note"):
             task += "\n" + note
-        out = await self._agent(job, "intake", "intake", self.config.model("intake"),
-                                await self._intake_context(job) + task, cwd=self.paths.repo)
+        async with self._intake_checkout():
+            out = await self._agent(job, "intake", "intake", self.config.model("intake"),
+                                    await self._intake_context(job) + task, cwd=self.paths.repo)
         job["intake_note"] = None  # said once; a run that failed and is resumed says it again
         (self.job_dir(job) / "intake.md").write_text(roles.intake_md(out))
         job["intake"] = {k: out[k] for k in ("decision", "risk", "surfaces", "rescoped")}
@@ -834,7 +952,6 @@ class Factory:
     async def _base_news(self, job: dict) -> str:
         """Commits on the base that the main checkout, which intake reads, doesn't have yet (a replay has none)."""
         try:
-            await gitops.git(self.paths.repo, "fetch", "origin", job["base"])
             out = await gitops.git(self.paths.repo, "log", "--format=%h %s", f"HEAD..origin/{job['base']}")
         except Exception:  # noqa: BLE001 - offline, or no such ref: intake judges from what is here
             return ""
@@ -1186,26 +1303,122 @@ class Factory:
         return None
 
     def _merge_next(self) -> str | None:
-        """Whose turn is next: the earliest arrival that no unmerged prerequisite holds back."""
-        return next((j for j in self.merge_queue if self._merge_blocker(self.store.jobs[j]) is None), None)
+        """Whose turn is next: the earliest arrival that isn't held for the base's checks and that no unmerged
+        prerequisite holds back."""
+        return next((j for j in self.merge_queue if j not in self.merge_held
+                     and self._merge_blocker(self.store.jobs[j]) is None), None)
 
     async def _merge(self, job: dict) -> None:
-        """The merge step. Jobs merge one at a time, so each is checked against the base as the last one left it."""
+        """The merge step. Jobs merge one at a time, so each is checked against the base as the last one left it.
+
+        A job whose checks fail only where the base's own checks fail too is held: it gives up its turn, keeps
+        its place in the queue, and tries again once the base has moved or those checks pass on it."""
         if job["id"] not in self.merge_queue:
             self.merge_queue.append(job["id"])
+        # Carried across holds: merger turns used, re-runs per head, and whether to re-run once more (`_held`).
+        progress = {"fixes": 0, "reruns": {}, "rerun_once": False}
         try:
-            if await self._merge_turn(job):
+            while await self._merge_turn(job):
                 self.merge_holder = job["id"]
                 self.merge_phase = "sync"
                 self.save(job)
-                await self._merge_now(job)
+                hold = await self._merge_now(job, progress)
+                if hold is None:
+                    return
+                self.merge_holder = self.merge_phase = None
+                self.merge_held[job["id"]] = hold
+                self._merge_wake()
+                self.note(job, f"held: {hold['base']} fails {', '.join(c['name'] for c in hold['checks'])} on "
+                               f"{hold['commit'][:7]} too; waiting for the base's checks")
+                await self._hold_comment(job, hold)
+                progress["rerun_once"] = await self._held(job, hold)
+                self.merge_held.pop(job["id"], None)
+                self.save(job)
         finally:
+            self.merge_held.pop(job["id"], None)
             if self.merge_holder == job["id"]:
                 self.merge_holder = None
                 self.merge_phase = None
             if job["id"] in self.merge_queue:
                 self.merge_queue.remove(job["id"])
             self._merge_wake()
+
+    async def _hold_comment(self, job: dict, hold: dict) -> None:
+        """Say on the PR, the first time the job is ever held, that it waits for the base's checks."""
+        if job.get("base_hold_commented"):
+            return
+        checks = "\n".join(f"- [{c['name']}]({c['url']})" if c["url"] else f"- {c['name']}" for c in hold["checks"])
+        try:
+            await self.gh.comment_pr(job["pr"], (
+                f"### Factory: waiting for the base's checks\n\nThis PR's checks fail, and these fail on the base "
+                f"branch {hold['base']} itself, at {hold['commit']}:\n\n{checks}\n\nThe failures aren't this PR's. "
+                f"The factory merges this PR once they pass on {hold['base']}."))
+        except Exception as e:  # noqa: BLE001 - the hold goes on without the comment
+            self.notice(f"{job['id']}: couldn't comment on PR #{job['pr']}: {e}")
+            return
+        job["base_hold_commented"] = True
+        self.save(job)
+
+    async def _held(self, job: dict, hold: dict) -> bool:
+        """Wait while the job is held, looking again whenever the merge queue changes and every `[ci] poll`
+        seconds. Returns once the base on origin has moved past the held commit (False), or the held checks
+        pass on it (True: the PR's own failed checks still show the old result, so they are re-run once more)."""
+        worktree, base, commit = Path(job["worktree"]), hold["base"], hold["commit"]
+        names = [c["name"] for c in hold["checks"]]
+        while True:
+            changed = self._merge_changed
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(changed.wait(), self.config.ci["poll"])
+            if job["id"] not in self.merge_held:  # another held job saw the base move and let this one go too
+                return False
+            try:
+                current = await gitops.fetch_base(worktree, base)
+                if current != commit:
+                    self._release_moved(base, current)
+                    return False
+                data = await self.gh.commit_checks(commit)
+            except Exception:  # noqa: BLE001 - a failed look is ignored until the next one
+                continue
+            states = {c["name"]: c["state"] for c in data["checks"]}
+            if all(states.get(n) in ("pass", "skip") for n in names):
+                self.note(job, f"trying again: {', '.join(names)} now pass on {commit[:7]}")
+                return True
+
+    def _release_moved(self, base: str, current: str) -> None:
+        """Let every job held on an older commit of `base` try again, all at once, so they take their turns in
+        the order they arrived rather than the order their looks ended."""
+        for job_id, hold in list(self.merge_held.items()):
+            if hold["base"] == base and hold["commit"] != current:
+                del self.merge_held[job_id]
+                self.note(self.store.jobs[job_id], f"trying again: {base} moved to {current[:7]}")
+        self._merge_wake()
+
+    async def _base_decision(self, job: dict, commit: str, failed: list[str]) -> dict | None:
+        """What the base commit `commit`'s own checks say about the PR's `failed` checks: None when nothing is
+        known (no checks, the read failed, or they were still running at `[ci] timeout`) or none of them fails
+        there too; else {on_base, own, checks}, `checks` being the base's {name, url} for `on_base`."""
+        cfg, base = self.config.ci, job["base"]
+        started = time.monotonic()
+        while True:
+            try:
+                data = await self.gh.commit_checks(commit)
+            except Exception as e:  # noqa: BLE001 - unknown: the merge step goes on as without the base's checks
+                self.note(job, f"couldn't read {base}'s checks on {commit[:7]}: "
+                               f"{redact(str(e), self.sandbox.secrets())[:300]}")
+                return None
+            verdict = checks_verdict(data["checks"])
+            if verdict != "PENDING":
+                break
+            if time.monotonic() - started >= cfg["timeout"]:
+                return None
+            await asyncio.sleep(cfg["poll"])
+        if verdict == "NONE":
+            return None
+        on_base, own = base_failures(failed, data["checks"])
+        if not on_base:
+            return None
+        urls = {c["name"]: c["url"] for c in data["checks"] if c["state"] == "fail"}
+        return {"on_base": on_base, "own": own, "checks": [{"name": n, "url": urls[n]} for n in on_base]}
 
     async def _merge_turn(self, job: dict) -> bool:
         """Wait until it is this job's turn to merge. False when it was set aside instead: the job its issue
@@ -1239,12 +1452,13 @@ class Factory:
         self.note(job, f"approved; merges after #{n}, whose job is {state}")
         await self._update_pr(job)
 
-    async def _merge_now(self, job: dict) -> None:
+    async def _merge_now(self, job: dict, progress: dict) -> dict | None:
         """This job's turn: bring the branch up to date, wait for the PR's checks, and merge. A conflict or a
-        failing check goes to the merger agent, at most `[merge] fix_attempts` times, then to a human."""
+        failing check goes to the merger agent, at most `[merge] fix_attempts` times, then to a human. Returns
+        the job's hold when every failed check fails on the base commit too; None when the turn is over."""
         worktree, base = Path(job["worktree"]), job["base"]
-        fixes = moved = 0
-        reruns: dict[str, int] = {}  # head commit -> how many times its failed checks were re-run
+        moved = 0
+        reruns: dict[str, int] = progress["reruns"]  # head commit -> how many times its failed checks were re-run
         while True:
             self._merge_phase_is(job, "sync")
             if (await self.gh.pr(job["pr"]))["state"] == "MERGED":
@@ -1265,9 +1479,16 @@ class Factory:
                 head = await gitops.head(worktree)
                 if self.config.ci["required"]:
                     self._merge_phase_is(job, "checks")
-                    checks = await self._ci(job, head, new=head != before, rerun=self._rerun_slot(reruns, head))
+                    # After a hold ended by the base's checks passing on the same commit, the PR's checks on an
+                    # unchanged head still show the old failure: they are re-run once, outside `[ci] reruns`.
+                    once, progress["rerun_once"] = progress["rerun_once"], False
+                    checks = await self._ci(job, head, new=head != before,
+                                            rerun=ONCE_MORE if once else self._rerun_slot(reruns, head))
                     while checks["verdict"] == "FAIL" and checks["rerun"]:
-                        reruns[head] = reruns.get(head, 0) + 1
+                        if once:
+                            once = False
+                        else:
+                            reruns[head] = reruns.get(head, 0) + 1
                         checks = await self._ci(job, head, new=False, stale=checks["stale"],
                                                 rerun=self._rerun_slot(reruns, head))
                 else:
@@ -1313,18 +1534,23 @@ class Factory:
                     continue
                 problem = {"kind": "ci", "head": head, "file": checks["file"], "log": checks["log"],
                            "failed": checks["failed"]}
-            limit = self.config.merge_fix_attempts
+                on_base = await self._base_decision(job, synced_base, checks["failed"])
+                if on_base and not on_base["own"]:
+                    return {"base": base, "commit": synced_base, "checks": on_base["checks"], "since": now()}
+                if on_base:
+                    problem["on_base"], problem["base_commit"] = on_base["on_base"], synced_base
+            limit, fixes = self.config.merge_fix_attempts, progress["fixes"]
             if fixes >= limit:
                 tried = (f"The merger agent had {fixes} attempt{'s' if fixes != 1 else ''} at this merge "
                          "(`[merge] fix_attempts`) and the problem remains." if limit
                          else "The merger agent is off (`[merge] fix_attempts = 0`).")
                 self._escalate(job, self._merge_problem(job, problem) + "\n\n" + tried)
                 await self._to_needs_human(job, "merge-unfixed")
-                return
-            fixes += 1
+                return None
+            fixes = progress["fixes"] = fixes + 1
             self._merge_phase_is(job, "fix-conflict" if problem["kind"] == "conflict" else "fix-checks")
             if not await self._merger(job, problem, fixes):
-                return
+                return None
 
     async def _feedback_before_merge(self, job: dict) -> bool:
         """Whether the operator wrote on the PR since the last round: that starts a build round instead of a merge."""
@@ -1355,12 +1581,17 @@ class Factory:
                     f"in:\n{paths}\nRun `git merge origin/{base}` (the ref is already fetched; you can't reach "
                     "GitHub). Resolve every conflict so that both this job's change and the base's changes "
                     "survive, test what you merged, then commit the merge (e.g. `git commit --no-edit`) and leave "
-                    "a clean tree. If the two sides can't both be kept without a human decision, report BLOCKED.")
+                    "a clean tree. If the two sides can't both be kept without a human decision, report BLOCKED. "
+                    f"A check that also fails on origin/{base} isn't a reason for BLOCKED: leave that failure alone, "
+                    "finish and commit the merge, report READY and name the failure in your log.")
         log = f" and {rd}/{problem['log']} (the failed checks' output)" if problem["log"] else ""
+        on_base = (f" These also fail on origin/{base} itself, at {problem['base_commit'][:7]}: "
+                   f"{', '.join(problem['on_base'])}. They aren't this branch's to fix: leave them alone, fix the "
+                   "rest, and name them in your log." if problem.get("on_base") else "")
         return (f"Merge fix {attempt}: PR #{job['pr']} is approved and its branch has the latest origin/{base} "
                 f"merged in, but these checks failed on GitHub: {', '.join(problem['failed'])}. Read "
-                f"{rd}/{problem['file']}{log} in the job folder, find the cause, fix it, and commit. If the "
-                "failure isn't caused by this branch, or fixing it needs a human decision, report BLOCKED.")
+                f"{rd}/{problem['file']}{log} in the job folder, find the cause, fix it, and commit.{on_base} If "
+                "fixing it needs a human decision, report BLOCKED.")
 
     async def _merger(self, job: dict, problem: dict, attempt: int) -> bool:
         """One merger turn at a conflict or failing checks. False when the job went to a human instead."""
@@ -1399,13 +1630,13 @@ class Factory:
             self.notice(f"{job['id']}: couldn't comment on PR #{job['pr']}: {e}")
         return True
 
-    def _rerun_slot(self, reruns: dict[str, int], head: str) -> tuple[int, int] | None:
-        """(n, limit) when a FAIL on `head` may be re-run for the n-th time (`[ci] reruns`), else None."""
+    def _rerun_slot(self, reruns: dict[str, int], head: str) -> str | None:
+        """"<n> of <limit>" when a FAIL on `head` may be re-run for the n-th time (`[ci] reruns`), else None."""
         limit = self.config.ci["reruns"]
-        return (reruns.get(head, 0) + 1, limit) if reruns.get(head, 0) < limit else None
+        return f"{reruns.get(head, 0) + 1} of {limit}" if reruns.get(head, 0) < limit else None
 
     async def _ci(self, job: dict, head: str, new: bool = True, stale: Iterable[tuple[str, str | None]] = (),
-                  rerun: tuple[int, int] | None = None) -> dict:
+                  rerun: str | None = None) -> dict:
         """Wait for the PR's checks on `head`, and write what they said to round-N/ci-<k>.md.
 
         Returns {verdict, file, log, failed, missing, rerun, stale}: verdict is PASS, FAIL, NONE (no check appeared
@@ -1415,8 +1646,8 @@ class Factory:
         once every check named in `[ci] wait_for` has reported; without names, only `[ci] settle` seconds after
         a `new` commit was pushed. `missing` lists the named checks that never reported.
 
-        With `rerun` = (n, limit), a FAIL whose failed checks are all GitHub Actions jobs has them re-run
-        (`rerun` is then True), and `stale` gives their (name, link) pairs. The wait after a re-run is given
+        With `rerun` (a label such as "1 of 2": `_rerun_slot`), a FAIL whose failed checks are all GitHub Actions
+        jobs has them re-run (`rerun` is then True), and `stale` gives their (name, link) pairs. The wait after a re-run is given
         those pairs: a failed check that still has one of them is the old result, so it counts as unfinished."""
         cfg = self.config.ci
         stale = set(stale)
@@ -1464,7 +1695,7 @@ class Factory:
             line = f"checks {verdict} on {head[:7]}" + (f": {', '.join(c['name'] for c in failed)}" if failed else "")
             section, rerun_pairs = None, []
             if verdict == "FAIL" and rerun:
-                said, section, rerun_pairs = await self._rerun_failed(failed, *rerun)
+                said, section, rerun_pairs = await self._rerun_failed(failed, rerun)
                 line += "; " + said
                 emit({"type": "note", "text": line})
             (rd / f"ci-{k}.md").write_text(roles.ci_md(verdict, head, checks, seconds, log,
@@ -1486,8 +1717,7 @@ class Factory:
             self.save(job)
             self.bus.publish({"type": "run", "job": job["id"], "run": run})
 
-    async def _rerun_failed(self, failed: list[dict], n: int, limit: int
-                            ) -> tuple[str, str, list[tuple[str, str | None]]]:
+    async def _rerun_failed(self, failed: list[dict], label: str) -> tuple[str, str, list[tuple[str, str | None]]]:
         """Re-run the failed checks' Actions jobs, when every one of them is an Actions job. Returns what to add to
         the activity line, the `## Re-run` section of ci-<k>.md, and the (name, link) pairs re-run (empty when
         nothing was)."""
@@ -1506,8 +1736,8 @@ class Factory:
                 said = f"couldn't re-run the failed jobs: {redact(str(e), self.sandbox.secrets())}"
                 return said, f"The factory {said}", []
         named = f"Actions run{'s' if len(runs) > 1 else ''} {', '.join(runs)}"
-        return (f"re-running the failed jobs ({n} of {limit})",
-                f"The failed jobs were re-run ({n} of {limit}): {named}. Their result is in the next ci file.",
+        return (f"re-running the failed jobs ({label})",
+                f"The failed jobs were re-run ({label}): {named}. Their result is in the next ci file.",
                 [(c["name"], c.get("url")) for c in failed])
 
     async def _failed_logs(self, failed: list[dict]) -> str:
@@ -1578,6 +1808,7 @@ class Factory:
                 move(other, "merging")
                 self.note(other, f"#{job['issue']} is merged; merging PR #{other['pr']}")
                 self._start(other)
+        await self.sync_checkout()
 
     async def _mark_closed(self, job: dict) -> None:
         """The PR was closed on GitHub without merging: the job ends as rejected."""
@@ -1807,9 +2038,17 @@ class Factory:
                 raise Refused(f"follow-up {fid} was already filed as issue #{item['issue']}")
             if item["status"] != "open":
                 raise Refused(f"follow-up {fid} is {item['status']}, not open; restore it first")
+            title = item["title"][:followups.MAX_TITLE]
             try:
-                created = await self.gh.create_issue(item["title"][:followups.MAX_TITLE],
-                                                     followups.issue_body(job, item), self.config.labels["queue"])
+                queued = await self.gh.list_issues(self.config.labels["queue"])
+            except Exception as e:  # noqa: BLE001 - shown to the operator; nothing was recorded
+                raise Refused("Couldn't check GitHub for an issue already filed from this suggestion, "
+                              f"so nothing was filed; try again: {e}") from e
+            if duplicate := followups.filed_already(title, queued):
+                raise Refused(f"Issue #{duplicate['number']} is already queued with this title and came from a "
+                              "suggested follow-up; if it is this suggestion, dismiss the card instead of filing it again.")
+            try:
+                created = await self.gh.create_issue(title, followups.issue_body(job, item), self.config.labels["queue"])
             except Exception as e:  # noqa: BLE001 - shown to the operator; nothing was recorded
                 raise Refused(f"Couldn't create the issue on GitHub: {e}") from e
             number = created["number"]

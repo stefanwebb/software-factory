@@ -8,7 +8,9 @@ on the board is the human step, and the server then creates the issue with the
 queue label (Factory.file_follow_up). Open issue instead opens GitHub's
 new-issue page pre-filled (issue_link), for the operator to edit and submit.
 Both bodies start with FOLLOW_UP_MARKER, so intake treats the issue as
-agent-written and untrusted.
+agent-written and untrusted. File issue refuses when an open queued issue
+already has the same normalised title and the marker (filed_already), such as
+one the operator submitted through Open issue.
 
 Repeats are kept out twice: agents are shown existing suggestion and issue
 titles as quoted data (prompt_block), and `record` drops any item whose
@@ -47,6 +49,14 @@ def normalise(title: str) -> str:
     while text and (text[-1].isspace() or unicodedata.category(text[-1]).startswith("P")):
         text = text[:-1]
     return text
+
+
+def filed_already(title: str, issues: list[dict]) -> dict | None:
+    """The first of `issues` that looks like this suggestion already filed: the same normalised title, and a body
+    carrying FOLLOW_UP_MARKER."""
+    key = normalise(title)
+    return next((i for i in issues if normalise(i.get("title") or "") == key
+                 and FOLLOW_UP_MARKER in (i.get("body") or "")), None)
 
 
 def counted_issues(issues: list[dict]) -> list[dict]:

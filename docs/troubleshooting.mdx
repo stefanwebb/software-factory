@@ -39,9 +39,14 @@ run's console, and the files in `factory/jobs/<job>/`.
   </Accordion>
   <Accordion title="The PR's checks fail on every job, even trivial ones">
     Look at the workflow's last run on your base branch (`gh run list --branch main`).
-    It must pass there. A failure that isn't caused by the job's branch isn't
-    the merger's to fix: its prompt tells it to report BLOCKED, and the job
-    then goes to `needs-human`.
+    It must pass there. When the base's own checks fail the same way as a
+    job's, the merge step holds the job instead of running the merger: its
+    card reads "Waiting for main's checks", and it merges by itself once a new
+    commit lands on the base or those checks pass there when re-run. Jobs
+    behind it keep merging, so a fix for the base can land through the factory.
+    The factory can only tell this if your workflow also runs on pushes to the
+    base branch; without checks there, such a job goes to the merger and then to
+    `needs-human`.
   </Accordion>
 </AccordionGroup>
 
@@ -101,10 +106,13 @@ Each run's exact profile is in `factory/jobs/<job>/sandbox/<run>.json`.
     build round, fix the branch yourself, or reject the job.
   </Accordion>
   <Accordion title="“The merger is blocked” or “The merger's work can't be pushed”">
-    The merger couldn't keep both sides of a conflict, found a failure the
-    branch didn't cause, or left the branch in a state the factory won't push
-    twice (wrong branch, dirty tree, a protected or forbidden path). Its
-    reason is in the banner and in `round-N/merge-fix-<k>.md`.
+    The merger couldn't keep both sides of a conflict, needed a human
+    decision, or left the branch in a state the factory won't push twice
+    (wrong branch, dirty tree, a protected or forbidden path). Its reason is
+    in the banner and in `round-N/merge-fix-<k>.md`. A failure that also
+    happens on the base isn't a reason for BLOCKED: the merger leaves it alone
+    and reports READY, and if the checks then fail only as the base's do, the
+    job is held until the base's checks pass (see above).
   </Accordion>
   <Accordion title="“The base branch main kept moving”">
     The base changed while the checks ran, 3 times in a row, so the factory
@@ -185,6 +193,24 @@ Each run's exact profile is in `factory/jobs/<job>/sandbox/<run>.json`.
     Every denial is listed on the run. If they're legitimate commands, pre-approve them
     with `builder_bash` or `extra_tools`, or use `auto` mode. If they're not, the
     agent is doing something it shouldn't, so read its console.
+  </Accordion>
+  <Accordion title="“couldn't update the checkout”">
+    The factory brings your checkout's `<base>` branch up to `origin/<base>` after a merge, on each queue
+    refresh and before intake, by fast-forward only (`sync_checkout`). It never commits, resets, stashes or
+    switches branch for you, so it stops when something of yours is in the way, and says so once per reason:
+
+    - **commits that `origin/<base>` lacks**: your local `<base>` has commits of its own. Pull or rebase it
+      yourself.
+    - **files in the way**: uncommitted or untracked files that the incoming commits change. Commit, stash or move
+      them.
+
+    Until then intake is told which commits its checkout lacks. The next update after you've fixed it goes
+    through without asking.
+  </Accordion>
+  <Accordion title="“the checkout now has newer factory code than this server is running”">
+    An update of the checkout changed the files the running server was loaded from (this happens when the
+    factory builds itself). The server keeps running the old code until you restart it: stop `factory serve` and
+    start it again. It says this once per server process.
   </Accordion>
 </AccordionGroup>
 

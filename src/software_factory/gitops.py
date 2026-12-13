@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .proc import CommandError, run
@@ -146,3 +146,76 @@ async def commits_containing(worktree: Path, base_ref: str, secrets: list[str]) 
     out = await git(worktree, "grep", "-F", "-l", *args, *revs, "--", check=False)
     hits.update(line.split(":", 1)[0] for line in out.splitlines() if ":" in line)
     return sorted(hits)
+
+
+@dataclass
+class CheckoutUpdate:
+    """What `update_checkout` did to the main checkout's base branch."""
+    outcome: str  # updated, current, no-branch, local-commits, files-in-way, busy, offline or failed
+    old: str | None = None
+    new: str | None = None
+    behind: int = 0  # commits the local base lacks (local-commits, files-in-way)
+    count: int = 0  # commits the update moved the base by
+    files: list[str] = field(default_factory=list)  # the files in the way, as git names them
+    changed: list[str] = field(default_factory=list)  # repo-relative paths the update changed
+    detail: str = ""  # git's output, for failed
+
+
+IN_PROGRESS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "index.lock")
+
+
+async def operation_in_progress(repo: Path) -> bool:
+    """Whether a merge, rebase, cherry-pick or bisect is under way in the checkout, or its index is locked."""
+    out = await git(repo, "rev-parse", *(a for name in IN_PROGRESS for a in ("--git-path", name)))
+    return any((repo / line).exists() for line in out.splitlines() if line.strip())
+
+
+def _files_in_way(output: str) -> list[str]:
+    """The tab-indented paths of git's "would be overwritten" lists, in git's order."""
+    files, listing = [], False
+    for line in output.splitlines():
+        if "would be overwritten" in line:
+            listing = True
+        elif listing and line.startswith("\t"):
+            files.append(line.strip())
+        else:
+            listing = False
+    return files
+
+
+async def update_checkout(repo: Path, base: str) -> CheckoutUpdate:
+    """Bring the checkout's local `base` branch up to origin's, by fast-forward only. It never makes a merge
+    commit, resets, stashes, switches or creates a branch: anything in the way is reported instead."""
+    try:
+        await git(repo, "fetch", "origin", base)
+    except CommandError as e:
+        return CheckoutUpdate("offline", detail=e.output)
+    local = (await run(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{base}"], repo,
+                       check=False)).stdout.strip()
+    if not local:
+        return CheckoutUpdate("no-branch")
+    if await operation_in_progress(repo):
+        return CheckoutUpdate("busy")
+    remote = await rev_parse(repo, f"refs/remotes/origin/{base}")
+    if local == remote:
+        return CheckoutUpdate("current", old=local, new=local)
+    behind = int((await git(repo, "rev-list", "--count", f"{local}..{remote}")).strip())
+    if (await run(["git", "merge-base", "--is-ancestor", local, remote], repo, check=False)).code != 0:
+        return CheckoutUpdate("local-commits", old=local, new=remote, behind=behind)
+    if await current_branch(repo) == base:
+        res = await run(["git", "merge", "--ff-only", remote], repo, check=False, env={"LC_ALL": "C"})
+        if res.code != 0:
+            output = (res.stderr + res.stdout).strip()
+            if files := _files_in_way(output):
+                return CheckoutUpdate("files-in-way", old=local, new=remote, behind=behind, files=files)
+            return CheckoutUpdate("failed", old=local, new=remote, behind=behind, detail=output)
+    else:
+        # No `+`: git refuses anything but a fast-forward, and a branch checked out in another worktree.
+        res = await run(["git", "fetch", "origin", f"{base}:{base}"], repo, check=False)
+        if res.code != 0:
+            return CheckoutUpdate("failed", old=local, new=remote, behind=behind,
+                                  detail=(res.stderr + res.stdout).strip())
+    new = await rev_parse(repo, f"refs/heads/{base}")
+    changed = [p for p in (await git(repo, "diff", "--name-only", "-z", local, new)).split("\0") if p]
+    count = int((await git(repo, "rev-list", "--count", f"{local}..{new}")).strip())
+    return CheckoutUpdate("updated", old=local, new=new, count=count, changed=changed)

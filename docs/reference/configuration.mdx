@@ -22,6 +22,14 @@ so jobs can't change it.
 <ParamField path="base_branch" type="string" default="detected">
   The branch every job starts from and its PR targets. `factory init` detects it.
 </ParamField>
+<ParamField path="sync_checkout" type="boolean" default="true">
+  When true, the factory brings your checkout's local `base_branch` up to `origin/<base>` after a merge, on each
+  queue refresh and before each intake run, by fast-forward only. With `base_branch` checked out it runs
+  `git merge --ff-only`, leaving uncommitted and untracked files as they are; on another branch it moves only the
+  branch's ref. It never makes a merge commit, rebases, resets, stashes, switches branch or pushes there. When your
+  own commits or files are in the way it shows a notice once and leaves the checkout alone. When false, it only
+  fetches before intake, and intake's prompt lists the commits the checkout lacks.
+</ParamField>
 <ParamField path="merge_method" type="string" default="squash">
   How PRs are merged: `merge`, `squash` or `rebase`.
 </ParamField>

@@ -299,7 +299,7 @@ async def test_filing_while_auto_refresh_is_off_starts_nothing(sandbox):
     await settle(f)
     n = job["follow_ups"][0]["issue"]
     assert n and str(n) in sandbox.gh()["issues"] and f.store.by_issue(n) is None
-    assert [c[:2] for c in sandbox.gh_calls()[before:]] == [["issue", "create"]]
+    assert [c[:2] for c in sandbox.gh_calls()[before:]] == [["issue", "list"], ["issue", "create"]]
     assert f.auto_checked_at is None and list(f.store.jobs) == [job["id"]]
 
 
@@ -432,6 +432,69 @@ async def test_file_issue_refused_when_github_fails(sandbox):
     item = g.store.get(job["id"])["follow_ups"][0]
     assert item["status"] == "open" and "issue" not in item
     assert set(sandbox.gh()["issues"]) == {"60"} and list(g.store.jobs) == [job["id"]]
+
+
+async def test_file_issue_refused_when_the_suggestion_is_already_queued(sandbox):
+    _, job = await suggested(sandbox, "Add retries")
+    fid = job["follow_ups"][0]["id"]
+    sandbox.add_issue(61, "add retries.", labels=("factory",), body=f"{FOLLOW_UP_MARKER}\nA suggestion.")
+    g = sandbox.factory()
+    folder = g.job_dir(job)
+    before = (folder / "job.json").read_text(), (folder / "follow-ups.md").read_text()
+    with TestClient(create_app(g), base_url="http://localhost:8765") as client:
+        res = client.post(filing(job, fid), json={})
+        assert res.status_code == 409
+        assert "#61" in res.json()["error"] and "dismiss" in res.json()["error"]
+    assert not creates(sandbox)
+    assert ((folder / "job.json").read_text(), (folder / "follow-ups.md").read_text()) == before
+    item = g.store.get(job["id"])["follow_ups"][0]
+    assert item["status"] == "open" and "issue" not in item
+
+
+async def test_file_issue_ignores_a_same_title_issue_without_the_marker(sandbox):
+    _, job = await suggested(sandbox, "Add retries")
+    fid = job["follow_ups"][0]["id"]
+    sandbox.add_issue(61, "Add retries", labels=("factory",), body="Please add retries.")
+    g = sandbox.factory()
+    with TestClient(create_app(g), base_url="http://localhost:8765") as client:
+        res = client.post(filing(job, fid), json={})
+        assert res.status_code == 200, res.text
+    await settle(g)
+    assert len(creates(sandbox)) == 1
+    assert g.store.get(job["id"])["follow_ups"][0]["status"] == "filed"
+
+
+async def test_file_issue_ignores_a_marked_issue_with_another_title(sandbox):
+    _, job = await suggested(sandbox, "Add retries")
+    fid = job["follow_ups"][0]["id"]
+    sandbox.add_issue(61, "Add retries to the merge step", labels=("factory",), body=f"{FOLLOW_UP_MARKER}\nA suggestion.")
+    g = sandbox.factory()
+    with TestClient(create_app(g), base_url="http://localhost:8765") as client:
+        res = client.post(filing(job, fid), json={})
+        assert res.status_code == 200, res.text
+    await settle(g)
+    assert len(creates(sandbox)) == 1
+    assert g.store.get(job["id"])["follow_ups"][0]["status"] == "filed"
+
+
+async def test_file_issue_refused_when_the_duplicate_check_cant_read_github(sandbox):
+    _, job = await suggested(sandbox, "Add retries")
+    fid = job["follow_ups"][0]["id"]
+    state = sandbox.gh()
+    state["queue_list_fails"] = True
+    sandbox.gh_state.write_text(json.dumps(state))
+    g = sandbox.factory()
+    folder = g.job_dir(job)
+    before = (folder / "job.json").read_text(), (folder / "follow-ups.md").read_text()
+    with TestClient(create_app(g), base_url="http://localhost:8765") as client:
+        res = client.post(filing(job, fid), json={})
+        assert res.status_code == 409
+        error = res.json()["error"]
+        assert error.startswith("Couldn't check GitHub") and "try again" in error and "queue list failed" in error
+    assert not creates(sandbox)
+    assert ((folder / "job.json").read_text(), (folder / "follow-ups.md").read_text()) == before
+    item = g.store.get(job["id"])["follow_ups"][0]
+    assert item["status"] == "open" and "issue" not in item
 
 
 async def test_follow_up_status_api_and_no_gh(sandbox):
