@@ -1687,7 +1687,8 @@ async function renderUsage() {
 // ---- pipeline --------------------------------------------------------------------------
 
 // A step's box: its title, its settings, and an empty footer kept for future controls. It takes focus, so a tap or
-// a tab shows its lines in full in the tip line, where the box may cut them short.
+// a tab shows its lines in the tip line too. A long setting continues on indented rows, each with the whole
+// setting as its tooltip.
 function pipelineBox(step, pos) {
   return h("div", {
       class: `pnode ${step.kind}${step.off ? " off" : ""}`,
@@ -1697,7 +1698,8 @@ function pipelineBox(step, pos) {
       "aria-label": step.label,
     },
     h("div", { class: "pnode-title", title: step.label }, step.label),
-    pipelineLines(step).map((line) => h("div", { class: "pnode-line", title: line }, line)),
+    pipelineRows(step, pos.w)
+      .map((r) => h("div", { class: r.cont ? "pnode-line cont" : "pnode-line", title: r.title }, r.text)),
     h("div", { class: "pnode-controls" }));
 }
 

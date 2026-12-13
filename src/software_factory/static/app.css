@@ -410,7 +410,7 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
 .pipeline-canvas svg { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
 .pgroup { position: absolute; border: 1px dashed var(--border); border-radius: 12px; background: var(--panel-2); }
 .pgroup-title { padding: 5px 10px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
-/* heights are fixed: PIPE_HEAD_H, PIPE_LINE_H and PIPE_CONTROLS_H in pipeline.js size each box to fit its lines */
+/* heights are fixed: PIPE_HEAD_H, PIPE_LINE_H and PIPE_CONTROLS_H in pipeline.js size each box to fit its wrapped rows */
 .pnode {
   --tone: var(--info);
   position: absolute;
@@ -430,6 +430,7 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
 .pnode.off { opacity: .5; border-style: dashed; border-left-style: solid; --tone: var(--border); }
 .pnode-title { flex: none; height: 30px; line-height: 30px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
 .pnode-line { flex: none; height: 18px; line-height: 18px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font-size: 12px; font-family: var(--mono); }
+.pnode-line.cont { padding-left: 2ch; }
 .pnode-controls { flex: none; height: 26px; margin-top: auto; }
 .pedge .line { fill: none; stroke: var(--muted); stroke-width: 1.5px; pointer-events: stroke; }
 .pedge.loop .line { stroke-dasharray: 5 4; }
