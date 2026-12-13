@@ -12,7 +12,36 @@ import pytest
 
 from conftest import FAKE_BIN, TOKEN, settle, sh
 from software_factory import cli
-from software_factory.sandbox import Launch, Sandbox, find_browser
+from software_factory.sandbox import BROWSER_FLAGS, Launch, Sandbox, find_browser
+
+# The browser script as it was before a role could have the browser without `browser run`: with a Python, it mustn't
+# change.
+BROWSER_SCRIPT_BEFORE = """#!/bin/sh
+# The headless browser for this job's agents: Chromium as one process, so it starts inside the sandbox.
+# Each call is stopped after {seconds} seconds. `browser run <step>...` drives one session through a few steps
+# (browser_driver.py, next to this script); any other call goes straight to Chromium.
+if [ "$1" = run ]; then
+shift
+{python} -I {driver} {browser} "$@" &
+else
+{browser} {flags} --user-data-dir="$TMPDIR/browser-profile" "$@" &
+fi
+pid=$!
+( sleep {seconds}; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+watchdog=$!
+wait "$pid"
+code=$?
+kill "$watchdog" 2>/dev/null
+exit $code
+"""
+
+
+def stand_in(path: Path, body: str) -> Path:
+    """A small executable at `path` that runs `body` with /bin/sh."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.chmod(0o755)
+    return path
 
 
 def srt_calls(sandbox) -> list[dict]:
@@ -87,6 +116,9 @@ async def test_agents_run_in_their_own_profiles(sandbox):
     driver = (job_dir / "sandbox" / "browser_driver.py").read_text()
     assert "\nFLAGS: tuple[str, ...] = ('--headless', '--no-sandbox', '--single-process'" in driver
     assert f'-I {job_dir / "sandbox" / "browser_driver.py"} {chrome.resolve()} "$@" &\n' in text
+    assert text == BROWSER_SCRIPT_BEFORE.format(
+        browser=chrome.resolve(), flags=" ".join(BROWSER_FLAGS), seconds=60, python=Path(sys.executable).resolve(),
+        driver=job_dir / "sandbox" / "browser_driver.py")  # what the script was before `browser run` could be missing
     python = str(Path(sys.executable).resolve().parent)
     for name, call in by_name.items():
         browser_role = runs[name]["agent"] in ("builder", "reviewer-code")
@@ -95,7 +127,7 @@ async def test_agents_run_in_their_own_profiles(sandbox):
         assert (python in reads) == browser_role, name
 
 
-def test_no_browser_when_its_python_would_open_the_home_folder(sandbox, tmp_path, monkeypatch, capsys):
+def test_keeps_the_plain_browser_when_its_python_would_open_the_home_folder(sandbox, tmp_path, monkeypatch, capsys):
     from software_factory.sandbox import python_reads
     home = tmp_path / "home"
     uv = home / ".local" / "share" / "uv" / "python" / "cpython-3.12"
@@ -114,25 +146,32 @@ def test_no_browser_when_its_python_would_open_the_home_folder(sandbox, tmp_path
     cfg.write_text(plain.replace("[sandbox]\n", f'[sandbox]\nloopback = ["builder"]\n'
                                                 f'browser = "{FAKE_BIN / "gh"}"\n'))
     assert cli.main(["doctor", "--repo", str(sandbox.repo)]) == code
-    assert f"note  headless browser for those roles: {(FAKE_BIN / 'gh').resolve()}" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f"note  headless browser for those roles: {(FAKE_BIN / 'gh').resolve()}" in out
+    assert f"note  `browser run` uses Python {(uv / 'bin' / 'python3.12').resolve()}" in out
 
-    # A Python installed into the home folder, a folder directly in it, or above it: the roles get no browser.
+    # A Python installed into the home folder, a folder directly in it, or above it: the roles keep the browser, but
+    # without `browser run`.
     for executable, prefix in ((uv / "bin" / "python3", home / ".local"), (home / "python3", uv),
                                (uv / "bin" / "python3", home), (uv / "bin" / "python3", tmp_path)):
         monkeypatch.setattr(sys, "executable", str(executable))
         monkeypatch.setattr(sys, "base_prefix", str(prefix))
         folders, reason = python_reads()
         assert folders == [] and "would open too much of your home folder" in reason, (executable, prefix)
-        assert f.sandbox.browser("builder") is None
+        assert f.sandbox.browser("builder") == (FAKE_BIN / "gh").resolve()
     launch = f.sandbox.agent(tmp_path / "job", "01-builder", role="builder", cwd=sandbox.repo, claude="claude",
                              git_dirs=(sandbox.repo / ".git", sandbox.repo / ".git"))
     assert str(tmp_path.resolve()) not in launch.profile["filesystem"]["allowRead"]
-    assert not (tmp_path / "job" / "sandbox" / "browser").exists()
+    text = (tmp_path / "job" / "sandbox" / "browser").read_text()
+    assert "browser_driver.py" not in text.split("\n", 4)[-1] and " -I " not in text  # past the comment lines
+    assert "printf '%s\\n' 'browser run: not available: the factory'" in text and "\nexit 2\n" in text
+    assert not (tmp_path / "job" / "sandbox" / "browser_driver.py").exists()
     assert cli.main(["doctor", "--repo", str(sandbox.repo)]) == code  # a warning, not a failed check
     out = capsys.readouterr().out
-    assert ("warn  The [sandbox] loopback roles (builder) have no headless browser: the factory's Python is in "
-            in out)
-    assert "Run the factory from a Python that isn't your home folder" in out
+    assert ("warn  The [sandbox] loopback roles (builder) have a headless browser for screenshots and DOM dumps, but "
+            "no `browser run` to interact with pages: the factory's Python is in ") in out
+    assert "Set [sandbox] python to a Python that isn't in your home folder" in out
+    assert "`browser run` uses Python" not in out
     assert "note  headless browser" not in out
 
     # No browser at all: missing, with its own fix.
@@ -160,6 +199,7 @@ def test_browser_status_says_why_the_loopback_roles_have_none(sandbox, tmp_path,
     assert status.message == f"headless browser for those roles: {status.binary}" and status.prompt_line == ""
     assert all(chrome.browser(role) == status.binary for role in roles) and chrome.browser("reviewer-code") is None
     assert status.to_dict()["binary"] == str(status.binary)
+    assert status.python == Path(sys.executable).resolve() and status.to_dict()["python"] == str(status.python)
 
     # No browser at all: missing, with both fixes.
     status = box(browser=str(tmp_path / "missing")).browser_status()
@@ -171,23 +211,26 @@ def test_browser_status_says_why_the_loopback_roles_have_none(sandbox, tmp_path,
     assert box().browser_status().state == "missing"  # nothing set, and nothing in Playwright's cache
     assert box().browser("builder") is None
 
-    # A browser, but the factory's Python is in a folder directly in the home folder: withheld.
+    # A browser, but the factory's Python is in a folder directly in the home folder: limited, without `browser run`.
     home = tmp_path / "home"
     python = home / ".local" / "bin" / "python3"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(sys, "executable", str(python))
     monkeypatch.setattr(sys, "base_prefix", str(home / ".local"))
-    withheld = box(browser=str(FAKE_BIN / "gh"))
-    status = withheld.browser_status()
-    assert (status.state, status.binary) == ("withheld", None)
+    limited = box(browser=str(FAKE_BIN / "gh"))
+    status = limited.browser_status()
+    assert (status.state, status.binary, status.python) == ("limited", (FAKE_BIN / "gh").resolve(), None)
+    assert status.warning
     assert status.reason == sandbox_mod.python_reads()[1] and "would open too much of your home folder" in status.reason
-    assert status.message.startswith("The [sandbox] loopback roles (builder, reviewer-ux) have no headless browser: "
-                                      f"{status.reason}. Run the factory from a Python that isn't your home folder")
-    assert status.prompt_line.startswith(f"Headless browser: none, because {status.reason}. The operator has been told.")
-    assert all(withheld.browser(role) is None for role in roles)
-    assert box(browser=str(tmp_path / "missing")).browser_status().state == "missing"  # missing wins over withheld
-    assert status.to_dict() == {"state": "withheld", "roles": roles, "binary": None, "reason": status.reason,
-                                "remedy": status.remedy, "message": status.message}
+    assert status.message == ("The [sandbox] loopback roles (builder, reviewer-ux) have a headless browser for "
+                              "screenshots and DOM dumps, but no `browser run` to interact with pages: "
+                              f"{status.reason}. {sandbox_mod.LIMITED_REMEDY}")
+    assert status.prompt_line == ""
+    assert all(limited.browser(role) == status.binary for role in roles)
+    assert box(browser=str(tmp_path / "missing")).browser_status().state == "missing"  # missing wins over limited
+    assert status.to_dict() == {"state": "limited", "roles": roles, "binary": str(status.binary),
+                                "reason": status.reason, "remedy": status.remedy, "message": status.message,
+                                "python": None}
 
     # Nothing to say: the sandbox off, or no role in loopback.
     assert box(enabled=False).browser_status() is None
@@ -220,6 +263,187 @@ async def test_loopback_roles_without_a_browser_are_told_why_once(sandbox, tmp_p
     lines = [a["text"] for a in job["activity"] if "ran without a headless browser" in a["text"]]
     assert lines == ["builder ran without a headless browser: none was found on this machine"]
     assert job["browser_warned"] is True
+
+
+def _home_python(monkeypatch, home: Path) -> Path:
+    """Put the factory's own Python into ~/python, which the sandbox mustn't open (~/.local/bin is in [sandbox] read)."""
+    (home / "python" / "bin").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(sys, "executable", str(home / "python" / "bin" / "python3"))
+    monkeypatch.setattr(sys, "base_prefix", str(home / "python"))
+    return home / "python"
+
+
+def _builder(box: Sandbox, sandbox, job: Path) -> Launch:
+    return box.agent(job, "01-builder", role="builder", cwd=sandbox.repo, claude="claude",
+                     git_dirs=(sandbox.repo / ".git", sandbox.repo / ".git"))
+
+
+def _fake_python(path: Path, prefix: Path, version: str = "3.12", before: str = "") -> Path:
+    """A stand-in Python that answers the sandbox's query with `prefix` and `version`."""
+    return stand_in(path, f"{before}printf '%s\\n%s\\n' '{prefix}' '{version}'")
+
+
+def test_browser_run_unavailable_without_a_qualifying_python(sandbox, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    _home_python(monkeypatch, home)
+    chrome = stand_in(tmp_path / "opt" / "chrome" / "chrome", 'echo "$@"')
+    base = sandbox.factory().config.data["sandbox"]
+    box = sandbox.factory(sandbox={**base, "loopback": ["builder"], "browser": str(chrome)}).sandbox
+    status = box.browser_status()
+    assert (status.state, status.binary) == ("limited", chrome.resolve())
+
+    job = tmp_path / "job"
+    launch = _builder(box, sandbox, job)
+    script = Sandbox.browser_command(job)
+    text = script.read_text()
+    assert sys.executable not in text and str(job / "sandbox" / "browser_driver.py") not in text and " -I " not in text
+    assert not (script.parent / "browser_driver.py").exists()
+    env = {**os.environ, "TMPDIR": str(tmp_path)}
+    plain = subprocess.run([str(script), "--dump-dom", "http://x"], capture_output=True, text=True, env=env)
+    assert plain.returncode == 0
+    assert plain.stdout == (f"{' '.join(BROWSER_FLAGS)} --user-data-dir={tmp_path}/browser-profile --dump-dom "
+                            "http://x\n")
+    run = subprocess.run([str(script), "run", "goto", "http://x"], capture_output=True, text=True, env=env)
+    assert run.returncode == 2 and run.stdout == ""
+    assert len(run.stderr.splitlines()) == 1
+    assert run.stderr.startswith("browser run: not available: the factory's Python is in "), run.stderr
+    reads = launch.profile["filesystem"]["allowRead"]
+    assert str(chrome.parent.resolve()) in reads
+    assert not any(p.startswith(str(home.resolve())) for p in reads), reads
+
+
+async def test_limited_browser_prompt_has_no_run(sandbox, tmp_path, monkeypatch):
+    from software_factory import sandbox as sandbox_mod
+    reason = "the factory's Python is in /nowhere/.local, and letting the sandbox read that folder would open too much"
+    monkeypatch.setattr(sandbox_mod, "python_reads", lambda: ([], reason))
+    sandbox.add_issue(1, "Add a settings page")
+    f = sandbox.factory()
+    f.sandbox.loopback, f.sandbox.browser_setting = ["builder"], str(FAKE_BIN / "gh")  # any program will do
+    job = await f.run_issue(1)
+    await settle(f)
+    job = f.store.get(job["id"])
+    assert job["stage"] == "approved", job.get("error")
+
+    script = f.sandbox.browser_command(f.job_dir(job))
+    builders = [c for c in sandbox.calls() if c["role"] == "builder"]
+    assert builders
+    for call in builders:
+        assert (f"Headless browser: `{script} --timeout=8000 --window-size=1280,900 --screenshot=$TMPDIR/page.png "
+                "<url>`") in call["prompt"]
+        assert f"`{script} --virtual-time-budget=3000 --dump-dom <url>`" in call["prompt"]
+        assert f"`{script} run` (clicking and typing in a page) isn't available, because {reason}." in call["prompt"]
+        assert "run goto" not in call["prompt"] and "Headless browser: none" not in call["prompt"]
+        assert f"Bash({script} *)" in call["allowed"]
+    assert script.exists() and not (script.parent / "browser_driver.py").exists()
+    assert not [a for a in job["activity"] if "ran without a headless browser" in a["text"]]
+
+
+def test_sandbox_python_setting_wins_and_is_read(sandbox, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    chrome = stand_in(tmp_path / "opt" / "chrome" / "chrome", 'echo "$@"')
+    py = _fake_python(tmp_path / "opt" / "py" / "bin" / "python3", tmp_path / "opt" / "py")
+    base = sandbox.factory().config.data["sandbox"]
+    own = [str(Path(sys.executable).resolve().parent), str(Path(sys.base_prefix).resolve())]
+
+    def check(setting: str, job: Path) -> None:
+        box = sandbox.factory(sandbox={**base, "loopback": ["builder"], "browser": str(chrome),
+                                       "python": setting}).sandbox
+        status = box.browser_status()
+        assert (status.state, status.python) == ("available", py.resolve()) and not status.warning
+        assert not any("[sandbox] python" in p for p in box.problems())
+        reads = _builder(box, sandbox, job).profile["filesystem"]["allowRead"]
+        assert str((tmp_path / "opt" / "py" / "bin").resolve()) in reads
+        assert str((tmp_path / "opt" / "py").resolve()) in reads
+        assert not any(p in reads for p in own), reads
+        text = Sandbox.browser_command(job).read_text()
+        assert f'\nshift\n{py.resolve()} -I {job.resolve() / "sandbox" / "browser_driver.py"} {chrome.resolve()} "$@" &\n' in text
+        assert (job / "sandbox" / "browser_driver.py").exists()
+
+    check(str(py), tmp_path / "job-allowed")  # the factory's own Python would be allowed too
+    monkeypatch.setenv("PATH", f"{py.parent}{os.pathsep}{os.environ['PATH']}")
+    check("python3", tmp_path / "job-by-name")  # a bare name, found on PATH
+    refused = _home_python(monkeypatch, tmp_path / "home")
+    own = [str((refused / "bin").resolve()), str(refused.resolve())]
+    check(str(py), tmp_path / "job-refused")  # ... or refused
+
+
+def test_sandbox_python_setting_that_doesnt_qualify_is_a_config_error(sandbox, tmp_path, monkeypatch, capsys):
+    from software_factory import sandbox as sandbox_mod
+    from software_factory.config import ConfigError
+    from software_factory.hub import usable
+    from software_factory.machine import Repo
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(sandbox_mod, "PYTHON_QUERY_SECONDS", 1)
+    chrome = stand_in(tmp_path / "opt" / "chrome" / "chrome", 'echo "$@"')
+    opt = tmp_path / "opt"
+    cases = [
+        (_fake_python(home / "py" / "python3", home / "py"),
+         f"it is in {(home / 'py').resolve()}, and letting the sandbox read that folder would open too much of your "
+         "home folder"),
+        (_fake_python(opt / "old" / "bin" / "python3", opt / "old", "3.7"),
+         "it is Python 3.7, and browser run needs 3.8 or later"),
+        (opt / "nowhere" / "python3", "it wasn't found (not a file, and not a name on PATH)"),
+        (stand_in(opt / "broken" / "bin" / "python3", "echo first >&2; echo it broke >&2; exit 1"),
+         "asking it for its version failed: it broke"),
+        (stand_in(opt / "slow" / "bin" / "python3", "exec sleep 5"),
+         "asking it for its version didn't answer within 1 seconds"),
+    ]
+    base = sandbox.factory().config.data["sandbox"]
+    cfg = sandbox.repo / "factory" / "config.toml"
+    plain = cfg.read_text()
+    monkeypatch.setenv("FACTORY_SRT", "/nonexistent/srt")  # keep the sandbox self-test out of this
+    for python, reason in cases:
+        expected = f"[sandbox] python = '{python}' can't be used for `browser run`: {reason}"
+        box = sandbox.factory(sandbox={**base, "loopback": ["builder"], "browser": str(chrome),
+                                       "python": str(python)}).sandbox
+        assert expected in box.problems(), box.problems()
+        with pytest.raises(sandbox_mod.SandboxError, match=r"\[sandbox\] python"):
+            box.check()  # the same list stops an agent run
+        # the factory's own Python is allowed, but it isn't used in its place
+        status = box.browser_status()
+        assert (status.state, status.reason, status.python) == ("limited", reason, None)
+        assert sandbox.factory(sandbox={**base, "python": str(python)}).sandbox.problems()[-1] == expected  # no roles
+        cfg.write_text(plain.replace("[sandbox]\n", f'[sandbox]\nloopback = ["builder"]\nbrowser = "{chrome}"\n'
+                                                    f'python = "{python}"\n'))
+        with pytest.raises(ConfigError, match=r"\[sandbox\] python"):
+            usable(Repo("repo", sandbox.repo))
+        assert cli.main(["doctor", "--repo", str(sandbox.repo)]) == 1
+        assert f"FAIL  [sandbox] python: {reason}\n" in capsys.readouterr().out
+
+    # A good one is an ok check, and doctor names it.
+    py = _fake_python(opt / "py" / "bin" / "python3", opt / "py")
+    cfg.write_text(plain.replace("[sandbox]\n", f'[sandbox]\nloopback = ["builder"]\nbrowser = "{chrome}"\n'
+                                                f'python = "{py}"\n'))
+    cli.main(["doctor", "--repo", str(sandbox.repo)])
+    out = capsys.readouterr().out
+    assert f"ok    [sandbox] python: {py.resolve()}\n" in out and f"note  `browser run` uses Python {py.resolve()}\n" in out
+    assert not any("[sandbox] python" in p for p in sandbox_mod.Sandbox(sandbox.factory().config).problems())
+
+    for bad in (3, ["python3"], True):
+        with pytest.raises(ConfigError, match=r"\[sandbox\] python"):
+            sandbox.factory(sandbox={**base, "python": bad})
+
+
+def test_sandbox_python_is_queried_once(sandbox, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    counter = tmp_path / "queries"
+    chrome = stand_in(tmp_path / "opt" / "chrome" / "chrome", 'echo "$@"')
+    py = _fake_python(tmp_path / "opt" / "py" / "bin" / "python3", tmp_path / "opt" / "py",
+                      before=f"echo x >> '{counter}'\n")
+    base = sandbox.factory().config.data["sandbox"]
+    box = sandbox.factory(sandbox={**base, "loopback": ["builder"], "browser": str(chrome), "python": str(py)}).sandbox
+    for n in range(3):
+        assert box.browser_status().state == "available" and box.browser("builder") == chrome.resolve()
+        assert not any("[sandbox] python" in p for p in box.problems())
+        _builder(box, sandbox, tmp_path / f"job-{n}")
+    assert counter.read_text() == "x\n"
+    other = _fake_python(tmp_path / "opt" / "py2" / "bin" / "python3", tmp_path / "opt" / "py2",
+                         before=f"echo y >> '{counter}'\n")
+    box.python_setting = str(other)  # a changed setting is asked again
+    assert box.browser_status().python == other.resolve()
+    assert counter.read_text() == "x\ny\n"
 
 
 def test_find_browser_prefers_the_setting_then_playwrights_newest_shell(tmp_path, monkeypatch):
@@ -473,3 +697,16 @@ def test_real_srt_builder_profile(sandbox, monkeypatch, tmp_path):
     names = [n for n in os.listdir(real_home) if not n.startswith(".") and len(n) >= 4]
     listing = run(f"{browser} run goto file://{real_home} dom").stdout
     assert "Index of" not in listing and not [n for n in names if n in listing]
+
+    # The factory's own Python in a folder directly in the home folder: [sandbox] python still gives `browser run`.
+    from software_factory.sandbox import query_python
+    python = next((c for c in (sys.executable, shutil.which("python3")) if c and query_python(c).executable), None)
+    if python is None:
+        return
+    f.sandbox.python_setting = python
+    monkeypatch.setattr(sys, "executable", str(Path(real_home) / "python" / "bin" / "python3"))
+    monkeypatch.setattr(sys, "base_prefix", str(Path(real_home) / "python"))
+    launch = f.sandbox.agent(job_dir, "04-builder", role="builder", cwd=worktree, claude="claude", git_dirs=git_dirs)
+    assert f.sandbox.browser_status().python == query_python(python).executable
+    configured, _ = served(f"{browser} run goto {url}/run.html wait '#go' dom")
+    assert configured.returncode == 0 and 'id="go"' in configured.stdout, configured.stderr

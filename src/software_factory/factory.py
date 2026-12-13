@@ -769,8 +769,20 @@ class Factory:
                             "You can't bind or connect to local ports, so no dev server or browser. ")
                          + "A refused action is the sandbox, not a bug to work around.")
             status = self.sandbox.browser_status() if self.sandbox.local_ports(role) else None
-            if status and status.warning:
+            if status and status.state == "missing":
                 lines.append(status.prompt_line)
+            elif status and status.state == "limited":
+                browser = self.sandbox.browser_command(self.job_dir(job))
+                lines.append(f"Headless browser: `{browser} --timeout=8000 --window-size=1280,900 "
+                             "--screenshot=$TMPDIR/page.png <url>` saves a picture of a page that you can open with "
+                             "Read; a phone-sized window (`--window-size=390,844`) shows the phone layout. "
+                             f"`{browser} --virtual-time-budget=3000 --dump-dom <url>` prints its DOM after its scripts "
+                             "ran; a page that keeps a connection open (an event stream, a websocket) never finishes "
+                             "loading for --dump-dom, so take a screenshot of it instead. It loads pages from this "
+                             "machine only (your dev server), not from the internet, and each call is stopped after a "
+                             f"minute. `{browser} run` (clicking and typing in a page) isn't available, because "
+                             f"{status.reason}. The operator has been told; say in your report what you couldn't check "
+                             "that way.")
             elif status:
                 browser = self.sandbox.browser_command(self.job_dir(job))
                 lines.append(f"Headless browser: `{browser} --timeout=8000 --window-size=1280,900 "

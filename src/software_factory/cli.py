@@ -547,6 +547,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                   "loopback, this factory's own server included")
             status = sandbox.browser_status()
             print(f"warn  {status.message}" if status.warning else f"note  {status.message}")
+            if status.python:
+                print(f"note  `browser run` uses Python {status.python}")
+        if sandbox.python_setting:
+            python = sandbox._run_python()
+            check("[sandbox] python", bool(python.executable), str(python.executable or python.problem))
     else:
         print("note  [sandbox] is off: agents run with your full privileges")
     return 0 if ok else 1

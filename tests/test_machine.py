@@ -156,10 +156,12 @@ def test_serve_warns_when_loopback_roles_have_no_browser(sandbox, fakes, tmp_pat
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(sys, "executable", str(home / ".local" / "bin" / "python3"))
     monkeypatch.setattr(sys, "base_prefix", str(home / ".local"))
-    withheld = serve(available)
-    assert len(withheld) == 1 and withheld[0].startswith(prefix + "the factory's Python is in ")
-    assert withheld[0].endswith("Run the factory from a Python that isn't your home folder, a folder above it or a "
-                                "folder directly in it (such as ~/.local).")
+    limited = serve(available)
+    assert len(limited) == 1 and limited[0].startswith(
+        "  warning: repo: The [sandbox] loopback roles (builder, reviewer-ui) have a headless browser for screenshots "
+        "and DOM dumps, but no `browser run` to interact with pages: the factory's Python is in ")
+    assert limited[0].endswith("Set [sandbox] python to a Python that isn't in your home folder, a folder above it or "
+                               "a folder directly in it (Homebrew's, say), or run the factory from such a Python.")
 
 
 def test_state_carries_the_browser_status(sandbox, tmp_path, monkeypatch):
@@ -177,6 +179,16 @@ def test_state_carries_the_browser_status(sandbox, tmp_path, monkeypatch):
             assert browser["state"] == "missing" and browser["roles"] == ["builder"] and browser["binary"] is None
             assert browser["message"].startswith("The [sandbox] loopback roles (builder) have no headless browser: "
                                                  "none was found on this machine.")
+            assert browser["python"] is None
+        home = tmp_path / "home"  # a browser, and the factory's Python in a folder directly in the home folder
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setattr(sys, "executable", str(home / ".local" / "bin" / "python3"))
+        monkeypatch.setattr(sys, "base_prefix", str(home / ".local"))
+        f.sandbox.browser_setting = str(FAKE_BIN / "gh")  # any program will do
+        f.refresh_browser_status()
+        browser = client.get("/api/repos/repo/state").json()["browser"]
+        assert browser["state"] == "limited" and browser["binary"] == str((FAKE_BIN / "gh").resolve())
+        assert "python" in browser and browser["python"] is None
 
 
 def test_page_shows_the_browser_warning_as_text():

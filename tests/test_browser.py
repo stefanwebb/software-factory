@@ -19,6 +19,12 @@ from software_factory.sandbox import BROWSER_FLAGS, find_browser
 from software_factory.browser_driver import Failure, Options, ProtocolError, Step, UsageError, parse
 
 
+def test_driver_parses_at_min_python():
+    # [sandbox] python may name an older Python than the factory's: the driver must stay valid syntax for it.
+    import ast
+    ast.parse(Path(bd.__file__).read_text(), feature_version=bd.MIN_PYTHON)
+
+
 def test_steps_take_a_fixed_number_of_arguments():
     options, steps = parse(["goto", "http://x/", "wait", "#a", "click", "button.b", "type", "#f", "it's \"quoted\" text",
                             "press", "Enter", "screenshot", "out.png", "dom", "text", "h1"])
