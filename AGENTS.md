@@ -39,7 +39,8 @@ factory itself. Read `DESIGN.md` for how it works and why.
 - `tests/`: pytest; `tests/fake_bin/{claude,gh}` simulate the CLIs, and
   `conftest.py` builds a sandbox repo with a local bare `origin` and gives each test its own machine folder;
   `fake_bin/srt` records each sandbox profile and runs the command unsandboxed, and `fake_bin/notify` records
-  desktop notifications instead of showing them
+  desktop notifications instead of showing them; `fake_bin/tailscale` records its calls and plays connected,
+  disconnected, already-serving or failing (`$FAKE_TAILSCALE`) for `factory serve --tailnet`
 
 ## Conventions
 

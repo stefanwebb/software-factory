@@ -124,6 +124,108 @@ def test_serve_lists_the_repository_it_starts_in(sandbox, monkeypatch, capsys):
     assert server_settings["port"]["flag"] == 8799 and server_settings["host"]["flag"] is None
 
 
+@pytest.fixture
+def tailscale(tmp_path, monkeypatch):
+    """The fake `tailscale`; returns (set its mode, read its log or None when it was never called)."""
+    log = tmp_path / "tailscale.jsonl"
+    monkeypatch.setenv("FACTORY_TAILSCALE", str(FAKE_BIN / "tailscale"))
+    monkeypatch.setenv("FAKE_TAILSCALE_LOG", str(log))
+    monkeypatch.delenv("FAKE_TAILSCALE", raising=False)
+
+    def mode(value: str) -> None:
+        monkeypatch.setenv("FAKE_TAILSCALE", value)
+
+    def calls() -> list | None:
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else None
+
+    return mode, calls
+
+
+def serve_capturing(monkeypatch, calls=None) -> list:
+    """Stub uvicorn.run; record the app's tailnet state and what tailscale had logged while it ran."""
+    started = []
+    monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: started.append(
+        (app.state.tailnet_host, app.state.allow_remote, calls() if calls else None)))
+    return started
+
+
+@pytest.mark.parametrize("from_config", [False, True])
+def test_serve_tailnet_starts_and_stops_tailscale_serve(sandbox, monkeypatch, capsys, tailscale, machine_home,
+                                                        from_config):
+    _, calls = tailscale
+    started = serve_capturing(monkeypatch, calls)
+    monkeypatch.chdir(sandbox.repo)
+    if from_config:
+        (machine_home / "config.toml").write_text("[server]\nport = 8798\n")
+        monkeypatch.setattr(cli, "running_server", lambda port: None)
+    port = 8798 if from_config else 8799
+    assert cli.main(["serve", "--tailnet"] if from_config else ["serve", "--port", "8799", "--tailnet"]) == 0
+    out = capsys.readouterr().out
+    assert "  https://mac.tail1234.ts.net/ (on your tailnet)" in out and "  warning: anyone your tailnet" in out
+    assert f"http://localhost:{port}/" in out and "not shared" not in out
+    host, remote, during = started[0]
+    assert host == "mac.tail1234.ts.net" and remote is False
+    expected = [["status", "--json"], ["serve", "status", "--json"], ["serve", str(port)]]
+    assert during == expected  # still running while the server ran
+    assert calls() == expected + [["stopped"]]  # and stopped once it returned
+
+
+def test_serve_tailnet_leaves_an_existing_serve_alone(sandbox, monkeypatch, capsys, tailscale):
+    mode, calls = tailscale
+    mode("serving:8799")
+    started = serve_capturing(monkeypatch)
+    monkeypatch.chdir(sandbox.repo)
+    assert cli.main(["serve", "--port", "8799", "--tailnet"]) == 0
+    assert "https://mac.tail1234.ts.net/ (on your tailnet)" in capsys.readouterr().out
+    assert started[0][0] == "mac.tail1234.ts.net"
+    assert calls() == [["status", "--json"], ["serve", "status", "--json"]]
+
+
+@pytest.mark.parametrize("mode, reason", [
+    ("missing", "tailscale not found (set FACTORY_TAILSCALE)"),
+    ("disconnected", "Tailscale isn't connected (BackendState: NeedsLogin)"),
+    ("failing", "tailscale status failed: tailscale: failed to connect to local tailscaled"),
+    ("serve-fails", "tailscale serve stopped at once: error: serve config denied"),
+    ("funnel:8799", "this machine has Tailscale Funnel turned on (public internet); turn it off to share"),
+    ("funnel:9000", "this machine has Tailscale Funnel turned on (public internet); turn it off to share"),
+])
+def test_serve_tailnet_failures_only_print_a_line(sandbox, monkeypatch, capsys, tailscale, mode, reason):
+    set_mode, calls = tailscale
+    if mode == "missing":
+        monkeypatch.setenv("FACTORY_TAILSCALE", "/nonexistent/tailscale")
+    else:
+        set_mode(mode)
+    started = serve_capturing(monkeypatch)
+    monkeypatch.chdir(sandbox.repo)
+    assert cli.main(["serve", "--port", "8799", "--tailnet"]) == 0
+    out = capsys.readouterr().out
+    assert [line for line in out.splitlines() if line.startswith("  tailnet: not shared:")] == [
+        f"  tailnet: not shared: {reason}"]
+    assert "ts.net" not in out and "warning" not in out
+    assert started == [(None, False, None)]
+    if mode.startswith("funnel:"):  # with Funnel on, nothing is started either
+        assert calls() == [["status", "--json"], ["serve", "status", "--json"]]
+
+
+def test_serve_without_tailnet_never_calls_tailscale(sandbox, monkeypatch, capsys, tailscale):
+    _, calls = tailscale
+    started = serve_capturing(monkeypatch)
+    monkeypatch.chdir(sandbox.repo)
+    assert cli.main(["serve", "--port", "8799"]) == 0
+    assert "ts.net" not in capsys.readouterr().out
+    assert started == [(None, False, None)] and calls() is None
+
+
+def test_serve_tailnet_with_a_running_server(sandbox, monkeypatch, capsys, tailscale):
+    _, calls = tailscale
+    monkeypatch.setattr(cli, "running_server", lambda port: {"app": "software-factory"})
+    monkeypatch.setattr(cli, "_local", lambda port, path, post=False: {})
+    assert cli.main(["serve", "--port", "8799", "--tailnet"]) == 0
+    out = capsys.readouterr().out
+    assert "already running" in out and "--tailnet doesn't change the running server" in out
+    assert calls() is None
+
+
 def test_nothing_answers_as_a_factory_on_a_closed_port():
     assert cli.running_server(1) is None
 
@@ -307,6 +409,34 @@ def test_settings_and_repos_are_written_only_from_this_machine(sandbox, machine_
     with TestClient(app, base_url="http://[::1]:8765", client=("::ffff:127.0.0.1", 50000)) as client:
         assert client.post("/api/repos/remove", json={"name": "repo"}).status_code == 200
     assert machine.repos() == []
+
+
+def test_settings_and_repos_are_read_only_while_shared_on_the_tailnet(sandbox, machine_home):
+    """`tailscale serve` forwards from this machine, so a tailnet request has a loopback peer and any Host it likes."""
+    config, listed = machine_home / "config.toml", machine_home / "repos.json"
+    app = create_app(sandbox.factory())
+    name = "mac.tail1234.ts.net"
+    writes = [("/api/settings", {"port": 9000}), ("/api/repos", {"path": str(sandbox.repo)}),
+              ("/api/repos/remove", {"name": "repo"})]
+    machine.add(sandbox.repo)
+    files = (config.read_bytes(), listed.read_bytes())
+    with TestClient(app, **LOCAL) as client:
+        assert client.get("/api/settings").json()["tailnet"] is False
+        app.state.tailnet_host = name
+        # Through the proxy as itself, through the proxy claiming to be localhost, and from this machine's own page.
+        for headers in ({"host": name, "origin": f"https://{name}"}, {"host": "localhost:8765"}, {}):
+            for path, body in writes:
+                r = client.post(path, json=body, headers=headers)
+                assert r.status_code == 403, (headers, path)
+                assert r.json() == {"error": server.NOT_WHILE_SHARED}
+            view = client.get("/api/settings", headers=headers).json()
+            assert view["writable"] is False and view["tailnet"] is True
+            # everything else the page does still works
+            assert client.post("/api/repos/repo/queue/refresh", json={}, headers=headers).status_code == 200
+        assert (config.read_bytes(), listed.read_bytes()) == files
+        app.state.tailnet_host = None
+        assert client.get("/api/settings").json()["writable"] is True
+        assert client.post("/api/settings", json={"port": 9000}).status_code == 200
 
 
 def test_settings_never_send_the_token(sandbox, machine_home):

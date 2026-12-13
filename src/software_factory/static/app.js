@@ -1464,6 +1464,10 @@ async function renderSettings() {
 function showSettings(data) {
   S.settings = data;
   $("settings-notice").hidden = data.writable;
+  if (data.tailnet) {
+    $("settings-notice").textContent = "Settings can't be changed here while factory serve --tailnet shares this "
+      + "page. Use factory add and factory remove, or edit config.toml in the machine's folder.";
+  }
   renderSettingsRepos();
   renderServerSettings();
 }

@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import settle
-from software_factory import cli, costs, denials, github, roles
+from software_factory import cli, costs, denials, github, roles, tailnet
 from software_factory.claude import AgentSpec, build_command, view
 from software_factory.config import ConfigError, check_claude_extra_args
 from software_factory.server import create_app
@@ -413,6 +413,39 @@ def test_server_refuses_cross_origin_and_non_json(sandbox):
         assert client.get("/api/state", headers={"host": "evil.example"}).status_code == 403
         assert client.get("/").status_code == 200
         assert client.get("/static/app.js").status_code == 200
+
+
+def test_server_allows_only_the_tailnet_name(sandbox):
+    app = create_app(sandbox.factory())
+    assert app.state.tailnet_host is None
+    name = "mac.tail1234.ts.net"
+    with TestClient(app, base_url="http://localhost:8765") as client:
+        assert client.get("/api/state", headers={"host": name}).status_code == 403
+        app.state.tailnet_host = name
+        assert client.get("/", headers={"host": name}).status_code == 200
+        assert client.get("/api/state", headers={"host": name}).status_code == 200
+        assert client.get("/api/state", headers={"host": "MAC.tail1234.ts.net"}).status_code == 200
+        assert client.post("/api/repos/repo/queue/refresh", json={},
+                           headers={"host": name, "origin": f"https://{name}"}).status_code == 200
+        assert client.post("/api/repos/repo/queue/refresh", json={},
+                           headers={"host": name, "origin": "https://evil.example"}).status_code == 403
+        assert client.get("/api/state", headers={"host": "evil.example"}).status_code == 403
+        assert client.get("/api/state", headers={"host": "other.tail1234.ts.net"}).status_code == 403
+        # Tailscale marks what comes in over Funnel (the public internet); that is never served.
+        assert client.get("/", headers={"host": name, "tailscale-funnel-request": "?1"}).status_code == 403
+
+
+def test_tailnet_reads_which_ports_are_already_served():
+    status = {"Web": {"mac.tail1234.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8765"},
+                                                               "/b": {"Proxy": "http://localhost:8001/"},
+                                                               "/c": {"Proxy": "http://10.0.0.5:8002"},
+                                                               "/d": {"Path": "/srv"}}}},
+              "TCP": {"443": {"HTTPS": True}, "8443": {"TCPForward": "127.0.0.1:8003"}, "9443": {"TCPForward": "8004"},
+                      "9444": {"TCPForward": "[::1]:8005"}}}
+    assert tailnet.served_ports(status) == {8765, 8001, 8003, 8004, 8005}
+    assert tailnet.served_ports({}) == set()
+    assert not tailnet.funnel_on(status) and not tailnet.funnel_on({"AllowFunnel": {"mac:443": False}})
+    assert tailnet.funnel_on({"AllowFunnel": {"mac:443": True}})
 
 
 def test_page_load_refresh_reads_queue_without_starting_jobs(sandbox):

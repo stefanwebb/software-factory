@@ -19,6 +19,8 @@ from `factory repos`.
   `POST /api/repos/remove` and `POST /api/settings` also need a loopback `Host`
   and a loopback peer address, whatever `--host` says; otherwise they return
   `403` with `{"error": "Settings can only be changed from the computer the factory server runs on."}`.
+  While `factory serve --tailnet` shares the page they return `403` to every request, this computer's
+  included: Tailscale's proxy makes a request from the tailnet look local.
 </Warning>
 
 ```bash
@@ -36,7 +38,7 @@ curl -s http://localhost:8765/api/repos/my-app/jobs/001-add-a-power-operation | 
 |---|---|---|
 | `GET` | `/api/ping` | `{"app": "software-factory", "version": "…"}`: is this a factory server |
 | `GET` | `/api/state` | The machine: `{"repos": [{"name", "path", "error", "state"}]}`. `state` is that repository's state (the next row), or `null` with the reason in `error` when it couldn't be loaded |
-| `GET` | `/api/settings` | The machine's settings: `{"settings": {"server": {"host", "port"}, "notify": {"native"}}, "home", "token_saved", "writable"}`. Each setting is `{"value", "default", "flag"}`, where `flag` is the `factory serve --host`/`--port` value overriding it, or `null`. `token_saved` says whether `oauth-token` is in the machine folder (the token is never sent); `writable` whether this request may change settings |
+| `GET` | `/api/settings` | The machine's settings: `{"settings": {"server": {"host", "port"}, "notify": {"native"}}, "home", "token_saved", "writable", "tailnet"}`. Each setting is `{"value", "default", "flag"}`, where `flag` is the `factory serve --host`/`--port` value overriding it, or `null`. `token_saved` says whether `oauth-token` is in the machine folder (the token is never sent); `writable` whether this request may change settings; `tailnet` whether `factory serve --tailnet` is sharing the page, in which case nothing is `writable` |
 | `GET` | `/api/repos/{repo}/state` | Every job (with `active` and `totals`), the queue, config summary (including `watch`, the watch interval in seconds or `0`), whether the queue is draining, total spend |
 | `GET` | `/api/repos/{repo}/jobs/{id}` | One job, plus `files`, the Markdown and log files it wrote |
 | `GET` | `/api/repos/{repo}/jobs/{id}/files/{path}` | One of those files, as plain text |
