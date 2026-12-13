@@ -119,7 +119,8 @@ loaded and changes nothing.
   `build` the number of `protected_paths` and `forbidden_paths` patterns.
   `approve` has `escalate_paths` (whether the list is non-empty). `merging` has
   `merge_method`, `merge_attempts`, `ci_required`, `ci_timeout` (seconds),
-  `fix_attempts`, and the merger's `role` and `model`. A reviewer has `by_risk`
+  `ci_reruns` (`[ci] reruns`: how many times failed Actions jobs are re-run on
+  one commit), `fix_attempts`, and the merger's `role` and `model`. A reviewer has `by_risk`
   (risk levels grouped by model), `by_surface` and `off`.
 - `groups`: `[{"id": "review", "label": "Reviewers", "stage": "review"}]`. The
   reviewers belong to it, and edges into or out of review use its id.
@@ -141,7 +142,7 @@ loaded and changes nothing.
      "by_surface": [], "off": false},
     {"id": "merging", "kind": "end", "stage": "merging", "label": "Merging", "group": null,
      "merge_method": "squash", "merge_attempts": 3, "ci_required": true, "ci_timeout": 1800,
-     "fix_attempts": 2, "role": "merger", "model": "opus"}
+     "ci_reruns": 1, "fix_attempts": 2, "role": "merger", "model": "opus"}
   ],
   "groups": [{"id": "review", "label": "Reviewers", "stage": "review"}],
   "edges": [{"from": "review", "to": "build", "kind": "loop", "label": "CHANGES, rounds left (max 3)"},
