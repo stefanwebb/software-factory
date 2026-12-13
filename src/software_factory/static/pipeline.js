@@ -14,13 +14,16 @@ const PIPE_LANE = 18;        // between the horizontal runs of loops (above the 
 const PIPE_CHAR_W = 6.2;     // a label character, roughly, at the canvas's font size
 const PIPE_PAD = 16;
 
+// A model, then each model it falls back to: `fable → opus`.
+const withFallbacks = (model, fallbacks) => (fallbacks && fallbacks.length ? [model, ...fallbacks].join(" → ") : model);
+
 // A step's settings, one string per line of its box.
 function pipelineLines(step) {
   if (step.kind === "start") return [`label: ${step.queue_label}`];
   if (step.kind === "reviewer") {
     if (step.off) return ["off"];
-    return [...step.by_risk.map((r) => `${r.risks.join(", ")}: ${r.model}`),
-      ...step.by_surface.map((s) => `+ ${s.surface} surface: ${s.model}`)];
+    return [...step.by_risk.map((r) => `${r.risks.join(", ")}: ${withFallbacks(r.model, r.fallback_models)}`),
+      ...step.by_surface.map((s) => `+ ${s.surface} surface: ${withFallbacks(s.model, s.fallback_models)}`)];
   }
   if (step.id === "merging") {
     const reruns = step.ci_reruns === 1 ? "once" : `${step.ci_reruns} times`;
@@ -28,10 +31,10 @@ function pipelineLines(step) {
       step.ci_required ? `waits for the PR's checks (${step.ci_timeout}s)` : "PR checks not required",
       // its own line: appended to the one above, it would be cut off at the box's width
       ...(step.ci_required && step.ci_reruns > 0 ? [`re-runs failed jobs ${reruns}`] : []),
-      step.fix_attempts ? `merger: ${step.model}, up to ${step.fix_attempts} fix${step.fix_attempts === 1 ? "" : "es"}` : "merger off"];
+      step.fix_attempts ? `merger: ${withFallbacks(step.model, step.fallback_models)}, up to ${step.fix_attempts} fix${step.fix_attempts === 1 ? "" : "es"}` : "merger off"];
   }
   const lines = [];
-  if (step.model) lines.push(`model: ${step.model}`);
+  if (step.model) lines.push(`model: ${withFallbacks(step.model, step.fallback_models)}`);
   if (step.id === "build") {
     lines.push("merges the base in first", `${step.protected_paths} protected, ${step.forbidden_paths} forbidden`);
   }

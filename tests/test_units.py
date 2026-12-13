@@ -12,7 +12,8 @@ from fastapi.testclient import TestClient
 from conftest import settle
 from software_factory import cli, costs, denials, github, roles, tailnet
 from software_factory.claude import AgentSpec, build_command, view
-from software_factory.config import ConfigError, check_claude_extra_args
+from software_factory import config as config_mod
+from software_factory.config import ConfigError, check_claude_extra_args, check_fallback_models, strip_fallback_model
 from software_factory.server import create_app
 from software_factory.store import RUNNING, TRANSITIONS, Refused, move
 
@@ -388,6 +389,64 @@ def test_build_command_puts_variadic_allowlist_last_and_prompt_on_stdin():
     assert cmd.index("--setting-sources") < cmd.index("--effort") < cmd.index("--disallowedTools")
     # --json-schema needs the StructuredOutput tool, which `tools` would otherwise filter out.
     assert json.loads(cmd[cmd.index("--agents") + 1])["reviewer-code"]["tools"] == ["Read", "StructuredOutput"]
+
+
+def test_build_command_fallback_model_before_variadic_flags():
+    spec = AgentSpec(role="builder", system_prompt="p", model="opus", tools=["Read"], allowed=["Read", "Edit"],
+                     schema={}, disallowed=["Bash(git push *)"], mcp_config=Path("/mcp.json"),
+                     fallback_models=["sonnet", "haiku"])
+    cmd = build_command("claude", spec, "sid", False, [], ["--effort", "low"])
+    assert cmd.count("--fallback-model") == 1 and cmd[cmd.index("--fallback-model") + 1] == "sonnet,haiku"
+    for flag in ("--mcp-config", "--disallowedTools", "--allowedTools", "--effort"):
+        assert cmd.index("--fallback-model") < cmd.index(flag), flag
+    assert cmd[-3:] == ["--allowedTools", "Read", "Edit"]
+    spec.fallback_models = []
+    assert "--fallback-model" not in build_command("claude", spec, "sid", False, [], [])
+
+
+@pytest.mark.parametrize("line", [
+    'nobody = ["opus"]', "builder = 3", 'builder = ["opus", 4]', 'builder = { a = "b" }', 'builder = [""]',
+    'builder = ["a,b"]', 'builder = ["a b"]', 'builder = ["a\\tb"]', 'builder = ["-x"]',
+])
+def test_fallback_models_config_errors(sandbox, line):
+    import tomllib
+    table, key = tomllib.loads(line), line.split(" ")[0]
+    message = re.escape(f"[fallback_models] {key}")
+    with pytest.raises(ConfigError, match=message):
+        check_fallback_models(table)
+    cfg = sandbox.factory(fallback_models=table).config
+    with pytest.raises(ConfigError, match=message):
+        cfg.fallback_models("intake", "haiku")
+    path = sandbox.repo / "factory" / "config.toml"
+    path.write_text(path.read_text() + f"\n[fallback_models]\n{line}\n")
+    with pytest.raises(ConfigError, match=message):
+        config_mod.load(sandbox.repo)
+
+
+def test_fallback_models_filtering(sandbox):
+    assert check_fallback_models({"builder": "opus", "approver": ["a", "b", "a"]}) == {
+        "builder": ["opus"], "approver": ["a", "b"]}
+    cfg = sandbox.factory(fallback_models={"builder": ["sonnet", "opus", "sonnet", "haiku"], "approver": "sonnet",
+                                           "merger": []}).config
+    assert cfg.fallback_models("builder", "opus") == ["sonnet", "haiku"]
+    assert cfg.fallback_models("builder", "fable") == ["sonnet", "opus", "haiku"]
+    assert cfg.fallback_models("approver", "haiku") == ["sonnet"]
+    assert cfg.fallback_models("approver", "sonnet") == []
+    assert cfg.fallback_models("merger", "opus") == [] and cfg.fallback_models("intake", "haiku") == []
+    assert cfg.fallback_models("reviewer-perf", "haiku") == []
+    # the template's default, merged under the repository's file
+    assert sandbox.factory().config.fallback_models("intake", "haiku") == ["opus"]
+    assert sandbox.factory().config.fallback_models("intake", "opus") == []
+
+
+def test_strip_fallback_model_from_extra_args(sandbox):
+    args = ["--effort", "low", "--fallback-model", "sonnet", "--fallback-model=haiku", "--x"]
+    assert strip_fallback_model(args) == ["--effort", "low", "--x"]
+    assert strip_fallback_model(["--effort", "low", "--fallback-model"]) == ["--effort", "low"]
+    cfg = sandbox.factory(fallback_models={"builder": []}).config
+    cfg.data["claude"]["extra_args"] = args
+    assert cfg.claude_extra_args_for("builder") == ["--effort", "low", "--x"]
+    assert cfg.claude_extra_args_for("approver") == args
 
 
 def test_extra_args_may_not_set_setting_sources():
@@ -1231,10 +1290,10 @@ def test_pipeline_endpoint_non_default_routing(sandbox):
     assert [s["id"] for s in data["steps"]] == [
         "queue", "intake", "spec", "build", "reviewer-code", "reviewer-security", "reviewer-ux", "reviewer-ui",
         "approve", "approved", "merging", "merged", "needs-info", "on-hold", "needs-human", "rejected"]
-    assert steps["reviewer-code"]["by_risk"] == [{"risks": ["low"], "model": "haiku"},
-                                                {"risks": ["medium", "high"], "model": "sonnet"}]
-    assert steps["reviewer-security"]["by_risk"] == [{"risks": ["high"], "model": "opus"}]
-    assert steps["reviewer-ui"]["by_surface"] == [{"surface": "ui", "model": "haiku"}]
+    assert steps["reviewer-code"]["by_risk"] == [{"risks": ["low"], "model": "haiku", "fallback_models": []},
+                                                {"risks": ["medium", "high"], "model": "sonnet", "fallback_models": []}]
+    assert steps["reviewer-security"]["by_risk"] == [{"risks": ["high"], "model": "opus", "fallback_models": []}]
+    assert steps["reviewer-ui"]["by_surface"] == [{"surface": "ui", "model": "haiku", "fallback_models": []}]
     assert steps["reviewer-ui"]["off"] is False and steps["reviewer-code"]["by_surface"] == []
     assert steps["reviewer-ux"]["off"] is True and steps["reviewer-ux"]["by_risk"] == []
     assert all(steps[f"reviewer-{r}"]["group"] == "review" for r in roles.REVIEWERS)
@@ -1256,6 +1315,58 @@ def test_pipeline_endpoint_non_default_routing(sandbox):
     assert data["settings"] == {"queue_label": "factory", "max_rounds": 4, "auto_merge": False, "merge_method": "squash",
                                 "escalate_paths": True, "merge_attempts": 3, "ci_required": True, "fix_attempts": 2}
     assert {e["kind"] for e in data["edges"]} == {"next", "loop", "exit"}
+
+
+def _fallbacks(data: dict) -> dict:
+    out = {}
+    for s in data["steps"]:
+        if "fallback_models" in s:
+            out[s["id"]] = s["fallback_models"]
+        for e in s.get("by_risk", []) + s.get("by_surface", []):
+            out[(s["id"], e.get("surface") or ",".join(e["risks"]))] = e["fallback_models"]
+    return out
+
+
+def test_pipeline_endpoint_fallback_models(sandbox):
+    # the template's default: only intake falls back
+    found = _fallbacks(_pipeline(sandbox))
+    assert found.pop("intake") == ["opus"]
+    assert {"spec", "build", "approve", "merging", ("reviewer-code", "low"), ("reviewer-ui", "ui")} <= set(found)
+    assert all(v == [] for v in found.values()), found
+    # a reviewer's own entry, on both its by-risk and by-surface entries, without the entry's own model
+    steps = {s["id"]: s for s in _pipeline(sandbox, fallback_models={"reviewer-code": ["sonnet", "opus"],
+                                                                     "reviewer-ui": "sonnet",
+                                                                     "merger": ["sonnet"]})["steps"]}
+    assert steps["intake"]["fallback_models"] == []
+    assert steps["reviewer-code"]["by_risk"] == [
+        {"risks": ["low"], "model": "haiku", "fallback_models": ["sonnet", "opus"]},
+        {"risks": ["medium", "high"], "model": "sonnet", "fallback_models": ["opus"]}]
+    assert steps["reviewer-ui"]["by_surface"] == [{"surface": "ui", "model": "haiku", "fallback_models": ["sonnet"]}]
+    assert steps["merging"]["fallback_models"] == ["sonnet"]
+
+
+def test_pipeline_lines_show_fallbacks(sandbox):
+    import shutil
+    from importlib import resources
+
+    from software_factory import pipeline
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    cfg = sandbox.factory(routing=PIPELINE_ROUTING, surface_reviewers={"ui": {"ui": "haiku"}},
+                          fallback_models={"intake": ["opus", "sonnet"], "reviewer-ui": "sonnet",
+                                           "reviewer-code": "sonnet", "merger": "sonnet"}).config
+    data = pipeline.describe(cfg)
+    with resources.as_file(resources.files("software_factory").joinpath("static/pipeline.js")) as path:
+        script = (f"const {{ pipelineLines }} = require({json.dumps(str(path))});"
+                  f"const d = {json.dumps(data)};"
+                  "console.log(JSON.stringify(Object.fromEntries(d.steps.map((s) => [s.id, pipelineLines(s)]))));")
+        lines = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    assert lines["intake"][0] == "model: haiku → opus → sonnet"
+    assert lines["spec"][0] == "model: haiku"
+    assert lines["reviewer-code"] == ["low: haiku → sonnet", "medium, high: sonnet"]
+    assert lines["reviewer-ui"] == ["+ ui surface: haiku → sonnet"]
+    assert lines["merging"][-1] == "merger: haiku → sonnet, up to 2 fixes"
 
 
 def test_pipeline_endpoint_auto_merge_and_no_escalate_paths(sandbox):

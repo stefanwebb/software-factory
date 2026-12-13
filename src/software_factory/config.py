@@ -55,6 +55,44 @@ def check_claude_extra_args(value: object) -> list[str]:
     return value
 
 
+def check_fallback_models(value: object) -> dict[str, list[str]]:
+    """[fallback_models] maps a role to the models it falls back to, in order: a list, or one string.
+
+    Returns each role's list with duplicates dropped (the first one kept)."""
+    from .roles import ROLES
+
+    if not isinstance(value, dict):
+        raise ConfigError(f"[fallback_models] must be a table of role = [models], got {value!r}")
+    out: dict[str, list[str]] = {}
+    for role, models in value.items():
+        if role not in ROLES:
+            raise ConfigError(f"[fallback_models] {role}: not a role; the roles are {', '.join(ROLES)}")
+        if isinstance(models, str):
+            models = [models]
+        if not isinstance(models, list) or not all(isinstance(m, str) for m in models):
+            raise ConfigError(f"[fallback_models] {role}: must be a model or a list of models, got {models!r}")
+        for m in models:
+            if not m or "," in m or any(c.isspace() for c in m) or m.startswith("-"):
+                raise ConfigError(f"[fallback_models] {role}: {m!r} isn't a model name (it is empty, or has a "
+                                  "comma, white space or a leading '-')")
+        out[role] = list(dict.fromkeys(models))
+    return out
+
+
+def strip_fallback_model(args: list[str]) -> list[str]:
+    """`args` without `--fallback-model <x>` and `--fallback-model=<x>`, wherever they appear."""
+    out: list[str] = []
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+        elif arg == "--fallback-model":
+            skip = True
+        elif not arg.startswith("--fallback-model="):
+            out.append(arg)
+    return out
+
+
 def _merge(base: dict, override: dict) -> dict:
     out = dict(base)
     for key, value in override.items():
@@ -149,6 +187,18 @@ class Config:
     def claude_extra_args(self) -> list[str]:
         return check_claude_extra_args(self.data.get("claude", {}).get("extra_args", []))
 
+    def claude_extra_args_for(self, role: str) -> list[str]:
+        """[claude] extra_args for a role's runs: its own [fallback_models] entry replaces any --fallback-model."""
+        args = self.claude_extra_args
+        if role in check_fallback_models(self.data.get("fallback_models", {})):
+            return strip_fallback_model(args)
+        return args
+
+    def fallback_models(self, role: str, model: str) -> list[str]:
+        """The models a run of `role` launched on `model` falls back to: the role's list without `model`."""
+        models = check_fallback_models(self.data.get("fallback_models", {})).get(role, [])
+        return [m for m in models if m != model]
+
     @property
     def ci(self) -> dict[str, Any]:
         """[ci]: whether the PR's checks must pass before a merge, and how long to wait for them."""
@@ -230,4 +280,5 @@ def load(repo: Path) -> Config:
     missing = [r for r in FIXED_ROLES if r not in data["models"]]
     if missing:
         raise ConfigError(f"[models] is missing: {', '.join(missing)}")
+    check_fallback_models(data.get("fallback_models", {}))
     return Config(data, paths)

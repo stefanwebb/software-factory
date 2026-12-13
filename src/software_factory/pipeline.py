@@ -28,18 +28,21 @@ def known_reviewers(config: Config) -> list[str]:
 
 
 def _reviewer(config: Config, name: str) -> dict[str, Any]:
+    role = f"reviewer-{name}"
     by_risk: list[dict[str, Any]] = []
     for risk, reviewers in config["routing"].items():
         if name not in reviewers:
             continue
         entry = next((e for e in by_risk if e["model"] == reviewers[name]), None)
         if entry is None:
-            by_risk.append({"risks": [risk], "model": reviewers[name]})
+            by_risk.append({"risks": [risk], "model": reviewers[name],
+                            "fallback_models": config.fallback_models(role, reviewers[name])})
         else:
             entry["risks"].append(risk)
-    by_surface = [{"surface": surface, "model": reviewers[name]}
+    by_surface = [{"surface": surface, "model": reviewers[name],
+                   "fallback_models": config.fallback_models(role, reviewers[name])}
                   for surface, reviewers in config["surface_reviewers"].items() if name in reviewers]
-    return {"id": f"reviewer-{name}", "kind": "reviewer", "stage": "review", "label": name, "group": "review",
+    return {"id": role, "kind": "reviewer", "stage": "review", "label": name, "group": "review",
             "by_risk": by_risk, "by_surface": by_surface, "off": not by_risk and not by_surface}
 
 
@@ -57,19 +60,23 @@ def describe(config: Config) -> dict[str, Any]:
     def step(id: str, kind: str, stage: str | None, label: str, **extra: Any) -> dict[str, Any]:
         return {"id": id, "kind": kind, "stage": stage, "label": label, "group": None, **extra}
 
+    def models(role: str) -> dict[str, Any]:
+        model = config.model(role)
+        return {"model": model, "fallback_models": config.fallback_models(role, model)}
+
     steps = [step("queue", "start", None, "GitHub issue", queue_label=labels["queue"])]
-    steps += [step(id, "agent", stage, label, role=role, model=config.model(role)) for id, stage, label, role in AGENTS]
-    steps.append(step("build", "agent", "build", "Builder", role="builder", model=config.model("builder"),
+    steps += [step(id, "agent", stage, label, role=role, **models(role)) for id, stage, label, role in AGENTS]
+    steps.append(step("build", "agent", "build", "Builder", role="builder", **models("builder"),
                       protected_paths=len(config["protected_paths"]), forbidden_paths=len(config.forbidden_paths)))
     steps += [_reviewer(config, name) for name in known_reviewers(config)]
-    steps.append(step("approve", "agent", "approve", "Approver", role="approver", model=config.model("approver"),
+    steps.append(step("approve", "agent", "approve", "Approver", role="approver", **models("approver"),
                       escalate_paths=escalate))
     if not auto_merge:
         steps.append(step("approved", "wait", "approved", "Approved", label_name=labels["approved"]))
     steps += [
         step("merging", "end", "merging", "Merging", merge_method=config["merge_method"],
              merge_attempts=MERGE_ATTEMPTS, ci_required=ci["required"], ci_timeout=ci["timeout"], ci_reruns=ci["reruns"],
-             fix_attempts=fixes, role="merger", model=config.model("merger")),
+             fix_attempts=fixes, role="merger", **models("merger")),
         step("merged", "end", "merged", "Merged"),
         step("needs-info", "wait", "needs-info", "Needs info", label_name=labels["needs_info"]),
         step("on-hold", "wait", "on-hold", "On hold", depends="Depends on #N"),

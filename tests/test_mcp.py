@@ -102,6 +102,15 @@ def test_doctor_validates_escalate_paths(sandbox, capsys, monkeypatch):
     assert "FAIL  escalate_paths: escalate_paths must be a list of strings" in capsys.readouterr().out
 
 
+def test_doctor_fails_a_bad_fallback_models_table(sandbox, capsys, monkeypatch):
+    monkeypatch.setenv("FACTORY_SRT", "/nonexistent/srt")  # keep the sandbox self-test out of this
+    cfg = sandbox.repo / "factory" / "config.toml"
+    cfg.write_text(cfg.read_text() + '\n[fallback_models]\nbuilder = ["a,b"]\n')
+    assert cli.main(["doctor", "--repo", str(sandbox.repo)]) != 0
+    out = capsys.readouterr().out
+    assert "FAIL  factory/config.toml: [fallback_models] builder: 'a,b' isn't a model name" in out
+
+
 def test_doctor_validates_forbidden_paths_and_claude_extra_args(sandbox, capsys, monkeypatch):
     monkeypatch.setenv("FACTORY_SRT", "/nonexistent/srt")  # keep the sandbox self-test out of this
     cfg = sandbox.repo / "factory" / "config.toml"

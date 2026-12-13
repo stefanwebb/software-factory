@@ -795,3 +795,56 @@ async def test_intake_settles_open_questions_and_says_which(sandbox):
     comment = sandbox.gh()["issues"]["60"]["comments"][0]["body"]
     assert "### Factory intake: ACCEPT" in comment and choice in comment
     assert "factory:needs-info" not in sandbox.gh()["issues"]["60"]["labels"]
+
+
+async def _fallbacks(sandbox, f) -> tuple[dict, dict[str, list[str]]]:
+    """Run issue 1 to approval; each role's recorded --fallback-model values."""
+    sandbox.add_issue(1, "Add a feature file")
+    job = await f.run_issue(1)
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+    calls = sandbox.calls()
+    assert [c["role"] for c in calls] == ["intake", "spec-writer", "builder", "reviewer-code", "approver"]
+    return job, {c["role"]: c["fallback_models"] for c in calls}
+
+
+async def test_fallback_model_by_default_only_for_intake(sandbox):
+    f = sandbox.factory()
+    job, found = await _fallbacks(sandbox, f)
+    assert found == {"intake": ["opus"], "spec-writer": [], "builder": [], "reviewer-code": [], "approver": []}
+    assert f.config.fallback_models("merger", f.config.model("merger")) == []
+    # the run's log says so, right after the model; the run's own model is unchanged
+    notes = {r["agent"]: json.loads((f.job_dir(job) / r["log"]).read_text().splitlines()[0])["text"]
+             for r in job["runs"]}
+    assert "--agent intake --model haiku --fallback-model opus --setting-sources user" in notes["intake"]
+    assert "--model sonnet --setting-sources user" in notes["builder"]
+    assert job["runs"][0]["model"] == "haiku"
+
+
+async def test_fallback_models_per_role(sandbox):
+    f = sandbox.factory(fallback_models={"builder": ["sonnet", "haiku"], "reviewer-code": "haiku"})
+    f.config.data["models"]["builder"] = "opus"
+    f.config.data["routing"]["low"]["code"] = "sonnet"
+    _, found = await _fallbacks(sandbox, f)
+    assert found == {"intake": [], "spec-writer": [], "builder": ["sonnet,haiku"], "reviewer-code": ["haiku"],
+                     "approver": []}
+
+
+@pytest.mark.parametrize("setting", ["off", "same model"])
+async def test_no_fallback_model_when_none_are_left(sandbox, setting):
+    if setting == "off":
+        f = sandbox.factory(fallback_models={"intake": []})
+    else:
+        f = sandbox.factory()
+        f.config.data["models"]["intake"] = "opus"
+    _, found = await _fallbacks(sandbox, f)
+    assert found["intake"] == []
+
+
+@pytest.mark.parametrize("extra", [["--fallback-model", "sonnet"], ["--fallback-model=sonnet"]])
+async def test_fallback_models_replace_the_one_in_extra_args(sandbox, extra):
+    f = sandbox.factory()
+    f.config.data["claude"]["extra_args"] = extra
+    _, found = await _fallbacks(sandbox, f)
+    assert found == {"intake": ["opus"], "spec-writer": ["sonnet"], "builder": ["sonnet"],
+                     "reviewer-code": ["sonnet"], "approver": ["sonnet"]}
