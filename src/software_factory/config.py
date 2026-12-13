@@ -103,6 +103,10 @@ class Paths:
         return self.factory / "queue-order.json"
 
     @property
+    def auto_refresh(self) -> Path:
+        return self.factory / "auto-refresh.json"
+
+    @property
     def worktrees(self) -> Path:
         return self.repo / ".worktrees"
 

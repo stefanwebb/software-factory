@@ -346,20 +346,27 @@ runs across pull requests.
 
 ## Concurrency and the queue
 
-**Run queue** drains the queue. It refreshes the list of open `factory`
-issues, restarts any running jobs that aren't active, and starts new jobs
-until `concurrency` jobs are running. Each time a job stops, it refills. It
-also notices when an issue's author has replied to a `needs-info` question,
-and sends that job back to intake, and it does the same for an `on-hold` job
-once everything its issue depends on has merged. Like **Refresh queue**, it checks each
-`needs-human` or `approved` job's PR for new feedback from you and starts a
-round for it, and ends jobs whose PR was merged or closed on GitHub. A job
-that stopped with an error isn't retried during the same drain.
+Each repository has an **Auto-refresh** toggle in the web UI's top bar. While
+it is on, the factory checks the queue at once, then every `[watch] interval`
+seconds (60 if that is `0`), and right after a job stops and frees a slot, so
+labelling an issue `factory` is enough to start it. A check refreshes the list
+of open `factory` issues, restarts running jobs that aren't active, and starts
+new jobs until `concurrency` jobs are running. It also notices when an issue's
+author has replied to a `needs-info` question, and sends that job back to
+intake, and it does the same for an `on-hold` job once everything its issue
+depends on has merged. It checks each `needs-human` or `approved` job's PR for
+new feedback from you and starts a round for it, and ends jobs whose PR was
+merged or closed on GitHub. A check never restarts a job that stopped with an
+error or was interrupted by a restart; those wait for **Resume**.
 
-**Watch mode** (`[watch] interval` or `factory serve --watch`) does the same
-on a timer, so labelling an issue `factory` is enough to start it. A watch
-check never restarts a job that stopped with an error or was interrupted by a
-restart; those wait for **Resume**.
+While Auto-refresh is off, no queued issue starts by itself; jobs already under
+way, merges included, run to their end. The state is saved per repository in
+`factory/auto-refresh.json` and survives a restart. `factory init` gitignores
+it; in a repository set up before, `factory doctor`'s "runtime state
+gitignored" check fails until you re-run `factory init` or add
+`/factory/auto-refresh.json` to `.gitignore`. With nothing saved, it
+starts on when `[watch] interval` is above `0`. `factory serve --watch` starts
+every repository on, and `--watch 0` starts them off, for that run only.
 
 To start one issue on its own, press **Run** next to it in the queue, or
 `POST /api/repos/<repo>/issues/<n>/run`.
@@ -378,7 +385,7 @@ array of issue numbers. `factory init` adds it to `.gitignore` next to
 On each refresh the queue is the saved issues still queued, in saved order,
 then every other issue in start order, so new issues join the end. An issue
 that gets a job, loses the label or is closed drops out of the saved order. A
-drain walks this order but still skips every issue with unmerged
+check walks this order but still skips every issue with unmerged
 dependencies, wherever it sits, so a card placed above its prerequisite waits
 and the next unblocked issue starts. With no saved order, or after **Reset
 order**, the queue is in start order. If the file can't be read, the factory
@@ -402,7 +409,7 @@ the bodies of open, labelled issues are read, never comments.
 
 A requirement is met only when #N is **merged**: its factory job reached
 `merged`, or #N was closed by a pull request that was merged. Until then the
-issue stays in the queue and a drain or watch check skips it without using a
+issue stays in the queue and Auto-refresh's checks skip it without using a
 slot, so unrelated issues still start. It keeps waiting when #N:
 
 - is still queued or being built (`waiting for #N to be merged`);
@@ -419,8 +426,8 @@ number, which is plain issue-number order when nothing declares a
 dependency. If issues require each other in a cycle, the factory shows a
 notice once, ignores those declarations, and runs them in issue-number order.
 
-When a dependency is merged on GitHub, the waiting issue starts on the next
-**Run queue** or watch check. **Run** on a single issue ignores dependencies:
+When a dependency is merged on GitHub, the waiting issue starts on
+Auto-refresh's next check. **Run** on a single issue ignores dependencies:
 the UI asks you to confirm first.
 
 ### On hold: intake found a dependency
@@ -441,8 +448,8 @@ An `on-hold` job holds no slot and isn't waiting on a person. Its issue shows
 in the board's **Queue** column again, with the usual `blocked by #N` chips
 and the line "On hold: intake found it builds on work that isn't merged yet."
 From there the rules above apply: when everything the issue depends on has
-merged, the next **Run queue**, watch check or freed slot sends the **same
-job** back to intake, and it carries on. The WAIT decision is kept as
+merged, Auto-refresh's next check (on its timer, or when a job frees a slot)
+sends the **same job** back to intake, and it carries on. The WAIT decision is kept as
 `intake-<k>.md`.
 
 To build it sooner, press **Run** on the issue (the UI asks you to confirm,

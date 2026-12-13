@@ -76,7 +76,12 @@ class Factory:
     def __init__(self, config: Config, gh: GitHub | None = None, watch: int | None = None):
         self.config = config
         self.name = config.paths.repo.name  # how the server's addresses and events refer to this repository
-        self.watch_interval = config.watch_interval if watch is None else check_watch_interval(watch)
+        # Auto-refresh: `watch` None means no flag (the saved state), 0 starts it off, N > 0 starts it on every N s.
+        watch = None if watch is None else check_watch_interval(watch)
+        self.auto_interval = watch or config.watch_interval or 60
+        self.auto_checked_at: str | None = None  # when the last check read the queue
+        self._stopping = False  # shutdown has begun: jobs it cancels start no check
+        self._sleeping = False  # the auto-refresh loop is waiting for its next check
         self.watcher: asyncio.Task | None = None
         self.watch_sleep = asyncio.sleep
         self.paths = config.paths
@@ -90,18 +95,16 @@ class Factory:
         self._entries: dict[int, dict] = {}  # the last refresh's issues by number
         self._default_order: list[int] = []  # deps.start_order's order of the last refresh
         self.queue_order = self._load_queue_order()  # the operator's order for queued issues; empty: the default
+        self.auto_on = self._load_auto() if watch is None else watch > 0
         self.dependencies: dict = {"edges": [], "cycles": []}
         self._cycles_seen: set[frozenset[int]] = set()
         self.blocked: dict[int, str] = {}  # issue number → why `_create` refused it as unapproved
-        self.draining = False
-        self.drain_failed: set[str] = set()
         self.merge_queue: list[str] = []  # jobs at the merge step, in order of arrival; one merges at a time
         self.merge_holder: str | None = None  # the job whose turn it is
         self.merge_phase: str | None = None  # what the holder is doing: sync, checks, fix-conflict or fix-checks
         self._merge_changed = asyncio.Event()  # set (and replaced) whenever the queue or a job's stage changes
         self.lock = asyncio.Lock()
         self.filing = asyncio.Lock()  # one follow-up filed at a time, so none is filed twice
-        self.filing_waits: set[int] = set()  # issues filed from follow-ups that don't have a job yet
         self._background: set[asyncio.Task] = set()
         self._checkout_lock = asyncio.Lock()  # one update of the main checkout at a time
         self._intakes = 0  # intake runs reading the main checkout; no update starts while there are any
@@ -146,14 +149,14 @@ class Factory:
             "name": self.name,
             "repo": str(self.paths.repo),
             "config": {k: self.config[k] for k in ("concurrency", "max_rounds", "base_branch", "auto_merge")}
-                      | {"labels": self.config.labels, "sandbox": self.sandbox.enabled, "watch": self.watch_interval},
+                      | {"labels": self.config.labels, "sandbox": self.sandbox.enabled},
             "merge_queue": list(self.merge_queue),
             "jobs": [self.public(j) for j in jobs],
             "issues": self.issues,
             "issues_at": self.issues_at,
             "dependencies": self.dependencies,
             "queue_order": self.queue_order,
-            "draining": self.draining,
+            "auto": self.auto_state(),
             "total_usd": round(sum(costs.totals(j)["cost_usd"] for j in jobs), 4),
         }
 
@@ -294,6 +297,46 @@ class Factory:
         tmp.write_text(json.dumps(order) + "\n")
         os.replace(tmp, path)
 
+    def _load_auto(self) -> bool:
+        """The saved auto-refresh state; with no file, or with a notice when it can't be read, the config's."""
+        path = self.paths.auto_refresh
+        default = self.config.watch_interval > 0
+        try:
+            data = json.loads(path.read_text())
+        except FileNotFoundError:
+            return default
+        except (OSError, ValueError):
+            data = None
+        if not isinstance(data, dict) or type(data.get("on")) is not bool:
+            self.notice(f"Couldn't read the saved auto-refresh state in {path}; using [watch] interval.")
+            return default
+        return data["on"]
+
+    def _save_auto(self, on: bool) -> None:
+        """Write the auto-refresh state atomically."""
+        path = self.paths.auto_refresh
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+        tmp.write_text(json.dumps({"on": on}) + "\n")
+        os.replace(tmp, path)
+
+    def auto_state(self) -> dict:
+        return {"on": self.auto_on, "interval": self.auto_interval, "checked_at": self.auto_checked_at}
+
+    def _publish_auto(self) -> None:
+        self.bus.publish({"type": "auto", "auto": self.auto_state()})
+
+    def set_auto(self, on: bool) -> None:
+        """Turn auto-refresh on or off and save it. Off lets a check in progress finish; a sleeping loop stops."""
+        self._save_auto(on)
+        self.auto_on = on
+        self._publish_auto()
+        if on:
+            self.start_watch()
+        elif self.watcher and self._sleeping:
+            self.watcher.cancel()
+            self.watcher = None  # turned on again at once, a new loop starts
+
     def _ordered(self) -> list[dict]:
         """A new list of the last refresh's issues: the saved order's queued issues first, then the rest in
         the default order. Saved numbers that are no longer queued are dropped from the saved order."""
@@ -343,36 +386,20 @@ class Factory:
             return None
         return {"issue": n, "kind": "closed", "reason": f"#{n} was closed without a merged PR"}
 
-    async def run_queue(self, *, by: str | None = None) -> None:
-        """Drain the queue: keep `concurrency` jobs going until nothing is left to start."""
-        self.drain_failed = set()
-        self._set_draining(True)
-        await self._fill(by=by, acted=True)
-
-    async def _fill(self, watch: bool = False, *, by: str | None = None, acted: bool = False) -> bool:
-        """Start what the queue allows; False when the queue couldn't be read. With `watch` (a watch tick, or
-        the drain after filing a follow-up) it never restarts a job that stopped with an error, and leaves
-        `draining` alone if the queue can't be read: retrying on a timer would spend money on a broken job
-        forever, so only a human's Resume or Run queue does that.
-
-        With `acted` (a human's Run queue, never a watch tick, a refill or the drain after filing a
-        follow-up), each job this call starts gets a `run` entry by `by`."""
-        acted = acted and not watch
+    async def _fill(self) -> bool:
+        """An auto-refresh check: re-read the queue and start what it allows; False when the queue couldn't be
+        read. It never restarts a job that stopped with an error: retrying on a timer would spend money on a
+        broken job forever, so only a human's Resume does that. It records no actor."""
         async with self.lock:
             try:
                 await self.refresh_issues()
                 operator = await self.gh.login()
             except Exception as e:  # noqa: BLE001 - surfaced to the UI
-                if not watch:
-                    self._set_draining(False)
                 self.notice(f"Couldn't read the queue: {e}")
                 return False
             for job in self.store.running():
-                if (job["id"] not in self.tasks and job["id"] not in self.drain_failed
-                        and not (watch and job.get("error"))):
+                if job["id"] not in self.tasks and not job.get("error"):
                     self._start(job)
-                    if acted:
-                        self._acted(job, "run", by)
             free = self.config.concurrency - self.slots_used()
             for issue in self.issues:
                 if free <= 0:
@@ -383,7 +410,7 @@ class Factory:
                 if job is None:
                     before = self.blocked.get(issue["number"])
                     try:
-                        created = await self._create(issue["number"])
+                        await self._create(issue["number"])
                     except Unapproved as e:
                         if str(e) != before:
                             self.notice(str(e))
@@ -391,24 +418,16 @@ class Factory:
                     except Exception as e:  # noqa: BLE001
                         self.notice(f"Issue #{issue['number']}: {e}")
                         continue
-                    if acted:
-                        self._acted(created, "run", by)
                     free -= 1
-                elif job["stage"] == "on-hold" and job["id"] not in self.drain_failed and job["id"] not in self.tasks:
+                elif job["stage"] == "on-hold" and job["id"] not in self.tasks:
                     await self._reopen_intake(job, "what it was waiting for has merged")
                     self._start(job)
                     free -= 1
-                elif job["stage"] == "needs-info" and job["id"] not in self.drain_failed:
+                elif job["stage"] == "needs-info":
                     if replied_since_question(await self.gh.issue(job["issue"]), operator):
                         await self._reopen_intake(job, "the author replied")
                         self._start(job)
-                        if acted:
-                            self._acted(job, "run", by)
                         free -= 1
-            if not self.tasks:
-                self._set_draining(False)
-            queued = {i["number"] for i in self.issues}
-            self.filing_waits = {n for n in self.filing_waits if n in queued and self.store.by_issue(n) is None}
             self.bus.publish({"type": "state", "state": self.snapshot()})
             return True
 
@@ -417,26 +436,34 @@ class Factory:
         return sum(1 for j in self.store.running()
                    if j["id"] not in self.merge_queue or j["id"] == self.merge_holder)
 
-    def _set_draining(self, value: bool) -> None:
-        self.draining = value
-        self.bus.publish({"type": "draining", "draining": value})
-
     def start_watch(self) -> None:
-        """Start the watch loop, if watch mode is on and it isn't running yet."""
-        if not self.watch_interval or (self.watcher and not self.watcher.done()):
+        """Start the auto-refresh loop, if auto-refresh is on and the loop isn't running yet."""
+        if not self.auto_on or self._stopping or (self.watcher and not self.watcher.done()):
             return
         self.watcher = asyncio.create_task(self._watch(), name="watcher")
 
     async def _watch(self) -> None:
-        while True:
+        while self.auto_on and not self._stopping:
             await self.watch_tick()
-            await self.watch_sleep(self.watch_interval)
+            if not self.auto_on:
+                break
+            self._sleeping = True
+            try:
+                await self.watch_sleep(self.auto_interval)
+            finally:
+                self._sleeping = False
 
-    async def watch_tick(self) -> None:
+    async def watch_tick(self) -> bool:
+        """One auto-refresh check; True when it read the queue."""
         try:
-            await self._fill(watch=True)
+            read = await self._fill()
         except Exception as e:  # noqa: BLE001 - surfaced to the UI; the loop goes on
-            self.notice(f"Watch: couldn't check the queue: {e}")
+            self.notice(f"Auto-refresh: couldn't check the queue: {e}")
+            return False
+        if read:
+            self.auto_checked_at = now()
+            self._publish_auto()
+        return read
 
     async def run_issue(self, number: int, *, by: str | None = None) -> dict:
         async with self.lock:
@@ -524,11 +551,9 @@ class Factory:
         self._merge_wake()  # a job that stopped may be what another was waiting behind
         job = self.store.jobs.get(job_id)
         if job:
-            if job.get("error"):
-                self.drain_failed.add(job_id)
             self.save(job)
-        if self.draining or self.filing_waits:
-            refill = asyncio.get_running_loop().create_task(self._fill(watch=not self.draining))
+        if self.auto_on and not self._stopping:  # a slot is free: the next queued issue needn't wait for the timer
+            refill = asyncio.get_running_loop().create_task(self.watch_tick())
             self._background.add(refill)
             refill.add_done_callback(self._background.discard)
 
@@ -1863,8 +1888,8 @@ class Factory:
         return job
 
     async def file_follow_up(self, job_id: str, fid: str) -> dict:
-        """File an open follow-up as an issue labelled for the queue, then start what the queue allows; the
-        issue's job starts when a slot is free (`filing_waits`). Allowed at any stage of the source job."""
+        """File an open follow-up as an issue labelled for the queue; with auto-refresh on, then run a check,
+        so its job starts when a slot is free. Allowed at any stage of the source job."""
         async with self.filing:
             job = self.store.get(job_id)
             item = followups.get(job, fid)
@@ -1872,32 +1897,44 @@ class Factory:
                 raise Refused(f"follow-up {fid} was already filed as issue #{item['issue']}")
             if item["status"] != "open":
                 raise Refused(f"follow-up {fid} is {item['status']}, not open; restore it first")
+            title = item["title"][:followups.MAX_TITLE]
             try:
-                created = await self.gh.create_issue(item["title"][:followups.MAX_TITLE],
-                                                     followups.issue_body(job, item), self.config.labels["queue"])
+                queued = await self.gh.list_issues(self.config.labels["queue"])
+            except Exception as e:  # noqa: BLE001 - shown to the operator; nothing was recorded
+                raise Refused("Couldn't check GitHub for an issue already filed from this suggestion, "
+                              f"so nothing was filed; try again: {e}") from e
+            if duplicate := followups.filed_already(title, queued):
+                raise Refused(f"Issue #{duplicate['number']} is already queued with this title and came from a "
+                              "suggested follow-up; if it is this suggestion, dismiss the card instead of filing it again.")
+            try:
+                created = await self.gh.create_issue(title, followups.issue_body(job, item), self.config.labels["queue"])
             except Exception as e:  # noqa: BLE001 - shown to the operator; nothing was recorded
                 raise Refused(f"Couldn't create the issue on GitHub: {e}") from e
             number = created["number"]
             item.update(status="filed", issue=number, issue_url=created["url"], filed_at=now())
             self._write_follow_ups(job)
             self.note(job, f"follow-up {fid} filed as issue #{number}")
-        self.filing_waits.add(number)
+        if not self.auto_on or self._stopping:
+            return job
         try:
-            read = await self._fill(watch=True)
-        except Exception as e:  # noqa: BLE001 - the issue is filed; Run queue or a refill can still start it
+            read = await self._fill()
+        except Exception as e:  # noqa: BLE001 - the issue is filed; the next check can still start it
             self.notice(f"Issue #{number} was filed but its job couldn't start: {e}")
             return job
-        if read and not any(i["number"] == number for i in self.issues):
-            self.notice(f"Issue #{number} was filed but isn't in the queue yet; Refresh queue or Run queue picks it up.")
+        if read:
+            self.auto_checked_at = now()
+            self._publish_auto()
+            if not any(i["number"] == number for i in self.issues):
+                self.notice(f"Issue #{number} was filed but isn't in the queue yet; the next check picks it up.")
         return job
 
     async def shutdown(self) -> None:
+        self._stopping = True
         if self.watcher:
             self.watcher.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self.watcher
             self.watcher = None
-        self._set_draining(False)
         tasks = list(self.tasks.values())
         for task in tasks:
             task.cancel()

@@ -614,7 +614,35 @@ def test_page_load_refresh_reads_queue_without_starting_jobs(sandbox):
         assert r.status_code == 200
         state = r.json()
         assert [i["number"] for i in state["issues"]] == [1] and state["issues_at"]
-        assert state["jobs"] == [] and state["draining"] is False
+        assert state["jobs"] == [] and state["auto"] == {"on": False, "interval": 60, "checked_at": None}
+
+
+def test_queue_auto_endpoint_turns_auto_refresh_on_and_off(sandbox):
+    f = sandbox.factory()
+    app = create_app(f)
+    events, unsubscribe = f.bus.subscribe(lambda e: e["type"] == "auto")  # the app gives f the hub's bus
+    with TestClient(app, base_url="http://localhost:8765") as client:
+        for bad in ({}, {"on": "yes"}, {"on": 1}, [True], {"on": None}):
+            r = client.post("/api/repos/repo/queue/auto", json=bad)
+            assert r.status_code == 409 and r.json()["error"] == 'send {"on": true} or {"on": false}', bad
+        assert not f.paths.auto_refresh.exists() and events.empty()
+        r = client.post("/api/repos/repo/queue/auto", json={"on": True})
+        assert r.status_code == 200 and r.json()["auto"]["on"] is True and r.json()["auto"]["interval"] == 60
+        assert json.loads(f.paths.auto_refresh.read_text()) == {"on": True}
+        r = client.post("/api/repos/repo/queue/auto", json={"on": False})
+        assert r.status_code == 200 and r.json()["auto"]["on"] is False
+        assert json.loads(f.paths.auto_refresh.read_text()) == {"on": False}
+        assert client.post("/api/repos/nope/queue/auto", json={"on": True}).status_code == 404
+        assert client.post("/api/repos/repo/queue/run", json={}).status_code in (404, 405)
+        assert client.post("/api/repos/repo/queue/auto", content='{"on": true}',
+                           headers={"content-type": "text/plain"}).status_code == 415
+        assert client.post("/api/repos/repo/queue/auto", json={"on": True},
+                           headers={"origin": "https://evil.example"}).status_code == 403
+    unsubscribe()
+    published = []
+    while not events.empty():
+        published.append(events.get_nowait()["auto"]["on"])
+    assert published[:2] == [True, False] and not f.auto_on
 
 
 def test_page_load_refresh_failure_keeps_cached_queue(sandbox):
@@ -639,7 +667,7 @@ def test_app_js_refreshes_queue_on_load():
     hub = lines[lines.index("function applyHub(hub) {"):lines.index("function onEvent(evt) {")]
     assert "  const first = !S.booted;" in hub and "  if (first) loadQueue(true);" in hub
     load = lines[lines.index("function loadQueue(always) {"):][:6]
-    assert any('act($("refresh"), refreshQueue)' in line for line in load)
+    assert any("refreshQueue().catch((e) => toast(e.message))" in line for line in load)
     onopen = [line for line in lines if "es.onopen" in line or "es.onerror" in line]
     assert onopen and not any("refresh" in line.lower() for line in onopen)
 
@@ -650,7 +678,8 @@ def test_top_bar_icon_buttons_have_names():
     html = static.joinpath("index.html").read_text()
     js = static.joinpath("app.js").read_text()
     actions = html[html.index('<div class="top-actions">'):html.index("</header>")]
-    for button_id, svgs in (("run-queue", 2), ("refresh", 1), ("bell", 2)):
+    assert 'id="run-queue"' not in html and 'id="refresh"' not in html
+    for button_id, svgs in (("auto-refresh", 2), ("bell", 2), ("install", 1)):
         start = actions.index(f'<button id="{button_id}"')
         button = actions[start:actions.index("</button>", start)]
         tag = button[:button.index(">") + 1]
@@ -659,7 +688,10 @@ def test_top_bar_icon_buttons_have_names():
         assert len(re.findall(r'<svg [^>]*aria-hidden="true"', button)) == svgs, button_id
         # nothing visible but the icons
         assert not re.sub(r"<[^>]*>", "", button[len(tag):]).strip(), button_id
-    assert 'class="i-play"' in actions and 'class="i-drain"' in actions
+    assert 'class="i-auto"' in actions and 'class="i-auto-off"' in actions
+    assert re.search(r'<button id="auto-refresh"[^>]*aria-pressed="false"[^>]*disabled', actions)
+    assert re.search(r'<button id="install"[^>]*\shidden[\s>]', actions)
+    assert "Install app" not in actions
     assert 'class="i-bell"' in actions and 'class="i-bell-off"' in actions
     assert 'id="bell-text"' not in html and "bell-text" not in js
     css = static.joinpath("app.css").read_text()
@@ -667,11 +699,76 @@ def test_top_bar_icon_buttons_have_names():
     width = int(re.search(r"\bwidth: (\d+)px", rule).group(1))
     height = int(re.search(r"\bheight: (\d+)px", rule).group(1))
     assert width == height >= 32 and "padding: 0" in rule
-    assert re.search(r"\.draining [^{]*\{[^}]*animation:", css)
+    assert ".draining" not in css and "#run-queue" not in css
+    # on and off differ by which icon shows, not only by colour
+    assert re.search(r"\.auto\.on \.i-auto-off[^{]*\{ display: none; \}", css)
+    assert re.search(r"\.auto\.on \.i-auto \{ display: block; \}", css)
     assert re.search(r"\.bell\.blocked \{[^}]*dashed", css)
     narrow = css[css.index("@media (max-width: 900px)"):]
     narrow = narrow[:narrow.index("\n}\n")]
     assert ".bell span" not in narrow and "#install { display: none; }" in narrow
+
+
+def test_settings_link_is_an_icon_at_every_width():
+    from importlib import resources
+    static = resources.files("software_factory").joinpath("static")
+    html = static.joinpath("index.html").read_text()
+    actions = html[html.index('<div class="top-actions">'):html.index("</header>")]
+    start = actions.index('<a id="settings-link"')
+    link = actions[start:actions.index("</a>", start)]
+    tag = link[:link.index(">") + 1]
+    assert 'href="#/settings"' in tag and re.search(r'title="Settings[^"]*"', tag)
+    assert "label" not in re.search(r'class="([^"]*)"', tag).group(1)
+    label = re.search(r'aria-label="([^"]*)"', tag)
+    assert label is None or label.group(1) == "Settings"
+    assert link.count("<svg") == 1 and len(re.findall(r'<svg [^>]*aria-hidden="true"', link)) == 1
+    assert 'class="i-gear"' in link
+    assert '<span class="visually-hidden">Settings</span>' in link
+    css = static.joinpath("app.css").read_text()
+    medias, base, rest = [], [], css
+    while "@media" in rest:
+        before, rest = rest.split("@media", 1)
+        base.append(before)
+        end = rest.index("\n}\n")
+        medias.append("@media" + rest[:end])
+        rest = rest[end:]
+    base = "".join(base) + rest
+    for media in medias:
+        assert ".i-gear" not in media and "#settings-link .label" not in media
+        for selector, body in re.findall(r"([^{}]*)\{([^}]*)\}", media):
+            if "settings-link" in selector:
+                assert "visually-hidden" not in selector and "display" not in body, selector
+    rule = re.search(r"^\.top-actions a#settings-link \{([^}]*)\}", base, re.M).group(1)
+    assert "width: 34px" in rule and "height: 34px" in rule and "padding: 0" in rule
+    phone = next(m for m in medias
+                 if m.startswith("@media (max-width: 600px), (max-width: 900px) and (max-height: 500px)"))
+    rule = re.search(r"a#settings-link \{([^}]*)\}", phone).group(1)
+    assert "width: 44px" in rule and "height: 44px" in rule
+    gear = re.search(r"^\.i-gear \{([^}]*)\}", base, re.M).group(1)
+    assert "display: none" not in gear
+
+
+def test_suggestion_card_icon_buttons_css():
+    import re
+    from importlib import resources
+    css = resources.files("software_factory").joinpath("static/app.css").read_text()
+    medias, base, rest = [], [], css
+    while "@media" in rest:
+        before, rest = rest.split("@media", 1)
+        base.append(before)
+        end = rest.index("\n}\n")
+        medias.append("@media" + rest[:end])
+        rest = rest[end:]
+    base = "".join(base) + rest
+    rule = re.search(r"^\.card\.suggestion \.actions button\.icon \{([^}]*)\}", base, re.M).group(1)
+    assert "width: 24px" in rule and "height: 24px" in rule
+    phone = next(m for m in medias
+                 if m.startswith("@media (max-width: 600px), (max-width: 900px) and (max-height: 500px)"))
+    rule = re.search(r"\.card\.suggestion \.actions button\.icon \{([^}]*)\}", phone).group(1)
+    assert "width: 44px" in rule and "height: 44px" in rule
+    # the top bar's icon buttons keep their own size
+    rule = re.search(r"^button\.icon \{([^}]*)\}", base, re.M).group(1)
+    assert "width: 34px; height: 34px" in rule
 
 
 def test_act_keeps_icon_button_children():
@@ -690,11 +787,11 @@ def test_act_keeps_icon_button_children():
 def test_top_bar_state_labels():
     from importlib import resources
     js = resources.files("software_factory").joinpath("static/app.js").read_text()
-    assert re.search(r'st\.draining \? "Draining the queue" : "Run queue"', js)
-    for label in ("Notifications on: click to turn off", "Notifications off: click to turn on",
+    for label in ("Auto-refresh on: click to turn off", "Auto-refresh off: click to turn on",
+                  "Notifications on: click to turn off", "Notifications off: click to turn on",
                   "Notifications blocked by the browser"):
         assert f'"{label}"' in js
-    for gone in ("Draining queue…", "Notify me", '"Notifying"'):
+    for gone in ("Draining", "Run queue", "Refresh queue", "Notify me", '"Notifying"'):
         assert gone not in js
 
 
@@ -812,7 +909,7 @@ def test_app_js_board_has_a_merging_column():
     start = css.index("\n.kanban {")
     assert "repeat(6, minmax(250px, 1fr))" in css[start:css.index("}", start)]
     start = css.index(".kanban.no-done {")
-    assert "repeat(5, minmax(250px, 1fr))" in css[start:css.index("}", start)]
+    assert "repeat(5, minmax(250px, 1fr)) auto" in css[start:css.index("}", start)]
 
 
 def test_top_bar_wraps_on_narrow_screens():
@@ -822,10 +919,33 @@ def test_top_bar_wraps_on_narrow_screens():
     assert "flex-wrap: wrap" in css[start:css.index("}", start)]
     start = css.index(".top-actions {")
     assert "flex-wrap: wrap" in css[start:css.index("}", start)]
-    start = css.index("@media (max-width: 900px)")
+    start = css.index("@media (max-width: 1100px)")
     media = css[start:css.index("\n}\n", start)]
     start = media.index(".top-actions {")
     assert "margin-left: auto" in media[start:media.index("}", start)]
+    start = css.index("@media (max-width: 600px) {")
+    media = css[start:css.index("\n}\n", start)]
+    start = media.index(".top-actions {")
+    assert "margin-left: 0" not in media[start:media.index("}", start)]
+
+
+def test_top_bar_has_no_slots_or_waiting_stats():
+    from importlib import resources
+    static = resources.files("software_factory").joinpath("static")
+    js = static.joinpath("app.js").read_text()
+    start = js.index("function renderStats(")
+    stats = js[start:js.index("\nfunction ", start)]
+    for gone in ("in use", "on you", "holdsSlot", '"waiting"'):
+        assert gone not in stats
+    assert '"tokens"' in stats and '"API-equivalent"' in stats and "st.auto && st.auto.on" in stats
+    assert stats.index('"tokens"') < stats.index('"API-equivalent"')
+    css = static.joinpath("app.css").read_text()
+    assert ".stat.attention" not in css and ".stat .long" not in css
+    assert not re.search(r"\.stats? [^{]*:(nth-|first-child|last-child)", css)
+    start = css.index("@media (max-width: 1300px)")
+    assert ".stats .stat.tokens { display: none; }" in css[start:css.index("\n}\n", start)]
+    start = css.index("@media (max-width: 1100px)")
+    assert ".stats { display: none; }" in css[start:css.index("\n}\n", start)]
 
 
 def test_server_serves_graph_js_before_app_js(sandbox):
@@ -855,12 +975,25 @@ def test_app_js_has_suggested_column_without_inner_html():
     columns = js[js.index("const COLUMNS = ["):]
     columns = columns[:columns.index("];")]
     assert re.findall(r'key: "(\w+)"', columns) == ["queue", "running", "merging", "waiting", "suggested", "done"]
-    assert '{ key: "suggested", title: "Suggested next steps", empty: "No suggestions." }' in columns
+    assert '{ key: "suggested", title: "Next steps", empty: "No suggestions." }' in columns
     card = js[js.index("function suggestionCard("):]
     card = card[:card.index("\n}\n")]
     assert "innerHTML" not in card and "act(e.currentTarget, () => fileFollowUp(job, f))" in card
     assert card.count("window.open") == 1  # Open issue only: File issue never opens a tab
-    assert 'onclick: () => window.open(f.new_issue_url, "_blank", "noopener") }, "Open issue")' in card
+    assert 'onclick: () => window.open(f.new_issue_url, "_blank", "noopener")' in card
+    assert 'act(e.currentTarget, () => setFollowUp(job, f, "dismissed"))' in card
+    # three icon buttons that keep their names as accessible names, with a tooltip saying what a click does
+    for name in ("File issue", "Open issue", "Dismiss"):
+        assert f'"aria-label": "{name}"' in card and f'"{name}")' not in card
+    assert 'title: "File issue: create it on GitHub and add it to the queue"' in card
+    assert 'title: "Open issue: edit it on GitHub\'s new-issue page before submitting"' in card
+    assert 'title: "Dismiss this suggestion"' in card
+    assert card.count("cardIcon(") == 3 and '"small' not in card
+    assert 'class: "icon primary"' in card and card.count('class: "icon"') == 2
+    icon = js[js.index("const cardIcon = "):]
+    icon = icon[:icon.index(";\n")]
+    assert 'viewBox: "0 0 16 16"' in icon and '"aria-hidden": "true"' in icon and 'stroke: "currentColor"' in icon
+    assert "innerHTML" not in icon
     file = js[js.index("const fileFollowUp = "):]
     assert file[:file.index(";")].rstrip().endswith('/file`))')
     handled = js[js.index("function handledSuggestions("):]
@@ -871,29 +1004,35 @@ def test_app_js_has_suggested_column_without_inner_html():
     assert 'startsWith("https://")' in link and 'target: "_blank", rel: "noopener"' in link
 
 
-def test_app_js_board_hides_done_until_asked():
+def test_app_js_board_collapses_done_column():
     from importlib import resources
     static = resources.files("software_factory").joinpath("static")
     html = static.joinpath("index.html").read_text()
     subbar = html[html.index('<div class="subbar"'):]
-    subbar = subbar[:subbar.index("</div>")]
-    button = subbar[subbar.index('id="show-done"') - 20:]
-    button = button[:button.index("</button>")]
-    assert subbar.index('class="view-toggle"') < subbar.index('id="show-done"')
-    assert "<button" in button and 'aria-pressed="false"' in button and "title=" in button
+    assert 'id="show-done"' not in subbar and 'id="show-done"' not in html and "Show done" not in html
 
     js = static.joinpath("app.js").read_text()
     assert 'recall("factory.done") === "shown"' in js and 'remember("factory.done"' in js
+    assert "show-done" not in js and "Show done" not in js
     kanban = js[js.index("function renderKanban("):]
     kanban = kanban[:kanban.index("\n}\n")]
-    assert "Show done (${groups.done.length})" in kanban and "aria-pressed" in kanban and "no-done" in kanban
-    assert kanban.index("S.showDone", kanban.index("for (const c of COLUMNS)")) < kanban.index('fill(col.querySelector(".column-body")')
+    assert "done-toggle" in kanban and '"aria-expanded"' in kanban and '"aria-controls": "done-body"' in kanban
+    assert "no-done" in kanban and "aria-pressed" not in kanban and "show-done" not in kanban
+    loop = kanban.index("for (const c of COLUMNS)")
+    assert kanban.index("S.showDone", loop) < kanban.index("fill(body)", loop) < kanban.index("continue;", loop)
+    assert kanban.index("continue;", loop) < kanban.index('fill(col.querySelector(".column-body")')
     assert "innerHTML" not in kanban
+    toggle = js[js.index("function toggleDone("):]
+    toggle = toggle[:toggle.index("\n}\n")]
+    assert 'remember("factory.done"' in toggle and "renderKanban(grouped())" in toggle and ".focus()" in toggle
 
     css = static.joinpath("app.css").read_text()
-    assert 'body:not([data-view="board"]) .done-toggle' in css
+    assert 'body:not([data-view="board"]) .done-toggle' not in css and ".done-toggle[aria-pressed" not in css
     no_done = css[css.index(".kanban.no-done {"):]
-    assert "repeat(5," in no_done[:no_done.index("}")]
+    assert "repeat(5," in no_done[:no_done.index("}")] and "auto" in no_done[:no_done.index("}")]
+    phone = css[css.index("@media (max-width: 600px), (max-width: 900px) and (max-height: 500px)"):]
+    phone = phone[:phone.index("\n}\n")]
+    assert "done-toggle" not in phone  # the phone layout hides .rail-toggle, but not this button
 
 
 def test_page_has_a_feedback_view():
@@ -1554,6 +1693,7 @@ def test_init_scaffolds_a_python_repo(tmp_path, monkeypatch):
     assert (repo / ".gitignore").read_text().count("/factory/jobs/") == 1
     assert (repo / ".gitignore").read_text().count("/factory/replays/") == 1
     assert (repo / ".gitignore").read_text().count("/factory/queue-order.json") == 1
+    assert (repo / ".gitignore").read_text().count("/factory/auto-refresh.json") == 1
 
 
 def test_permission_mode_is_configurable(sandbox):

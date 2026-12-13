@@ -62,10 +62,10 @@ def test_unlisted_login_is_refused_everywhere(sandbox):
                      "/api/events", f"/api/repos/repo/jobs/{job['id']}", f"/api/repos/repo/jobs/{job['id']}/runs/x/stream"):
             r = c.get(path)
             assert (r.status_code, r.text) == (403, REFUSED), path
-        for path in ("/api/repos/repo/queue/run", f"/api/repos/repo/jobs/{job['id']}/merge"):
-            r = c.post(path, json={})
+        for path in ("/api/repos/repo/queue/auto", f"/api/repos/repo/jobs/{job['id']}/merge"):
+            r = c.post(path, json={"on": True})
             assert (r.status_code, r.text) == (403, REFUSED), path
-    assert f.store.get(job["id"])["stage"] == "approved" and not f.tasks
+    assert f.store.get(job["id"])["stage"] == "approved" and not f.tasks and not f.auto_on
 
 
 def test_no_login_header_is_allowed(sandbox):
@@ -175,7 +175,7 @@ def actions(f, job_id: str) -> list[tuple[str, str | None]]:
 def test_actor_recorded_for_each_action(sandbox):
     for n in (1, 2, 3, 4):
         sandbox.add_issue(n, f"Issue {n}")
-    sandbox.set_labels(3, [])  # #3 joins the queue later, for Run queue
+    sandbox.set_labels(3, [])  # #3 joins the queue later
     sandbox.set_labels(4, [])
     sandbox.scenario(intake=[{}, {"decision": "NEEDS-INFO", "questions": ["Which?"]}, {}],
                      approver=[{}, {"decision": "ESCALATE", "for_human": "OK?"}, {}],
@@ -213,7 +213,7 @@ def test_actor_recorded_for_each_action(sandbox):
 
         sandbox.set_labels(3, ["factory"])
         sandbox.relabel(3)
-        post("queue/run")  # creates #3's job, whose builder hangs → cancel → resume
+        post("issues/3/run")  # creates #3's job, whose builder hangs → cancel → resume
         c3 = f.store.by_issue(3)["id"]
         until(lambda: any(r["agent"] == "builder" and r["status"] == "running" for r in f.store.get(c3)["runs"]))
         post(f"jobs/{c3}/cancel")
