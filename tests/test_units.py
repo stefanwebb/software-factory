@@ -551,7 +551,7 @@ def test_page_has_a_feedback_view():
     assert "Denials" not in actions[:actions.index("</div>")]
     toggle = html[html.index('<nav class="view-toggle"'):]
     toggle = toggle[:toggle.index("</nav>")]
-    assert re.findall(r'data-view="([a-z]+)"', toggle) == ["board", "graph", "usage", "feedback"]
+    assert re.findall(r'data-view="([a-z]+)"', toggle) == ["board", "graph", "usage", "tests", "feedback"]
     assert 'id="feedback"' in html and 'id="denials"' not in html
 
     js = static.joinpath("app.js").read_text()

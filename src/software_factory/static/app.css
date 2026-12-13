@@ -155,12 +155,13 @@ textarea {
 .conn.live { color: var(--ok); }
 .conn.live::after { content: "live"; }
 
-/* ---- the views: board, graph, usage, feedback, job, blank, settings ---- */
-.kanban, .graph, .layout, .usage-view, .feedback, .blank, .settings { flex: 1; min-height: 0; }
+/* ---- the views: board, graph, usage, tests, feedback, job, blank, settings ---- */
+.kanban, .graph, .layout, .usage-view, .tests, .feedback, .blank, .settings { flex: 1; min-height: 0; }
 body:not([data-view="settings"]) .settings, body[data-view="settings"] .kanban, body[data-view="settings"] .layout,
 body[data-view="settings"] .view-toggle { display: none; }
 body[data-view="board"] .layout, body[data-view="job"] .kanban { display: none; }
 body:not([data-view="feedback"]) .feedback, body[data-view="feedback"] .kanban, body[data-view="feedback"] .layout { display: none; }
+body:not([data-view="tests"]) .tests, body[data-view="tests"] .kanban, body[data-view="tests"] .layout { display: none; }
 body:not([data-view="graph"]) .graph, body[data-view="graph"] .kanban, body[data-view="graph"] .layout { display: none; }
 body:not([data-view="usage"]) .usage-view, body[data-view="usage"] .kanban, body[data-view="usage"] .layout { display: none; }
 body:not([data-view="blank"]) .blank, body[data-view="blank"] .kanban, body[data-view="blank"] .layout { display: none; }
@@ -231,6 +232,22 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
 .share-bar { display: inline-block; width: 80px; height: 6px; border-radius: 3px; background: var(--panel-2); border: 1px solid var(--border); overflow: hidden; }
 .share-bar > span { display: block; height: 100%; background: var(--accent); }
 .share-pct { min-width: 3ch; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
+
+/* ---- tests ---- */
+.tests { display: flex; flex-direction: column; overflow: hidden; }
+.tests h2 { font-size: 16px; margin: 4px 0 8px; }
+.tests h2 ~ h2 { margin-top: 28px; }
+.tests h3 { font-size: 13px; margin: 16px 0 6px; }
+.tests .fine { margin: 4px 0 8px; }
+.tests ul.commands { margin: 0 0 8px; padding-left: 20px; }
+.tests pre.checks-sh { white-space: pre-wrap; word-break: break-word; background: var(--panel-2); border: 1px solid var(--border);
+  border-radius: 8px; padding: 10px 12px; max-height: 320px; overflow: auto; }
+.tests dl.rules dt { font-weight: 550; margin-top: 8px; }
+.tests dl.rules dt .fine { font-weight: normal; }
+.tests dl.rules dd { margin: 2px 0 0 16px; display: flex; flex-wrap: wrap; gap: 6px; }
+.tests table.tests-reviewers th { text-align: left; }
+.tests table.tests-reviewers td { white-space: normal; }
+.tests table.tests-history td { vertical-align: top; white-space: normal; }
 
 /* ---- settings ---- */
 .settings { display: flex; flex-direction: column; overflow: hidden; }

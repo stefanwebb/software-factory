@@ -39,6 +39,7 @@ const FRONT_VIEWS = {
   board: { label: "Board", rest: "", back: "Back to the board" },
   graph: { label: "Graph", rest: "/graph", back: "Back to the graph" },
   usage: { label: "Usage", rest: "/usage", back: "Back to usage" },
+  tests: { label: "Tests", rest: "/tests", back: "Back to the tests" },
   feedback: { label: "Feedback", rest: "/feedback", back: "Back to the feedback view" },
 };
 const isFront = (view) => Object.hasOwn(FRONT_VIEWS, view);
@@ -737,8 +738,9 @@ function renderGraph() {
 // ---- detail ----------------------------------------------------------------------
 
 // The address says what is showing: #/r/<repo> is that repository's board, #/r/<repo>/graph its
-// dependency graph, #/r/<repo>/usage its tokens, cost and time, #/r/<repo>/feedback what its runs tell you
-// about the setup (the old #/r/<repo>/denials address goes there), and #/r/<repo>/job/<id> one of its jobs.
+// dependency graph, #/r/<repo>/usage its tokens, cost and time, #/r/<repo>/tests its checks and gate history,
+// #/r/<repo>/feedback what its runs tell you about the setup (the old #/r/<repo>/denials address goes there),
+// and #/r/<repo>/job/<id> one of its jobs.
 // #/settings belongs to no repository: the machine's list of repositories and its config.toml.
 function selectJob(id) {
   location.hash = id ? here(`/job/${encodeURIComponent(id)}`) : frontHash();
@@ -767,7 +769,7 @@ function route() {
   let id = null;
   let view = null;
   const m = location.hash.match(new RegExp(`^#/r/([^/]+)(?:/(job)/([^/]+)|/(${NAMED_VIEWS}))?$`));
-  const old = location.hash.match(/^#\/(?:job\/([^/]+)|(graph|feedback|denials))$/);  // an address from before there were repositories
+  const old = location.hash.match(/^#\/(?:job\/([^/]+)|(graph|tests|feedback|denials))$/);  // an address from before there were repositories
   try {
     if (m) {
       name = decodeURIComponent(m[1]);
@@ -812,6 +814,10 @@ function route() {
   }
   if (view === "usage") {
     renderUsage();
+    return;
+  }
+  if (view === "tests") {
+    renderTests();
     return;
   }
   if (S.selected !== id) {
@@ -1343,6 +1349,89 @@ async function renderUsage() {
     usageTable("By model", "Model", data.by_model, (r) => r.model ?? "no model (gate)", t, (r) => r.model === null),
     usageTable("By round", "Round", data.by_round, (r) => ROUND_LABELS[r.round] || r.round, t),
     h("section", { class: "usage-block" }, h("h3", {}, "By job"), usageJobTable(data)));
+}
+
+// ---- tests ---------------------------------------------------------------------------
+
+const PATH_RULES = [
+  ["protected", "Protected", "the gate fails a branch that modifies or deletes one."],
+  ["forbidden", "Forbidden", "the gate fails a branch that adds, changes, deletes or renames one."],
+  ["escalate", "Escalate", "a branch that touches one always goes to a human."],
+];
+const VERDICT_TONE = { PASS: "ok", FAIL: "bad" };
+
+// A job file's raw route, each segment of its path encoded on its own; opens in a new tab.
+const jobFileLink = (job, path, label) => h("a", {
+  href: repoPath(`/jobs/${encodeURIComponent(job)}/files/${path.split("/").map(encodeURIComponent).join("/")}`),
+  target: "_blank", rel: "noopener" }, label);
+
+// What stands between a change and a merge, and how the gate has gone; fetched each time the view opens.
+async function renderTests() {
+  const el = $("tests");
+  fill(el, h("div", { class: "empty" }, "Loading…"));
+  const repo = S.repo;
+  let data;
+  try {
+    data = await api("GET", repoPath("/tests"));
+  } catch (e) {
+    if (document.body.dataset.view === "tests" && S.repo === repo) {
+      fill(el, h("div", { class: "empty" }, `Couldn't load the tests: ${e.message}`));
+    }
+    return;
+  }
+  if (document.body.dataset.view !== "tests" || S.repo !== repo) return;  // another view or repository since
+  const { checks, paths, reviewers, merge, history, summary } = data;
+  const jobLink = (j) => h("a", { href: here(`/job/${encodeURIComponent(j.job)}`) }, j.job);
+  const reviewerRows = (part) => part.error ? [h("tr", {}, h("td", { colspan: 2 }, part.error))]
+    : part.entries.map((e) => h("tr", {}, h("th", {}, e.name),
+      h("td", {}, e.reviewers.map((r) => `${r.reviewer} (${r.model})`).join(", "))));
+  fill(el, h("div", { class: "pane" },
+    h("h2", {}, "What is set up"),
+    h("h3", {}, "Checks"),
+    checks.present ? [
+      h("p", { class: "fine" }, `The gate runs ${checks.path} in the job's worktree and kills it after ${checks.timeout}s.`),
+      h("ul", { class: "commands" }, checks.commands.map((c) => h("li", {}, h("code", {}, c)))),
+      h("pre", { class: "checks-sh" }, checks.text),
+    ] : h("p", {}, "No factory/checks.sh: the gate has nothing to run."),
+    h("h3", {}, "Path rules"),
+    h("dl", { class: "rules" }, PATH_RULES.map(([key, label, what]) => [
+      h("dt", {}, label, h("span", { class: "fine" }, `: ${what}`)),
+      h("dd", {}, paths[key].error ? paths[key].error
+        : paths[key].patterns.length ? paths[key].patterns.map((p) => h("code", {}, p)) : "None"),
+    ])),
+    h("h3", {}, "Reviewers"),
+    h("table", { class: "usage tests-reviewers" },
+      h("tbody", {}, h("tr", {}, h("th", { colspan: 2 }, "By risk")), reviewerRows(reviewers.risk),
+        h("tr", {}, h("th", { colspan: 2 }, "By surface")), reviewerRows(reviewers.surface))),
+    h("h3", {}, "After approval"),
+    h("p", {}, merge.auto_merge
+      ? "Auto-merge: on. An APPROVE syncs with the base, re-runs the gate and merges."
+      : "Auto-merge: off. The PR is marked ready for you, and the Merge button syncs, re-runs the gate and merges."),
+    h("p", {}, "Merge method: ", h("code", {}, String(merge.merge_method))),
+    h("p", { class: "fine" }, "To change any of this, see the Writing checks guide (docs/guides/writing-checks.mdx)."),
+
+    h("h2", {}, "How it has gone"),
+    h("div", { class: "kpis" },
+      h("div", { class: "kpi" }, h("b", {}, fmtN(summary.runs)), h("span", {}, "runs")),
+      h("div", { class: "kpi" },
+        h("b", {}, summary.pass_rate === null ? "—" : `${Math.round(summary.pass_rate * 100)}%`), h("span", {}, "pass rate")),
+      h("div", { class: "kpi" },
+        h("b", {}, summary.median_seconds === null ? "—" : `${Math.round(summary.median_seconds)}s`), h("span", {}, "median"))),
+    summary.most_failed.length ? h("p", {}, "Failed most: ", summary.most_failed.map((j, i) => [i ? ", " : null,
+      jobLink(j), ` (${j.failed})`])) : null,
+    history.length ? h("table", { class: "usage tests-history" },
+      h("thead", {}, h("tr", {}, ["when", "job", "round", "kind", "verdict", "seconds", "files"].map((c) =>
+        h("th", { class: c === "round" || c === "seconds" ? "n" : null }, c)))),
+      h("tbody", {}, history.map((e) => h("tr", {},
+        h("td", {}, h("time", { datetime: e.at, title: e.at }, new Date(e.at).toLocaleString())),
+        h("td", {}, jobLink(e), e.issue != null ? ` #${e.issue}` : null, e.title ? ` ${e.title}` : null),
+        h("td", { class: "n" }, e.round),
+        h("td", {}, e.kind),
+        h("td", {}, h("span", { class: `pill ${VERDICT_TONE[e.verdict] || ""}` }, e.verdict || "?")),
+        h("td", { class: "n" }, e.seconds === null ? "—" : e.seconds),
+        h("td", {}, jobFileLink(e.job, e.md, e.md.split("/").pop()),
+          e.log ? [" ", jobFileLink(e.job, e.log, e.log.split("/").pop())] : null)))))
+      : h("div", { class: "empty" }, "No gate runs yet.")));
 }
 
 // ---- settings ----------------------------------------------------------------------------
