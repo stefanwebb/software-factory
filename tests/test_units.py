@@ -924,7 +924,9 @@ def test_app_css_pipeline_edge_highlight():
         return m.group(1)
     assert "var(--accent)" in rule(".pedge.hl .line") and "pipe-arrow-hl" in rule(".pedge.hl .line")
     focus = rule(".pedge:focus-visible .line")
-    assert "stroke-dasharray" in focus and "var(--accent)" in focus
+    assert "stroke-dasharray" in focus and "var(--accent)" in focus and "stroke-width: 3px" in focus
+    # .pedge.exit.hl .line would otherwise outrank the focus rule on a focused exit edge
+    assert re.search(r"\.pedge\.exit:focus-visible \.line\s*\{", css)
     assert "stroke: transparent" in rule(".pedge .hit")
     assert "var(--accent)" in rule(".pedge.hl text")
     assert "var(--accent)" in rule(".pnode.hl") and "var(--accent)" in rule(".pgroup.hl")

@@ -410,7 +410,7 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
 .pedge { pointer-events: auto; cursor: help; outline: none; }
 .pedge .hit { fill: none; stroke: transparent; stroke-width: 12px; pointer-events: stroke; }
 .pedge.hl .line, .pedge.exit.hl .line { stroke: var(--accent); stroke-width: 2.5px; marker-end: url(#pipe-arrow-hl); }
-.pedge:focus-visible .line { stroke: var(--accent); stroke-width: 3px; stroke-dasharray: 6 3; marker-end: url(#pipe-arrow-hl); }
+.pedge:focus-visible .line, .pedge.exit:focus-visible .line { stroke: var(--accent); stroke-width: 3px; stroke-dasharray: 6 3; marker-end: url(#pipe-arrow-hl); }
 .pedge.hl text, .pedge.exit.hl text { fill: var(--accent); font-weight: 600; }
 #pipe-arrow-hl path { fill: var(--accent); }
 .pnode, .pgroup { transition: border-color .12s, box-shadow .12s; }
