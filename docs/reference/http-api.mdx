@@ -284,12 +284,12 @@ equal the sum of the jobs' `totals` in `/state`. Like the denials, this reads
 | `POST` | `/api/repos/{repo}/jobs/{id}/reject` | `{"text": "…"}` | Waiting stages: reject with a reason |
 | `POST` | `/api/repos/{repo}/jobs/{id}/cancel` | `{}` | Stop a running job |
 | `POST` | `/api/repos/{repo}/jobs/{id}/resume` | `{}` | Continue a cancelled, failed or interrupted job |
-| `POST` | `/api/repos/{repo}/jobs/{id}/follow-ups/{fid}` | `{"status": "open" \| "filed" \| "dismissed"}` | Any stage: set a suggested follow-up's status and rewrite `follow-ups.md`. Nothing goes to GitHub |
+| `POST` | `/api/repos/{repo}/jobs/{id}/follow-ups/{fid}` | `{"status": "open" \| "dismissed"}` | Any stage: dismiss or restore a suggested follow-up and rewrite `follow-ups.md`. Nothing goes to GitHub. `filed` is refused (use the `/file` route), and so is any change to a follow-up that was filed as an issue |
+| `POST` | `/api/repos/{repo}/jobs/{id}/follow-ups/{fid}/file` | `{}` | Any stage: create a GitHub issue from an open follow-up, labelled for the queue, and start what the queue allows. The new issue goes last in the queue and its job starts when a slot is free; jobs that stopped with an error aren't restarted. Refused when the follow-up isn't open or was already filed, or when GitHub refuses the issue |
 
-Actions return the updated job. In every returned job, each entry of
-`follow_ups` also has `file_url`: GitHub's new-issue page for that
-suggestion, pre-filled with its title, a quoted body and the queue label, at
-most 8000 characters long. It is computed on each response and never stored.
+Actions return the updated job. A filed entry of `follow_ups` has
+`status: "filed"`, and `issue` and `issue_url`: the number and address of the
+issue it was filed as.
 An unknown follow-up id or status is refused like any other action. A refused action, such as an illegal stage
 move, a job that's already running or an empty answer, returns `409` with
 `{"error": "…"}`. So does any request for a repository that is on the list but

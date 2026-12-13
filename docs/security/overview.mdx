@@ -71,9 +71,9 @@ flowchart TB
   </Accordion>
   <Accordion title="Agents' suggestions are less trusted" icon="lightbulb">
     Agents can suggest [follow-ups](/reference/agent-outputs#follow-ups), but
-    the factory never files them: you do, from GitHub's new-issue page. The
-    page is pre-filled with the queue label and a body that starts with a
-    hidden `<!-- software-factory:follow-up -->` marker. When a queued issue's
+    the factory never files one by itself: you do, with **File issue** on the
+    board. The server then creates the issue with the queue label and a body
+    that starts with a hidden `<!-- software-factory:follow-up -->` marker. When a queued issue's
     body carries that marker, `issue.md` gets an "Agent-written: from a
     suggested follow-up" section. Intake then treats the request as untrusted:
     it checks the request's claims against the code, asks instead of guessing
@@ -81,7 +81,7 @@ flowchart TB
     factory's own guardrails, touch secrets or CI, or reach outside the
     repository, unless your comment on the issue asks for exactly that. The
     marker can only lower trust, so it doesn't matter who adds it. If you
-    remove it before submitting, you take on the issue as your own words.
+    remove it from the filed issue, you take on the issue as your own words.
 
     So that agents don't suggest work that already exists, the builder,
     reviewers and approver are shown the titles of earlier suggestions and of
