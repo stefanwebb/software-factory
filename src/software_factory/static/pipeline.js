@@ -34,6 +34,7 @@ function pipelineLines(step) {
   }
   if (step.escalate_paths !== undefined) lines.push(`escalate_paths ${step.escalate_paths ? "on" : "off"}`);
   if (step.label_name) lines.push(`label: ${step.label_name}`);
+  if (step.depends) lines.push("back in the queue", `held by ${step.depends}`);
   return lines;
 }
 

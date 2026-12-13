@@ -17,8 +17,9 @@
 | Exit | the PR | one per issue; its description carries the usage table |
 
 Stages: `intake → spec → build → review → approve → merging → merged`,
-plus the waiting stages `needs-info`, `needs-human`, `approved`, `cancelled`
-and the terminal `rejected`. There is no gate stage: a job saved at `gate` by
+plus the waiting stages `needs-info`, `on-hold`, `needs-human`, `approved`,
+`cancelled` and the terminal `rejected`. `on-hold` is the one waiting stage
+that waits for another job and not for a person. There is no gate stage: a job saved at `gate` by
 an older version loads as `review`. `merging` goes back to `build` only when
 the operator wrote feedback on the PR that no round has seen; a conflict or a
 failing check at the merge step is the merger agent's to fix, without another
@@ -375,15 +376,89 @@ GitHub shows #N closed by a merged PR (read with `gh api graphql`, because
 merged PR (a direct commit included), an open issue outside the queue, or a
 lookup that fails all keep blocking. Draining (Run queue, refills, watch
 ticks) skips a blocked issue without using a slot, and doesn't restart a
-blocked `needs-info` job. The queue is ordered prerequisites first, lowest
+blocked `needs-info` or `on-hold` job. The queue is ordered prerequisites first, lowest
 number on ties, so with no declarations it is still issue-number order.
 Issues that require each other in a cycle raise one notice, and those edges
 are ignored. Run on a single issue overrides a block (the UI asks first): a
 person who chooses to start it early knows something the declaration doesn't.
 A merge on GitHub doesn't restart a finished drain by itself; the next Run
 queue or watch tick starts the dependent. The same declarations order the
-merge queue: a job copies them into `requires` when it is created, and its
+merge queue: a job copies them into `requires` when it is created (and again
+when intake puts it on hold, below), and its
 merge waits for those issues' jobs (see "Approved jobs merge one at a time").
+
+**Intake waits instead of asking when an issue builds on unmerged work.**
+A request for input is where a job stops moving: it does nothing until a
+person comes back, so the factory should ask as little as it safely can. One
+kind of question isn't a person's to answer at all: "this needs the code from
+#N, which isn't merged; what should I do?" The answer is "wait for #N", and
+the dependency mechanism above already knows how. So intake has a fourth decision, `WAIT`, with the issue numbers in
+`waits_for`. `_hold` appends a `Depends on #N` line to the issue's body (a
+`gh issue edit` by the operator's account, so `unapproved_edits` doesn't count
+it), comments `### Factory intake: WAIT`, sets `requires` on the job and moves
+it to `on-hold`. From then on the issue is an ordinary blocked issue: its
+queue entry has `job: null` and `held: <job id>`, the board shows it in the
+Queue column, and `_fill` sends the same job back to intake once nothing
+blocks it. The WAIT decision is kept as `intake-<k>.md`, as an earlier
+question would be. Run on the issue (`resume`) is the operator saying not to
+wait, and intake's next prompt says so. An on-hold job whose issue is closed
+or unlabelled is ended as rejected at the next refresh, since nothing would
+ever restart it.
+
+Intake could not have made this decision before, because it has only Read,
+Grep and Glob in the main checkout: it saw neither other jobs nor what had
+merged since the checkout was last pulled. So its prompt now carries two
+lists, both as quoted data: the store's unfinished jobs (issue, title, stage,
+PR, branch) and, after a `git fetch`, up to 20 subjects of the commits on
+`origin/<base>` that the checkout lacks. A replay gets no commit list: it
+judges the commit the original started from.
+
+What can go wrong, and what bounds it. Intake's prompt names the other jobs
+only by title, stage, PR and branch, so it can wait for the wrong thing, and
+an on-hold job notifies nobody: a wrong WAIT is a silent delay until someone looks at
+the queue. `_hold` therefore only waits for work that can still merge
+(`HOLD_KINDS`: an issue in the queue, approved or not, or an open issue
+outside it). For anything else (merged, closed, rejected, or a number that
+is not an issue, such as a pull request's) intake is told so and decides
+again, once. An intake that still says WAIT for nothing, or that has said
+WAIT more than `MAX_WAITS` (3) times for one job, is the only case that
+falls back to `needs-info`, with a question the factory writes. Two costs
+remain: each hold is an extra intake run, and the factory now edits an
+issue's description, which it never did before. The line it adds is built
+from validated integers only. An open issue outside the queue is accepted as
+something to wait for although the factory will never build it; a person has
+to label it, merge its work or press Run.
+
+**Intake settles open questions itself.** The other source of questions was
+intake's `NEEDS-INFO`, which the old prompt allowed whenever only the author
+could make a decision that blocked the work and the code didn't settle it.
+A question stops the job until a person comes back to it, and that wait
+usually costs more than a choice that turns out wrong: everything the factory
+builds is reviewed, the PR waits for a human merge by default, and a merged
+change can be changed or reverted. So the prompt now
+makes `NEEDS-INFO` a last resort (the request can't be understood at all, or
+needs a fact nobody can reasonably choose: an account, a credential, which of
+two unrelated things is meant). Otherwise intake takes the most sensible
+reading, preferring the safer, smaller, easier-to-undo option that matches
+how the project does similar things, and writes each choice in a new output
+field, `assumptions`: the question, the answer chosen, and why. They go into
+`intake.md` under `## Assumptions` and into the ACCEPT comment on the issue.
+The spec writer is told to write the spec to them and not reopen them, and
+the approver not to escalate over one but to name them in its summary, so
+the same question doesn't come back further down the pipeline and stop the
+job there. An assumption picks between readings of what was asked.
+It must not add work.
+
+The trade is plain: a job can now be built on a reading the author didn't
+mean, and nobody is asked first. What makes that acceptable is that the
+choice is written where a person will see it (the issue, `intake.md`, the
+approver's summary) and that feedback on the PR or the job overrides the
+spec. With `auto_merge` on, a wrong assumption can merge before anyone reads
+it; that is the setting's existing risk, not a new one, but this change
+leans on it harder. A comment on the issue is not a way to overrule one once
+the job is past intake: `issue.md` is rewritten only when intake runs again.
+This is a prompt change plus a field. Nothing in Python stops intake from
+asking, and nothing checks that an assumption is a small one.
 
 **The operator can reorder the queue.** Dragging a Queue card, or its Move
 up/Move down buttons, posts the column's new order to
@@ -404,8 +479,8 @@ so it can't wipe a saved order by seeing nothing queued.
 --watch [SECONDS]`, one background task runs a tick at startup and then every
 interval after the last tick finished. A tick is Run queue's `_fill` under the
 same lock, so it refreshes the queue, notices PRs merged on GitHub, reopens
-`needs-info` jobs whose author replied and starts new jobs up to
-`concurrency`. Unlike Run queue, a tick never restarts a job with `error` set,
+`needs-info` jobs whose author replied and `on-hold` jobs whose dependencies
+have merged, and starts new jobs up to `concurrency`. Unlike Run queue, a tick never restarts a job with `error` set,
 including jobs marked interrupted at startup: a timer that retried failures
 would keep paying for a broken job, so only a human's Resume or Run queue
 retries one. Ticks don't touch `draining` or `drain_failed`. The interval is a
@@ -443,9 +518,13 @@ it first. Submitting GitHub's page is that human step. One click is a thin
 review, though, so the pre-filled body starts with a hidden
 `<!-- software-factory:follow-up -->` marker. `issue_markdown` then gives the
 issue an "Agent-written" section in `issue.md`, and intake's prompt treats
-such issues as untrusted: it checks their claims, asks rather than guesses,
-and rejects changes to the factory's own guardrails unless the operator asked
-for them. The marker can only lower trust, so anyone may add it. Follow-ups
+such issues as untrusted: it checks their claims, gives a vague one the
+narrowest reading still worth building (recorded as an assumption) or
+rejects it, and rejects changes to the factory's own guardrails unless the
+operator asked for them. It used to ask rather than guess. Asking was dropped
+here too, for the same reason as for any issue: a question stops the job.
+The narrowest reading, not the most sensible one, is what keeps the lower
+trust. The marker can only lower trust, so anyone may add it. Follow-ups
 are read from output that `_agent` has already redacted, and a replay records
 none.
 
@@ -494,7 +573,7 @@ are committed PNGs drawn by `scripts/make_icons.py`.
 **Someone is told when a job needs them, once.** A job "needs you" when it
 enters `needs-info`, `needs-human` or `approved`, or stops with an error
 (`notify.needs_you`, mirrored by `needsYou` in the page; a test holds the two
-together). An open page announces it with the browser's Notification API and
+together). An `on-hold` job doesn't: it waits for another job. An open page announces it with the browser's Notification API and
 says so when it connects (`/api/events?notify=1`). While at least one such
 page is connected the server stays quiet; otherwise `notify.py` shows a
 desktop notification itself (macOS: `terminal-notifier` or `osascript`, or
@@ -512,7 +591,9 @@ and the server-side notification covers the same case on the same machine.
   isn't built: the factory says so once on the issue (a `### Factory: changed
   after labelling` comment) and on the board, and builds it only after the
   label is removed and applied again. When the label time or every body edit
-  can't be read, the issue isn't built either. The job records `label_at`,
+  can't be read, the issue isn't built either. The factory's own edit, the
+  `Depends on #N` line added on an intake WAIT, is made by the operator's
+  account and so doesn't count. The job records `label_at`,
   `labelled_by` and `body_edited_at`.
 - Issue text is quoted into `issue.md` and never pasted into a prompt. It keeps
   the operator's comments, and the author's comments posted before the label

@@ -141,7 +141,7 @@ and shows its count. Done is hidden until you press **Show done**, which adds it
 
 | Column | Shows |
 |---|---|
-| **Queue** | Labelled issues without a job yet, in the order they will start, each with a **Run** button to start just that one. You can [reorder it](#reordering-the-queue). |
+| **Queue** | Labelled issues without a job yet, and issues whose job intake put [on hold](/guides/human-in-the-loop#on-hold), in the order they will start, each with a **Run** button to start just that one. You can [reorder it](#reordering-the-queue). |
 | **Running** | Jobs an agent is working on, and jobs at the merge step. The caption shows slots in use; a job waiting for its turn to merge holds none. |
 | **Waiting on you** | `needs-info`, `needs-human`, `approved` and `cancelled` jobs, and jobs that stopped with an error and need **Resume**. |
 | **Suggested next steps** | Open follow-ups that agents suggested, across all jobs, newest first. |
@@ -167,6 +167,16 @@ Hover a chip to see why it blocks. **Run queue** skips these cards. Their
 **Run** button still works, but first asks you to confirm, naming the
 blockers (for example `#30 is blocked by #31 (waiting for #31 to be merged).
 Run it anyway?`).
+
+An issue can also be back in the queue with a job already behind it. When
+intake finds that an issue builds on work that isn't merged yet, it puts the
+job [on hold](/guides/human-in-the-loop#on-hold) and the factory adds the
+`Depends on #N` line to the issue itself. The job has no card of its own
+while it is on hold. Its issue's queue card shows the same chips, plus the
+line "On hold: intake found it builds on work that isn't merged yet." with a
+link, **Intake's decision**, that opens the job. The job starts again by
+itself once what it depends on has merged. **Run** on the card starts it at
+once, after the same confirmation, and intake is told not to wait again.
 
 #### Reordering the queue
 
@@ -234,7 +244,8 @@ The area scrolls both ways when the graph is bigger than the window.
   board's columns. Click a job's node, or focus it and press <kbd>Enter</kbd>,
   to open the job. A queued issue's node has the same **Run** button as its
   card, including the confirmation when it's blocked, and its title links to
-  the issue.
+  the issue. An issue whose job is on hold is a job node: it shows the stage
+  `on-hold` with its chips, and opens the job.
 - **Faded nodes** are issues an arrow names that are neither queued nor in
   progress: a merged or rejected job shows its title and stage, and an issue
   the factory has no job for shows only its number.
@@ -257,8 +268,10 @@ The **Pipeline** tab (`#/r/<repo>/pipeline`) shows how this repository's `factor
 queue label), intake, the spec writer, the builder, the reviewers,
 the approver, then merging and merged. The builder leads straight to the
 reviewers. The waiting and ended states
-(`needs-info`, `needs-human`, rejected) sit in a row underneath, below the
-first step that leads to them.
+(`needs-info`, `on-hold`, `needs-human`, rejected) sit in a row underneath,
+below the first step that leads to them. **On hold** also sits under intake, joined
+to it by a `WAIT` arrow going out and a dashed `dependency merged` arrow
+coming back; its box reads `back in the queue` and `held by Depends on #N`.
 
 - **Boxes** show each step's settings: the model of each agent; on the
   builder, that it merges the base in first and how many protected and
@@ -391,8 +404,12 @@ step named. Below that are the job's KPIs: API-equivalent cost,
 tokens, round (for example `2/3`), agent runs, elapsed time and the reviewers
 with their models. A banner shows what needs your attention: a step's error,
 the approver's question from `decision.md`, intake's questions to the author,
-or a reminder that an approved PR is ready to merge. The buttons below it are
+or a reminder that an approved PR is ready to merge. For an on-hold job it
+names what the job waits for: `On hold: this issue builds on #N, which isn't
+merged yet. The job starts again by itself once it is.` The buttons below it are
 the actions for the job's current stage ([Human in the loop](/guides/human-in-the-loop)).
+An on-hold job has **Run now, without waiting**, which sends it back to
+intake at once, and **Reject…**.
 **Merge PR** asks you to confirm, then sends the job to the merge step: the factory merges the base into the
 branch, waits for the PR's checks, has the merger agent fix a conflict or a failing check, then merges.
 It is refused, with a notice naming who wrote what and when, while the PR has feedback from you that no
@@ -480,7 +497,8 @@ from anywhere else, the page is read-only and says so.
 The page tells you when a job starts to need you: intake has a question, the
 approver escalated, a PR is approved and waiting for your merge, or a job
 stopped with an error. It does so for every repository, not only the one on
-screen.
+screen. A job that intake puts on hold doesn't notify you: it waits for
+another job, not for you.
 
 - **While a page is open:** press the bell in the top bar and allow
   notifications when the browser asks. From then on the page shows a desktop

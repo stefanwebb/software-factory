@@ -18,7 +18,7 @@ factory/jobs/001-add-a-power-operation/
 ├── build.md              # the builder's report, with a log of every round
 ├── decision.md           # approver's APPROVE/ESCALATE, or why the factory escalated
 ├── feedback-1.md         # your feedback (from the UI or the PR), one file per round it started
-├── rejection.md          # if you rejected the job, or its PR was closed on GitHub
+├── rejection.md          # if you rejected the job, its PR was closed on GitHub, or its issue left the queue while on hold
 ├── follow-ups.md         # follow-ups agents suggested, with their status (only when there are any)
 ├── round-1/
 │   ├── review-code.md    # one per reviewer
@@ -51,7 +51,7 @@ each file is always machine-readable:
 
 | File | First line |
 |---|---|
-| `intake.md` | `DECISION: ACCEPT` (then `RISK:`, `SURFACES:`, `RESCOPED:`) |
+| `intake.md` | `DECISION: ACCEPT`, `WAIT`, `NEEDS-INFO` or `REJECT` (then `RISK:`, `SURFACES:`, `RESCOPED:`) |
 | `build.md` | `STATUS: READY` or `STATUS: BLOCKED` |
 | `round-N/review-*.md` | `VERDICT: PASS` or `VERDICT: CHANGES` |
 | `round-N/ci-<k>.md` | `CI: PASS`, `CI: FAIL`, `CI: NONE` or `CI: TIMEOUT`, then `COMMIT: <sha>` |
@@ -61,6 +61,12 @@ each file is always machine-readable:
 Later agents read these files. The approver, for example, reads every round
 folder, and the merger reads the `ci-<k>.md` and `ci-<k>-failed.log` its task
 names. You can read them in the UI's **Files** tab or on disk.
+
+An accepted job's `intake.md` has a `## Assumptions` section, between Scope
+and Why, when intake settled an open question itself instead of asking: one
+numbered line per choice. A WAIT has `## Waits for` with the issue numbers.
+Each time intake runs again (after an answer, or after a job comes off hold),
+the earlier decision is renamed `intake-<k>.md` and intake reads it.
 
 `ci-<k>.md` lists every check GitHub reported for the commit (`pass`, `fail`,
 `skip` or `pending`, with its link) and how long the factory waited.
@@ -134,7 +140,12 @@ change. The important fields:
 </ResponseField>
 <ResponseField name="requires" type="array">
   The issue numbers this job's issue declared with `Depends on #N` or `Blocked by #N` when the job was created.
+  An intake WAIT sets it again: what the issue declared then, plus the issues intake said to wait for.
   Their jobs merge first. See [The merge step](/concepts/pipeline#the-merge-step).
+</ResponseField>
+<ResponseField name="waits" type="number">
+  How many times intake has decided WAIT for this job. After the third, another WAIT becomes a question on the
+  issue instead. Absent until the first WAIT. See [On hold](/concepts/pipeline#on-hold-intake-found-a-dependency).
 </ResponseField>
 <ResponseField name="merge_after" type="number | null">
   Set when an approved job was set aside because the issue it depends on hasn't merged: that issue's number.

@@ -687,3 +687,20 @@ async def test_restart_marks_interrupted_jobs(sandbox):
     again = g.store.get(job["id"])
     assert again["runs"][0]["status"] == "interrupted"
     assert "Interrupted" in again["error"]
+
+
+async def test_intake_settles_open_questions_and_says_which(sandbox):
+    sandbox.add_issue(60, "Leaves something open")
+    choice = "Stop the serve or only refuse the name? Stop it: that is what startup does, and it is easy to undo."
+    sandbox.scenario(intake=[{"assumptions": [choice, "  "]}])
+    f = sandbox.factory()
+    job = await f.run_issue(60)
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+    intake = (f.job_dir(job) / "intake.md").read_text()
+    assert "## Assumptions\nIntake settled these itself instead of asking." in intake and f"\n1. {choice}\n" in intake
+    assert "\n2. " not in intake.split("## Assumptions")[1].split("## Why")[0]
+    assert intake.index("## Scope") < intake.index("## Assumptions") < intake.index("## Why")
+    comment = sandbox.gh()["issues"]["60"]["comments"][0]["body"]
+    assert "### Factory intake: ACCEPT" in comment and choice in comment
+    assert "factory:needs-info" not in sandbox.gh()["issues"]["60"]["labels"]

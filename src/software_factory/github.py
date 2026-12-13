@@ -146,6 +146,9 @@ class GitHub:
         await self._gh("issue", "comment", str(number), "--body-file", "-",
                        input=f"{MARKER}\n{body}" if marker else body)
 
+    async def edit_issue_body(self, number: int, body: str) -> None:
+        await self._gh("issue", "edit", str(number), "--body-file", "-", input=self._clean(body))
+
     async def label_issue(self, number: int, add: list[str] = (), remove: list[str] = ()) -> None:
         args = ["issue", "edit", str(number)]
         for name in add:

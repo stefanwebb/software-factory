@@ -43,12 +43,17 @@ FOLLOW_UPS = {"type": "array", "maxItems": 3,
 
 SCHEMAS: dict[str, dict] = {
     "intake": _obj(
-        decision=_enum("ACCEPT", "NEEDS-INFO", "REJECT"),
+        decision=_enum("ACCEPT", "WAIT", "NEEDS-INFO", "REJECT"),
         risk=_enum("low", "medium", "high"),
         surfaces={"type": "array", "items": _enum("ui", "security"), "uniqueItems": True},
         rescoped={"type": "boolean", "description": "true when scope differs from what the issue asked for"},
         summary=SUMMARY,
         scope=_str("For ACCEPT: the brief the spec writer follows, specific about behaviour, and what is left out. Otherwise empty."),
+        assumptions={"type": "array", "items": {"type": "string"},
+                     "description": "For ACCEPT: each open question you settled yourself instead of asking, as one "
+                                    "line: the question, then the answer you chose and why. Empty when there was none."},
+        waits_for={"type": "array", "items": {"type": "integer"},
+                   "description": "For WAIT: the numbers of the issues whose unmerged work this one builds on. Otherwise empty."},
         why=_str("Two or three sentences on the decision, citing the code you looked at."),
         questions={"type": "array", "items": {"type": "string"},
                    "description": "For NEEDS-INFO: the fewest questions that unblock the work. Otherwise empty."},
@@ -209,6 +214,12 @@ def intake_md(o: dict) -> str:
            "", "## Summary", _bullets(o["summary"])]
     if o["decision"] == "ACCEPT":
         out += ["", "## Scope", o["scope"].strip()]
+        if assumptions := [a.strip() for a in o.get("assumptions") or [] if a.strip()]:
+            out += ["", "## Assumptions",
+                    "Intake settled these itself instead of asking. To change one, comment on the pull request: "
+                    "the factory takes that as feedback for another round.", "", *(f"{i}. {a}" for i, a in enumerate(assumptions, 1))]
+    if o["decision"] == "WAIT":
+        out += ["", "## Waits for", _bullets([f"#{n}" for n in o.get("waits_for") or []])]
     out += ["", "## Why", o["why"].strip()]
     if o["decision"] == "NEEDS-INFO":
         out += ["", "## Questions", *(f"{i}. {q}" for i, q in enumerate(o["questions"], 1))]
