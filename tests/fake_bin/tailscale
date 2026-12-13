@@ -3,17 +3,34 @@
 
 $FAKE_TAILSCALE picks the mode: unset is connected with nothing served; `disconnected`; `serving:<port>`
 (something already serves that port); `funnel:<port>` (the same, with Funnel on); `failing` (every call
-fails); `serve-fails` (`serve <port>` fails at once).
-A started `serve <port>` runs until SIGTERM, then records ["stopped"].
+fails); `serve-fails` (`serve <port>` fails at once); `serve-pending` (`serve <port>` says Serve isn't enabled
+on the tailnet, with the link to enable it, and waits until `<log>.enable` exists).
+A started `serve <port>` prints what Tailscale prints on success, writes the port to `<log>.serving` (so
+`serve status --json` lists it under `Foreground`, as a real foreground serve is) and runs until SIGTERM, then
+records ["stopped"]. If `<log>.exit` appears while it runs, it prints an error and exits with status 1.
 """
 import json, os, signal, sys, time
 
 args, mode = sys.argv[1:], os.environ.get("FAKE_TAILSCALE", "")
+LOG = os.environ["FAKE_TAILSCALE_LOG"]
+SERVING, ENABLE, EXIT = f"{LOG}.serving", f"{LOG}.enable", f"{LOG}.exit"
 
 
 def log(entry):
-    with open(os.environ["FAKE_TAILSCALE_LOG"], "a") as f:
+    with open(LOG, "a") as f:
         f.write(json.dumps(entry) + "\n")
+
+
+def say(*lines):
+    for line in lines:
+        print(line, flush=True)
+
+
+def unserve():
+    try:
+        os.remove(SERVING)
+    except FileNotFoundError:
+        pass
 
 
 log(args)
@@ -29,18 +46,41 @@ elif args == ["serve", "status", "--json"]:
         if mode.startswith("funnel:"):
             status["AllowFunnel"] = {"mac.tail1234.ts.net:443": True}
         print(json.dumps(status))
+    elif os.path.exists(SERVING):
+        port = open(SERVING).read().strip()
+        web = {"mac.tail1234.ts.net:443": {"Handlers": {"/": {"Proxy": f"http://127.0.0.1:{port}"}}}}
+        print(json.dumps({"Foreground": {"fake-session": {"Web": web}}}))
     else:
         print("{}")
 elif len(args) == 2 and args[0] == "serve":
     if mode == "serve-fails":
         sys.exit(print("error: serve config denied", file=sys.stderr) or 1)
+    port = args[1]
 
     def stop(*_):
+        unserve()
         log(["stopped"])
         sys.exit(0)
 
+    def exit_if_asked():
+        if os.path.exists(EXIT):
+            say("error: lost connection to tailscaled")
+            unserve()
+            sys.exit(1)
+
     signal.signal(signal.SIGTERM, stop)
+    if mode == "serve-pending":
+        say("Serve is not enabled on your tailnet.", "To enable, visit:", "",
+            "         https://login.tailscale.com/f/serve?node=nFAKE123")
+        while not os.path.exists(ENABLE):
+            exit_if_asked()
+            time.sleep(0.02)
+    say("Success.", "Available within your tailnet:", "", "https://mac.tail1234.ts.net/",
+        f"|-- proxy http://127.0.0.1:{port}")
+    with open(SERVING, "w") as f:
+        f.write(port)
     while True:
-        time.sleep(0.1)
+        exit_if_asked()
+        time.sleep(0.02)
 else:
     sys.exit(print(f"fake tailscale: unexpected {args}", file=sys.stderr) or 2)

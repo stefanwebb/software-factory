@@ -6,6 +6,7 @@ import asyncio
 import json
 import re
 import subprocess
+import time
 import tomllib
 from importlib import resources
 from pathlib import Path
@@ -14,7 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import CONFIG, FAKE_BIN, TOKEN, settle
-from software_factory import cli, machine, notify, server
+from software_factory import cli, machine, notify, server, tailnet
 from software_factory.config import ConfigError
 from software_factory.hub import Hub
 from software_factory.server import create_app
@@ -131,6 +132,9 @@ def tailscale(tmp_path, monkeypatch):
     monkeypatch.setenv("FACTORY_TAILSCALE", str(FAKE_BIN / "tailscale"))
     monkeypatch.setenv("FAKE_TAILSCALE_LOG", str(log))
     monkeypatch.delenv("FAKE_TAILSCALE", raising=False)
+    monkeypatch.setattr(tailnet, "EARLY_EXIT", 0.05)
+    monkeypatch.setattr(tailnet, "POLL", 0.05)
+    monkeypatch.setattr(tailnet, "SHARE_WAIT", 0.5)
 
     def mode(value: str) -> None:
         monkeypatch.setenv("FAKE_TAILSCALE", value)
@@ -162,12 +166,13 @@ def test_serve_tailnet_starts_and_stops_tailscale_serve(sandbox, monkeypatch, ca
     assert cli.main(["serve", "--tailnet"] if from_config else ["serve", "--port", "8799", "--tailnet"]) == 0
     out = capsys.readouterr().out
     assert "  https://mac.tail1234.ts.net/ (on your tailnet)" in out and "  warning: anyone your tailnet" in out
-    assert f"http://localhost:{port}/" in out and "not shared" not in out
+    assert f"http://localhost:{port}/" in out and "not shared" not in out and "tailscale serve stopped" not in out
     host, remote, during = started[0]
     assert host == "mac.tail1234.ts.net" and remote is False
     expected = [["status", "--json"], ["serve", "status", "--json"], ["serve", str(port)]]
-    assert during == expected  # still running while the server ran
-    assert calls() == expected + [["stopped"]]  # and stopped once it returned
+    # still running while the server ran, after `serve status` said it serves the port
+    assert during[:3] == expected and during[3:] and all(c == ["serve", "status", "--json"] for c in during[3:])
+    assert calls() == during + [["stopped"]]  # and stopped once it returned
 
 
 def test_serve_tailnet_leaves_an_existing_serve_alone(sandbox, monkeypatch, capsys, tailscale):
@@ -179,6 +184,104 @@ def test_serve_tailnet_leaves_an_existing_serve_alone(sandbox, monkeypatch, caps
     assert "https://mac.tail1234.ts.net/ (on your tailnet)" in capsys.readouterr().out
     assert started[0][0] == "mac.tail1234.ts.net"
     assert calls() == [["status", "--json"], ["serve", "status", "--json"]]
+
+
+TAILNET_NAME = "mac.tail1234.ts.net"
+
+
+def until(condition, timeout: float = 5) -> None:
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.02)
+
+
+def serve_running(monkeypatch, check) -> list:
+    """Stub uvicorn.run with `check(app, client, notices)`, run against the started app; returns what it returned."""
+    results = []
+
+    def run(app, **kwargs):
+        notices = []
+        app.state.hub.bus.subscribe(lambda e: e.get("type") == "notice" and notices.append(e) and False)
+        with TestClient(app, base_url="http://localhost:8799", client=("127.0.0.1", 50000)) as client:
+            results.append(check(app, client, notices))
+
+    monkeypatch.setattr("uvicorn.run", run)
+    return results
+
+
+def test_serve_tailnet_waits_while_serve_isnt_enabled(sandbox, monkeypatch, capsys, tailscale):
+    mode, calls = tailscale
+    mode("serve-pending")
+
+    def check(app, client, notices):
+        assert app.state.tailnet_host is None
+        r = client.get("/", headers={"host": TAILNET_NAME})
+        assert r.status_code == 403 and r.text == "forbidden host"
+        view = client.get("/api/settings").json()
+        assert view["writable"] is False and view["tailnet"] is True
+        r = client.post("/api/settings", json={"port": 9000})
+        assert r.status_code == 403 and r.json() == {"error": server.NOT_WHILE_SHARED}
+        until(lambda: notices)
+        return notices
+
+    ran = serve_running(monkeypatch, check)
+    monkeypatch.chdir(sandbox.repo)
+    assert cli.main(["serve", "--port", "8799", "--tailnet"]) == 0
+    out = capsys.readouterr().out
+    assert "  tailnet: not shared yet:\n    Serve is not enabled on your tailnet.\n" in out
+    assert "    https://login.tailscale.com/f/serve?node=nFAKE123" in out
+    assert "(on your tailnet)" not in out and "warning: anyone" not in out
+    assert ran == [[{"type": "notice", "level": "error", "text": (
+        "Not shared on your tailnet yet. Tailscale says: Serve is not enabled on your tailnet. To enable, visit: "
+        "https://login.tailscale.com/f/serve?node=nFAKE123")}]]
+    assert calls()[-1] == ["stopped"]
+
+
+def test_serve_tailnet_shares_once_tailscale_serves(sandbox, monkeypatch, capsys, tailscale, tmp_path):
+    mode, _ = tailscale
+    mode("serve-pending")
+
+    def check(app, client, notices):
+        assert app.state.tailnet_host is None
+        assert "(on your tailnet)" not in capsys.readouterr().out
+        (tmp_path / "tailscale.jsonl.enable").touch()
+        until(lambda: app.state.tailnet_host == TAILNET_NAME)
+        assert client.get("/", headers={"host": TAILNET_NAME}).status_code == 200
+        until(lambda: any(n["level"] == "info" for n in notices))
+        shared = f"Shared on your tailnet: https://{TAILNET_NAME}/"
+        assert {"type": "notice", "level": "info", "text": shared} in notices
+        return capsys.readouterr().out
+
+    ran = serve_running(monkeypatch, check)
+    monkeypatch.chdir(sandbox.repo)
+    assert cli.main(["serve", "--port", "8799", "--tailnet"]) == 0
+    assert f"  https://{TAILNET_NAME}/ (on your tailnet)\n  warning: anyone your tailnet" in ran[0]
+
+
+def test_serve_tailnet_reports_a_late_exit(sandbox, monkeypatch, capsys, tailscale, tmp_path):
+    _, calls = tailscale
+
+    def check(app, client, notices):
+        assert app.state.tailnet_host == TAILNET_NAME
+        assert client.get("/", headers={"host": TAILNET_NAME}).status_code == 200
+        (tmp_path / "tailscale.jsonl.exit").touch()
+        until(lambda: app.state.tailnet_host is None)
+        assert client.get("/", headers={"host": TAILNET_NAME}).status_code == 403
+        assert client.get("/api/settings").json()["writable"] is False  # still locked
+        until(lambda: notices)
+        return notices
+
+    ran = serve_running(monkeypatch, check)
+    monkeypatch.chdir(sandbox.repo)
+    assert cli.main(["serve", "--port", "8799", "--tailnet"]) == 0
+    out = capsys.readouterr().out
+    assert "(on your tailnet)" in out
+    assert [line for line in out.splitlines() if "tailscale serve stopped" in line] == [
+        "  tailnet: not shared: tailscale serve stopped: error: lost connection to tailscaled"]
+    assert ran == [[{"type": "notice", "level": "error", "text": "Not shared on your tailnet any more: "
+                     "tailscale serve stopped: error: lost connection to tailscaled"}]]
+    assert ["stopped"] not in calls()  # it had stopped by itself
 
 
 @pytest.mark.parametrize("mode, reason", [
@@ -447,7 +550,15 @@ def test_settings_and_repos_are_read_only_while_shared_on_the_tailnet(sandbox, m
             # everything else the page does still works
             assert client.post("/api/repos/repo/queue/refresh", json={}, headers=headers).status_code == 200
         assert (config.read_bytes(), listed.read_bytes()) == files
-        app.state.tailnet_host = None
+        # A `tailscale serve` that hasn't started sharing yet locks them too, though the name isn't answered.
+        app.state.tailnet_host, app.state.tailnet_locked = None, True
+        for path, body in writes:
+            r = client.post(path, json=body)
+            assert r.status_code == 403 and r.json() == {"error": server.NOT_WHILE_SHARED}, path
+        view = client.get("/api/settings").json()
+        assert view["writable"] is False and view["tailnet"] is True
+        assert (config.read_bytes(), listed.read_bytes()) == files
+        app.state.tailnet_locked = False
         assert client.get("/api/settings").json()["writable"] is True
         assert client.post("/api/settings", json={"port": 9000}).status_code == 200
 

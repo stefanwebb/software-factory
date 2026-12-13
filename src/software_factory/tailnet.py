@@ -1,7 +1,10 @@
 """Share the page on this machine's Tailscale tailnet while the server runs (`factory serve --tailnet`).
 
 It runs `tailscale serve <port>` in the foreground as a child of the server and stops it when the server
-stops. A port that something already serves is left alone. Only `status --json`, `serve status --json`
+stops. A port that something already serves is left alone. Sharing counts as started only once
+`tailscale serve status --json` lists the port (at the top level or under a `Foreground` session); what the child
+prints is only shown to the operator, never parsed. Until then the share is pending, and a watcher thread reports
+a later success, or the child exiting. Only `status --json`, `serve status --json`
 and `serve <port>` are ever run: never `funnel`, never `--bg`. $FACTORY_TAILSCALE names the command.
 """
 
@@ -13,13 +16,18 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
 MAC_APP = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 TIMEOUT = 10  # seconds for each `tailscale` call
-EARLY_EXIT = 1  # seconds a started `tailscale serve` must stay up to count as started
+EARLY_EXIT = 1  # seconds a started `tailscale serve` must stay up before its port is looked for
+SHARE_WAIT = 3  # seconds `start()` waits for the port to be served before returning a pending share
+POLL = 0.5  # seconds between checks of the child and of `serve status --json`
 STOP_WAIT = 5  # seconds to wait after SIGTERM before killing it
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
@@ -96,34 +104,61 @@ def _port(target: object) -> int | None:
     return port if parts.hostname in LOOPBACK else None
 
 
-def served_ports(status: dict) -> set[int]:
-    """The local ports that `tailscale serve status --json` says are already served."""
+def _ports_in(config: dict) -> set[int]:
+    """The local ports one serve config (the top level, or a `Foreground` session) proxies to."""
     targets: list[object] = []
-    for site in (status.get("Web") or {}).values():
-        for handler in ((site or {}).get("Handlers") or {}).values() if isinstance(site, dict) else ():
+    web, tcp = config.get("Web"), config.get("TCP")
+    for site in web.values() if isinstance(web, dict) else ():
+        handlers = site.get("Handlers") if isinstance(site, dict) else None
+        for handler in handlers.values() if isinstance(handlers, dict) else ():
             if isinstance(handler, dict):
                 targets.append(handler.get("Proxy"))
-    for forward in (status.get("TCP") or {}).values():
+    for forward in tcp.values() if isinstance(tcp, dict) else ():
         if isinstance(forward, dict):
             targets.append(forward.get("TCPForward"))
     return {port for port in map(_port, targets) if port is not None}
 
 
+def _configs(status: dict) -> list[dict]:
+    """The top-level serve config and every `Foreground.<session>` one (a foreground `tailscale serve`)."""
+    sessions = status.get("Foreground")
+    return [status, *(s for s in sessions.values() if isinstance(s, dict))] if isinstance(sessions, dict) else [status]
+
+
+def served_ports(status: dict) -> set[int]:
+    """The local ports that `tailscale serve status --json` says are served, in the foreground or not."""
+    return set().union(*map(_ports_in, _configs(status)))
+
+
 def funnel_on(status: dict) -> bool:
     """Whether `tailscale serve status --json` has Funnel (the public internet) turned on anywhere."""
-    allow = status.get("AllowFunnel")
-    return isinstance(allow, dict) and any(allow.values())
+    return any(isinstance(allow := config.get("AllowFunnel"), dict) and any(allow.values())
+               for config in _configs(status))
 
 
-def is_served(binary: str, port: int) -> bool:
-    """Whether something already serves `port` on the tailnet. Funnel turned on refuses sharing altogether:
-    the page has no login, and the tailnet name is the one extra Host it would answer to."""
+def _serve_status(binary: str) -> dict | None:
     out = _run(binary, "serve", "status", "--json")
     try:
         status = json.loads(out) if out.strip() else None
     except ValueError:
         status = None
-    if not isinstance(status, dict):
+    return status if isinstance(status, dict) else None
+
+
+def _serving(binary: str, port: int) -> bool:
+    """Whether `serve status --json` lists `port` now; a failing or unreadable answer counts as not yet."""
+    try:
+        status = _serve_status(binary)
+    except Unavailable:
+        return False
+    return status is not None and port in served_ports(status)
+
+
+def is_served(binary: str, port: int) -> bool:
+    """Whether something already serves `port` on the tailnet. Funnel turned on refuses sharing altogether:
+    the page has no login, and the tailnet name is the one extra Host it would answer to."""
+    status = _serve_status(binary)
+    if status is None:
         return False
     if funnel_on(status):
         raise Unavailable("this machine has Tailscale Funnel turned on (public internet); turn it off to share")
@@ -132,17 +167,25 @@ def is_served(binary: str, port: int) -> bool:
 
 @dataclass
 class Share:
-    """The tailnet name the page is shared on; `proc` is the `tailscale serve` this process started, if any."""
+    """The tailnet name the page is shared on; `proc` is the `tailscale serve` this process started, if any.
+
+    `shared` says whether Tailscale lists the port as served yet; a share without `proc` was served already.
+    """
     name: str
     proc: subprocess.Popen | None = None
     output: Path | None = None
+    binary: str = ""
+    port: int = 0
+    shared: bool = False
+    _stopping: threading.Event = field(default_factory=threading.Event, repr=False)
+    _watcher: threading.Thread | None = field(default=None, repr=False)
 
     @classmethod
     def start(cls, port: int) -> Share:
         binary = find()
         if not binary:
             raise Unavailable("tailscale not found (set FACTORY_TAILSCALE)")
-        share = cls(name(binary))
+        share = cls(name(binary), binary=binary, port=port)
         if is_served(binary, port):
             return share
         fd, path = tempfile.mkstemp(prefix="factory-tailscale-", suffix=".log")
@@ -154,16 +197,56 @@ class Share:
         except OSError as e:
             share.stop()
             raise Unavailable(f"tailscale serve couldn't be started: {e.strerror or e}") from None
+        began = time.monotonic()
+        while True:
+            if (code := share.proc.poll()) is not None:
+                reason = share._exit_reason(code)
+                share.stop()
+                raise Unavailable(f"tailscale serve stopped at once: {reason}")
+            waited = time.monotonic() - began
+            if waited >= EARLY_EXIT and _serving(binary, port):
+                share.shared = True
+                return share
+            if waited >= SHARE_WAIT:
+                return share
+            time.sleep(POLL)
+
+    def output_lines(self) -> list[str]:
+        """What the `tailscale serve` child has printed so far: its non-blank lines, stripped."""
+        if not self.output:
+            return []
         try:
-            code = share.proc.wait(timeout=EARLY_EXIT)
-        except subprocess.TimeoutExpired:
-            return share
-        reason = _last_line(share.output.read_text(errors="replace")) or f"exit status {code}"
-        share.stop()
-        raise Unavailable(f"tailscale serve stopped at once: {reason}")
+            text = self.output.read_text(errors="replace")
+        except OSError:
+            return []
+        return [line.strip() for line in text.splitlines() if line.strip()]
+
+    def _exit_reason(self, code: int) -> str:
+        lines = self.output_lines()
+        return lines[-1] if lines else f"exit status {code}"
+
+    def watch(self, on_shared: Callable[[], None], on_ended: Callable[[str], None]) -> None:
+        """Report, from a daemon thread, when the port gets served and when the child exits on its own."""
+        if not self.proc:
+            return
+
+        def run() -> None:
+            while not self._stopping.wait(POLL):
+                if (code := self.proc.poll()) is not None:
+                    reason = self._exit_reason(code)
+                    if not self._stopping.is_set():
+                        on_ended(reason)
+                    return
+                if not self.shared and _serving(self.binary, self.port) and not self._stopping.is_set():
+                    self.shared = True
+                    on_shared()
+
+        self._watcher = threading.Thread(target=run, name="tailscale-serve-watch", daemon=True)
+        self._watcher.start()
 
     def stop(self) -> None:
         """Stop the `tailscale serve` this process started; a serve that was already there is never touched."""
+        self._stopping.set()
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
             try:
@@ -171,6 +254,8 @@ class Share:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 self.proc.wait()
+        if self._watcher and self._watcher is not threading.current_thread():
+            self._watcher.join(timeout=STOP_WAIT)
         if self.output:
             self.output.unlink(missing_ok=True)
             self.output = None

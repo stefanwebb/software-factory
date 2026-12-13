@@ -448,6 +448,22 @@ def test_tailnet_reads_which_ports_are_already_served():
     assert tailnet.funnel_on({"AllowFunnel": {"mac:443": True}})
 
 
+def test_tailnet_reads_foreground_sessions():
+    """A foreground `tailscale serve <port>` is listed under `Foreground.<session id>`, not at the top level."""
+    status = {"Foreground": {
+        "a1": {"Web": {"mac.tail1234.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8765"}}}}},
+        "b2": {"TCP": {"8443": {"TCPForward": "127.0.0.1:8003"}}}},
+        "TCP": {"9443": {"TCPForward": "8004"}}}
+    assert tailnet.served_ports(status) == {8765, 8003, 8004}
+    malformed = (None, [], "x", {"s": None}, {"s": "x"}, {"s": {"Web": []}}, {"s": {"Web": {"h": {"Handlers": 1}}}})
+    for foreground in malformed:
+        assert tailnet.served_ports({"Foreground": foreground}) == set()
+        assert not tailnet.funnel_on({"Foreground": foreground})
+    assert not tailnet.funnel_on(status)
+    assert not tailnet.funnel_on({"Foreground": {"s": {"AllowFunnel": {"x:443": False}}}})
+    assert tailnet.funnel_on({"Foreground": {"s": {"AllowFunnel": {"x:443": True}}}})
+
+
 def test_page_load_refresh_reads_queue_without_starting_jobs(sandbox):
     sandbox.add_issue(1, "Add a feature file")
     app = create_app(sandbox.factory())
