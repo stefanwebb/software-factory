@@ -7,17 +7,17 @@
   --border: light-dark(#dcd8cf, #33302b);
   --text: light-dark(#1d1b18, #ece9e3);
   --muted: light-dark(#6d675e, #a09a8f);
-  --accent: light-dark(#c2410c, #ff8a4c);
-  --accent-ink: light-dark(#ffffff, #1f1008);
-  --accent-soft: light-dark(#fbe6da, #3b2012);
+  --accent: light-dark(#1e40af, #93c5fd);
+  --accent-ink: light-dark(#ffffff, #0b1b3f);
+  --accent-soft: light-dark(#dfe7fb, #16264a);
   --ok: light-dark(#17703f, #5fd08f);
   --ok-bg: light-dark(#dcf2e4, #14301f);
   --warn: light-dark(#8a5700, #f0b94f);
   --warn-bg: light-dark(#fbecc6, #35280c);
   --bad: light-dark(#b42318, #ff8577);
   --bad-bg: light-dark(#fde2dd, #3b1714);
-  --info: light-dark(#1d58c2, #8fb9ff);
-  --info-bg: light-dark(#dde8fc, #15263f);
+  --info: light-dark(#6d28d9, #c4b5fd);  /* not blue: the accent is */
+  --info-bg: light-dark(#ede9fe, #2a2050);
   --idle-bg: light-dark(#e8e5de, #2d2a26);
   --console-bg: light-dark(#191713, #0c0b0a);
   --console-text: #ddd8ce;
@@ -106,7 +106,7 @@ textarea {
 }
 .brand { display: flex; align-items: center; gap: 11px; flex: none; color: inherit; }
 .brand:hover { text-decoration: none; }
-.logo { width: 34px; height: 34px; flex: none; border-radius: 9px; background: var(--accent); fill: var(--accent-ink); }
+.logo { width: 34px; height: 34px; flex: none; }  /* the drawing brings its own tile and colours */
 .brand h1 { font-size: 15.5px; letter-spacing: -.01em; }
 .stats { display: flex; gap: 6px; margin-left: auto; }
 .stat { display: flex; flex-direction: column; padding: 4px 12px; border-radius: 8px; min-width: 76px; }
