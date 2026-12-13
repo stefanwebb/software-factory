@@ -63,7 +63,8 @@ Sandbox refusals look like `Operation not permitted`, `EPERM`, or
 | A tool needs an API key | Add the variable to `[sandbox] env` (agents can read it). |
 | Docker or another local socket is refused | Unix sockets are blocked unless the socket's path is in `[sandbox] unix_sockets` (macOS; Linux can't filter by path). |
 | A dev server can't bind its port, or `localhost` is refused | Local ports are closed unless the role is in `[sandbox] loopback`. Read [what that opens](/security/sandbox#local-ports) first. |
-| The headless browser won't start, or the prompt offers none | The role must be in `[sandbox] loopback` and a browser must be installed: see [Browser checks and local apps](/guides/local-apps). |
+| The headless browser won't start, or the prompt offers none | The role must be in `[sandbox] loopback` and a browser must be installed: see [Browser checks and local apps](/guides/local-apps). A listed role with no browser makes the warning below. |
+| A yellow banner says the loopback roles have no headless browser | `none was found on this machine`: set `[sandbox] browser` to a Chromium-family binary, or run `npx playwright install chromium`. `the factory's Python is in …`: run the factory from a Python that isn't your home folder, a folder above it or a folder directly in it (such as `~/.local`). `factory serve` and `factory doctor` print the same warning. |
 | `srt` fails to start inside a container or another sandbox | Sandboxes don't nest. Run the factory on the host. |
 
 Each run's exact profile is in `factory/jobs/<job>/sandbox/<run>.json`.

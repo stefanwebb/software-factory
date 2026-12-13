@@ -128,6 +128,73 @@ def test_serve_lists_the_repository_it_starts_in(sandbox, fakes, monkeypatch, ca
     assert server_settings["port"]["flag"] == 8799 and server_settings["host"]["flag"] is None
 
 
+def test_serve_warns_when_loopback_roles_have_no_browser(sandbox, fakes, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: None)
+    monkeypatch.setattr("software_factory.sandbox.PLAYWRIGHT_CACHES", (str(tmp_path / "cache"),))
+    monkeypatch.chdir(sandbox.repo)
+    cfg = sandbox.repo / "factory" / "config.toml"
+    plain = cfg.read_text()
+
+    def serve(sandbox_lines: str) -> list[str]:
+        cfg.write_text(plain.replace("[sandbox]\nenabled = true\n", f"[sandbox]\n{sandbox_lines}"))
+        assert cli.main(["serve", "--port", "8799"]) == 0
+        out = capsys.readouterr().out
+        assert f"serving repo ({sandbox.repo})" in out
+        return [line for line in out.splitlines() if "warning:" in line]
+
+    listed = 'enabled = true\nloopback = ["builder", "reviewer-ui"]\n'
+    prefix = "  warning: repo: The [sandbox] loopback roles (builder, reviewer-ui) have no headless browser: "
+    missing = serve(f'{listed}browser = "{tmp_path / "missing"}"\n')
+    assert missing == [prefix + "none was found on this machine. Set [sandbox] browser to a Chromium-family binary, "
+                                "or run `npx playwright install chromium`."]
+    available = f'{listed}browser = "{FAKE_BIN / "gh"}"\n'  # any program will do
+    assert serve(available) == []
+    assert serve('enabled = false\nloopback = ["builder"]\n') == []
+    assert serve("enabled = true\nloopback = []\n") == []
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(sys, "executable", str(home / ".local" / "bin" / "python3"))
+    monkeypatch.setattr(sys, "base_prefix", str(home / ".local"))
+    withheld = serve(available)
+    assert len(withheld) == 1 and withheld[0].startswith(prefix + "the factory's Python is in ")
+    assert withheld[0].endswith("Run the factory from a Python that isn't your home folder, a folder above it or a "
+                                "folder directly in it (such as ~/.local).")
+
+
+def test_state_carries_the_browser_status(sandbox, tmp_path, monkeypatch):
+    monkeypatch.setattr("software_factory.sandbox.PLAYWRIGHT_CACHES", (str(tmp_path / "cache"),))
+    f = sandbox.factory()
+    app = create_app(f)
+    with TestClient(app, base_url="http://localhost:8765") as client:
+        assert client.get("/api/repos/repo/state").json()["browser"] is None
+        assert client.get("/api/state").json()["repos"][0]["state"]["browser"] is None
+        f.sandbox.loopback, f.sandbox.browser_setting = ["builder"], str(tmp_path / "missing")
+        assert client.get("/api/repos/repo/state").json()["browser"] is None  # worked out once, not on each read
+        f.refresh_browser_status()
+        for browser in (client.get("/api/repos/repo/state").json()["browser"],
+                        client.get("/api/state").json()["repos"][0]["state"]["browser"]):
+            assert browser["state"] == "missing" and browser["roles"] == ["builder"] and browser["binary"] is None
+            assert browser["message"].startswith("The [sandbox] loopback roles (builder) have no headless browser: "
+                                                 "none was found on this machine.")
+
+
+def test_page_shows_the_browser_warning_as_text():
+    html = STATIC.joinpath("index.html").read_text()
+    assert ('<div class="down tailnet" id="tailnet" role="status" hidden></div>\n'
+            '  <div class="down browser-warning" id="browser-warning" role="status" hidden></div>') in html
+    js = STATIC.joinpath("app.js").read_text()
+    body = js[js.index("function showBrowserWarning("):]
+    body = body[:body.index("\n}\n")]
+    assert "innerHTML" not in body and "fill(el, shown)" in body and "el.dataset.shown === shown" in body
+    assert 'view !== "settings" && view !== "blank"' in body and "status.message" in body
+    for caller in ("function applyHub(", "function route(", "function onEvent("):
+        start = js.index(caller)
+        assert "showBrowserWarning();" in js[start:js.index("\n}\n", start)], caller
+    css = STATIC.joinpath("app.css").read_text()
+    assert ".browser-warning { background: var(--warn-bg); color: var(--warn); overflow-wrap: anywhere; }" in css
+
+
 @pytest.fixture
 def tailscale(tmp_path, monkeypatch):
     """The fake `tailscale`; returns (set its mode, read its log or None when it was never called)."""

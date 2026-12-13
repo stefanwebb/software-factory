@@ -39,6 +39,7 @@ away; `factory remove` takes it off.
 ```mermaid title="The page"
 flowchart LR
     subgraph top["Top bar"]
+        basepill["main failing (only while the base branch's checks fail)"]
         stats["Tokens · spend"]
         bell["Notifications (bell)"]
         auto["Auto-refresh (toggle)"]
@@ -109,6 +110,12 @@ Back button all return there. The logo always goes to the board.
 
 ### Top bar
 
+- **Base branch pill**: next to the logo, shown only while the shown repository's base branch has failing checks of
+  its own, for example `main failing: CI / tests`. With more than one failure it adds a count (`+2`), and while the
+  base's other checks are still running it adds `· running`. When the last read of the base's checks failed, it shows
+  the failures from the read before in a muted pill: `main: CI / tests failed · stale`. It links to the first failed
+  check, and its tooltip lists them all. It updates by itself, stays in a narrow window, and goes away once nothing
+  on the base fails. While it shows, merges wait for the base and PRs may fail because of it, not their own changes.
 - **Stats**: total tokens and API-equivalent spend. While **Auto-refresh** is on, a further stat shows the interval
   and the local time of the last successful queue check (`every 60s · checked 14:02:31`, or `waiting for first check`).
   With quick checks for new issues on ([`[watch] issues_interval`](/reference/configuration#watch)), it shows both
@@ -139,6 +146,12 @@ The bar under the top bar holds the
 **Board | Graph | Pipeline | Usage | Tests | Feedback** tabs, which switch the front page between the board, the
 [dependency graph](#graph), the [pipeline](#pipeline), [usage](#usage), the [tests](#tests) and the
 [Feedback](#feedback) view. The current tab is underlined. The tabs are hidden on the job view.
+
+When the shown repository lists roles in [`[sandbox] loopback`](/guides/local-apps) but they get no headless
+browser, a yellow banner under that bar says so on every one of its views (not in Settings): which roles, why (none
+was found, or the factory's own Python is in your home folder) and how to fix it. It is the same text
+`factory serve` and `factory doctor` print. It belongs to that repository, so switching to another hides it, and it
+goes once the server is restarted with a browser it can use.
 
 ### Board
 
@@ -315,12 +328,15 @@ coming back; its box reads `back in the queue` and `held by Depends on #N`.
   (`[ci] timeout`), and the merger's model with its number of fixes
   (`merger: opus, up to 2 fixes`, or `merger off`). When the merger has
   fallbacks, the fixes go on a line of their own (`merger: opus → sonnet`,
-  then `up to 2 fixes`), so the fallbacks fit in the box.
+  then `up to 2 fixes`), so the merger's models read as one setting.
+  A setting too long for its box, such as a dated model id or a long
+  fallback chain, continues on indented rows of the same box, and the box
+  grows taller to fit. It breaks before a `→`, after a comma or at a space.
 - **Reviewers** sit together in one frame, one box each. A box lists the
   risk levels that run that reviewer, grouped by model (`low: haiku`,
   `medium, high: sonnet`), and the surfaces that add it (`+ ui surface: haiku`).
-  A reviewer's fallbacks go on the line under its model (`→ sonnet`), because
-  its box is narrower than the others.
+  A reviewer's fallbacks go on the line under its model (`→ sonnet`). Its box
+  is narrower than the others, so its long settings wrap sooner.
   A reviewer that no risk level or surface runs is faded and reads `off`.
 - **Arrows** carry the rule that takes a job along them, such as `ACCEPT`,
   `CHANGES, rounds left (max 3)` or `all PASS`. Solid arrows go forward, dashed
@@ -597,7 +613,8 @@ is another port. Notification permission follows the same rule.
 The page works on a phone, held upright or turned sideways. Nothing about what it shows or does changes; the
 layout does:
 
-- The top bar keeps to one row: the logo, the connection dot, and the icon buttons.
+- The top bar keeps to one row: the logo, the connection dot, and the icon buttons. While the base branch is
+  failing, a shortened pill (`main failing`) sits by the logo; tap it to open the first failed check.
 - The repositories take one row and the views the next. Each row scrolls sideways and keeps the current one in sight.
 - The board shows one column at a time, with the edge of the next one showing: swipe sideways to move between them.
 - The job view leaves out the list of other jobs and keeps only the back link. Its runs sit in a strip above a

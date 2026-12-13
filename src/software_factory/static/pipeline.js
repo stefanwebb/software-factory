@@ -13,6 +13,9 @@ const PIPE_GROUP_HEAD = 26;
 const PIPE_LANE = 18;        // between the horizontal runs of loops (above the main row) and of edges between rows
 const PIPE_CHAR_W = 6.2;     // a label character, roughly, at the canvas's font size
 const PIPE_PAD = 16;
+const PIPE_LINE_INSET = 27;  // a box's padding (11 + 11) and borders (4 + 1)
+const PIPE_MONO_W = 7.25;    // a settings character: 12px monospace, rounded up so a full row never overflows
+const PIPE_CONT_INDENT = 2;  // a continuation row's indent, in characters
 
 // A model, then each model it falls back to: `fable → opus`.
 const withFallbacks = (model, fallbacks) => (fallbacks && fallbacks.length ? [model, ...fallbacks].join(" → ") : model);
@@ -22,7 +25,7 @@ function pipelineLines(step) {
   if (step.kind === "start") return [`label: ${step.queue_label}`];
   if (step.kind === "reviewer") {
     if (step.off) return ["off"];
-    // a reviewer's box is narrower than the others: its fallbacks go on a line of their own, so they aren't cut off
+    // a reviewer's box is narrower than the others: its fallbacks go on a line of their own, to read more easily
     const entry = (text, fallbacks) => [text, ...(fallbacks && fallbacks.length ? [`→ ${fallbacks.join(" → ")}`] : [])];
     return [...step.by_risk.flatMap((r) => entry(`${r.risks.join(", ")}: ${r.model}`, r.fallback_models)),
       ...step.by_surface.flatMap((s) => entry(`+ ${s.surface} surface: ${s.model}`, s.fallback_models))];
@@ -30,12 +33,12 @@ function pipelineLines(step) {
   if (step.id === "merging") {
     const reruns = step.ci_reruns === 1 ? "once" : `${step.ci_reruns} times`;
     const fixes = `up to ${step.fix_attempts} fix${step.fix_attempts === 1 ? "" : "es"}`;
-    // with fallbacks, the fixes go on their own line so the fallbacks aren't cut off at the box's width
+    // with fallbacks, the fixes go on their own line, so the merger's models read as one setting
     const merger = step.fallback_models && step.fallback_models.length
       ? [`merger: ${withFallbacks(step.model, step.fallback_models)}`, fixes] : [`merger: ${step.model}, ${fixes}`];
     return [`merge method: ${step.merge_method}`, "one PR at a time, base merged in",
       step.ci_required ? `waits for the PR's checks (${step.ci_timeout}s)` : "PR checks not required",
-      // its own line: appended to the one above, it would be cut off at the box's width
+      // its own line: appended to the one above, it would wrap mid-setting
       ...(step.ci_required && step.ci_reruns > 0 ? [`re-runs failed jobs ${reruns}`] : []),
       ...(step.fix_attempts ? merger : ["merger off"])];
   }
@@ -50,7 +53,40 @@ function pipelineLines(step) {
   return lines;
 }
 
-const pipelineBoxH = (step) => PIPE_HEAD_H + pipelineLines(step).length * PIPE_LINE_H + PIPE_CONTROLS_H;
+// How many settings characters fit on a row of a box `w` px wide.
+const pipelineLineChars = (w) => Math.floor((w - PIPE_LINE_INSET) / PIPE_MONO_W);
+
+// One setting split into rows: the first holds `chars` characters, each later one PIPE_CONT_INDENT fewer. A row
+// breaks before the last ` → ` that fits, else after the last `, `, else at the last space, else hard at the budget.
+function pipelineWrap(text, chars) {
+  const rows = [];
+  let rest = text;
+  let budget = Math.max(1, chars);
+  while (rest.length > budget) {
+    const arrow = rest.lastIndexOf(" → ", budget);
+    const comma = rest.lastIndexOf(", ", budget - 1);
+    const space = rest.lastIndexOf(" ", budget);
+    let row, next;
+    if (arrow > 0) [row, next] = [rest.slice(0, arrow), rest.slice(arrow + 1)];
+    else if (comma >= 0) [row, next] = [rest.slice(0, comma + 1), rest.slice(comma + 2)];
+    else if (space > 0) [row, next] = [rest.slice(0, space), rest.slice(space + 1)];
+    else [row, next] = [rest.slice(0, budget), rest.slice(budget)];
+    rows.push(row);
+    rest = next;
+    budget = Math.max(1, chars - PIPE_CONT_INDENT);
+  }
+  rows.push(rest);
+  return rows;
+}
+
+// A box's rows at `w` px wide: {text, title: the whole setting, cont: whether it continues the row above}.
+function pipelineRows(step, w = PIPE_NODE_W) {
+  return pipelineLines(step).flatMap((line) => pipelineWrap(line, pipelineLineChars(w))
+    .map((text, i) => ({ text, title: line, cont: i > 0 })));
+}
+
+const pipelineBoxH = (step, w = PIPE_NODE_W) =>
+  PIPE_HEAD_H + pipelineRows(step, w).length * PIPE_LINE_H + PIPE_CONTROLS_H;
 
 // steps, groups, edges: as GET …/pipeline returns them. A group is one unit, and so is every step outside a group.
 // Returns {units, members, paths, width, height}: units[id] and members[stepId] are boxes {x, y, w, h}
@@ -61,10 +97,11 @@ function pipelineLayout(steps, groups, edges) {
   for (const s of steps) unitOf.set(s.id, s.group || s.id);
   const order = [...groups.map((g) => g.id), ...steps.filter((s) => !s.group).map((s) => s.id)];
   const memberSteps = new Map(groups.map((g) => [g.id, steps.filter((s) => s.group === g.id)]));
+  const memberW = PIPE_NODE_W - 2 * PIPE_GROUP_PAD;
   const sizeOf = (u) => {
     const members = memberSteps.get(u);
     if (!members) return pipelineBoxH(steps.find((s) => s.id === u));
-    return PIPE_GROUP_HEAD + members.reduce((sum, m) => sum + pipelineBoxH(m) + PIPE_GAP_Y, 0) - PIPE_GAP_Y + PIPE_GROUP_PAD;
+    return PIPE_GROUP_HEAD + members.reduce((sum, m) => sum + pipelineBoxH(m, memberW) + PIPE_GAP_Y, 0) - PIPE_GAP_Y + PIPE_GROUP_PAD;
   };
   const ends = edges.map((e) => ({ e, a: unitOf.get(e.from), b: unitOf.get(e.to) }));
 
@@ -145,8 +182,8 @@ function pipelineLayout(steps, groups, edges) {
     if (!frame) continue;
     let y = frame.y + PIPE_GROUP_HEAD;
     for (const m of list) {
-      const h = pipelineBoxH(m);
-      members[m.id] = { x: frame.x + PIPE_GROUP_PAD, y, w: PIPE_NODE_W - 2 * PIPE_GROUP_PAD, h };
+      const h = pipelineBoxH(m, memberW);
+      members[m.id] = { x: frame.x + PIPE_GROUP_PAD, y, w: memberW, h };
       y += h + PIPE_GAP_Y;
     }
   }
@@ -233,4 +270,4 @@ function pipelineEdgeName(edge, steps, groups) {
   return `${name(edge.from)} to ${name(edge.to)}: ${edge.label}`;
 }
 
-if (typeof module === "object" && module.exports) module.exports = { pipelineLayout, pipelineLines, pipelineEdgeName };
+if (typeof module === "object" && module.exports) module.exports = { pipelineLayout, pipelineLines, pipelineRows, pipelineWrap, pipelineEdgeName };
