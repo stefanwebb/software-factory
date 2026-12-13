@@ -14,6 +14,7 @@ Everything about one repository is under /api/repos/{repo}:
 
     GET  …/state                              jobs, queue, totals
     GET  …/denials                            every job's refused tool calls, grouped by pattern
+    GET  …/pipeline                           the pipeline as this repository's config sets it up
     GET  …/tests                              the checks, path rules, reviewers and every gate run so far
     GET  …/usage?period=all|7d|30d            tokens, cost and time by step, model, round and job
     GET  …/jobs/{id}                          one job, with its files
@@ -53,7 +54,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, machine
+from . import __version__, machine, pipeline
 from .config import ConfigError
 from .factory import Factory
 from .hub import Hub, UnknownRepo
@@ -305,6 +306,10 @@ def create_app(target: Hub | Factory) -> FastAPI:
     @one.get("/denials")
     async def denials(factory: Factory = Depends(repository)):
         return factory.denials()
+
+    @one.get("/pipeline")
+    async def repo_pipeline(factory: Factory = Depends(repository)):
+        return pipeline.describe(factory.config)
 
     @one.get("/tests")
     async def tests(factory: Factory = Depends(repository)):

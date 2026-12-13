@@ -45,7 +45,7 @@ flowchart LR
     end
     subgraph sub["Under it"]
         repos["Repositories"]
-        toggle["Board · Graph · Usage · Tests · Feedback tabs"]
+        toggle["Board · Graph · Pipeline · Usage · Tests · Feedback tabs"]
         showdone["Show done (N)"]
     end
     subgraph board["Board (front page)"]
@@ -59,6 +59,9 @@ flowchart LR
     subgraph graphview["Graph (…/graph)"]
         nodes["Issues and jobs in columns<br/>arrows from prerequisite to dependent"]
         strip["Issues with no dependencies"]
+    end
+    subgraph pipelineview["Pipeline (…/pipeline)"]
+        steps["Steps with their models and settings<br/>loops and exits"]
     end
     subgraph usageview["Usage (…/usage)"]
         breakdowns["Tokens, cost and time<br/>by step · model · round · job"]
@@ -75,7 +78,8 @@ flowchart LR
         head["Title · stage · issue / PR / branch<br/>progress · KPIs · banner · actions"]
         tabs["Live · Files · Usage · Activity"]
     end
-    board <-->|"Board · Graph · Usage · Tests · Feedback tabs"| graphview
+    board <-->|"Board · Graph · Pipeline · Usage · Tests · Feedback tabs"| graphview
+    board <-->|tabs| pipelineview
     board <-->|tabs| usageview
     board <-->|tabs| testsview
     board <-->|tabs| feedbackview
@@ -84,22 +88,22 @@ flowchart LR
     usageview -->|click a job| detail
     testsview -->|click a job| detail
     feedbackview -->|example job link| detail
-    detail -->|"← Board / ← Graph / ← Usage / ← Tests / ← Feedback, Esc or Back"| board
+    detail -->|"← Board / ← Graph / ← Pipeline / ← Usage / ← Tests / ← Feedback, Esc or Back"| board
 ```
 
-The front page has five views of the selected repository, switched with the
-**Board | Graph | Usage | Tests | Feedback** tabs under the top bar: the board at `#/r/<repo>`, the
-[dependency graph](#graph) at `#/r/<repo>/graph`, [usage](#usage) at
-`#/r/<repo>/usage`, the [tests](#tests) at `#/r/<repo>/tests` and the [Feedback](#feedback) view at
-`#/r/<repo>/feedback`. Each has its own address, so
+The front page has six views of the selected repository, switched with the
+**Board | Graph | Pipeline | Usage | Tests | Feedback** tabs under the top bar: the board at `#/r/<repo>`, the
+[dependency graph](#graph) at `#/r/<repo>/graph`, the [pipeline](#pipeline) at `#/r/<repo>/pipeline`,
+[usage](#usage) at `#/r/<repo>/usage`, the [tests](#tests) at `#/r/<repo>/tests` and the [Feedback](#feedback)
+view at `#/r/<repo>/feedback`. Each has its own address, so
 Back and reload keep the view. The page remembers your last choice in the
 browser (`localStorage`): opening it with no address after the `#` shows that
 view again, and so does switching to another repository. An address that
 names a view always wins.
 
 Clicking a card, node, job in the usage or tests tables or example job in the Feedback view opens that job's view,
-which has its own address (`#/r/<repo>/job/<job-id>`). Its back link reads **← Board**, **← Graph**, **← Usage**,
-**← Tests** or **← Feedback**,
+which has its own address (`#/r/<repo>/job/<job-id>`). Its back link reads **← Board**, **← Graph**,
+**← Pipeline**, **← Usage**, **← Tests** or **← Feedback**,
 whichever front view you came from, and it, <kbd>Esc</kbd> and the browser's
 Back button all return there. The logo always goes to the board.
 
@@ -118,11 +122,12 @@ Back button all return there. The logo always goes to the board.
 In a narrow window the top bar's buttons wrap onto a second line, kept on the right.
 
 The bar under the top bar holds the
-[repositories](#repositories) on the left and, on the right, the **Board | Graph | Usage | Tests | Feedback** tabs,
-which switch the front page between the board, the [dependency graph](#graph), [usage](#usage), the
-[tests](#tests) and the [Feedback](#feedback) view. The current tab is underlined. The tabs are hidden on the job
-view. Next to them, on the board only, **Show done (N)** shows or hides the Done column; N is the number of merged
-and rejected jobs in the repository. The browser remembers the choice (`localStorage`) for every repository.
+[repositories](#repositories) on the left and, on the right, the
+**Board | Graph | Pipeline | Usage | Tests | Feedback** tabs, which switch the front page between the board, the
+[dependency graph](#graph), the [pipeline](#pipeline), [usage](#usage), the [tests](#tests) and the
+[Feedback](#feedback) view. The current tab is underlined. The tabs are hidden on the job view. Next to them, on
+the board only, **Show done (N)** shows or hides the Done column; N is the number of merged and rejected jobs in
+the repository. The browser remembers the choice (`localStorage`) for every repository.
 
 ### Board
 
@@ -208,6 +213,34 @@ Declarations that form a cycle are ignored, and a note above the graph names
 the issues involved. With no dependencies at all, the graph says so and how
 to declare one; the issues still show in the strip below. The graph updates
 live, like the board.
+
+## Pipeline
+
+The **Pipeline** tab (`#/r/<repo>/pipeline`) shows how this repository's `factory/config.toml` sets the
+[pipeline](/concepts/pipeline) up, left to right: the GitHub issue (with the
+queue label), intake, the spec writer, the builder, the gate, the reviewers,
+the approver, then merging and merged. The waiting and ended states
+(`needs-info`, `needs-human`, rejected) sit in a row underneath, below the
+first step that leads to them.
+
+- **Boxes** show each step's settings: the model of each agent, the gate's
+  `factory/checks.sh`, its timeout and how many protected and forbidden path
+  patterns there are (not the patterns), whether `escalate_paths` is on for
+  the approver, the merge method, the one conflict round and the number of
+  merge gates on merging, and the GitHub label of each waiting state.
+- **Reviewers** sit together in one frame, one box each. A box lists the
+  risk levels that run that reviewer, grouped by model (`low: haiku`,
+  `medium, high: sonnet`), and the surfaces that add it (`+ ui surface: haiku`).
+  A reviewer that no risk level or surface runs is faded and reads `off`.
+- **Arrows** carry the rule that takes a job along them, such as `ACCEPT`,
+  `FAIL, rounds left (max 3)` or `all PASS`. Solid arrows go forward, dashed
+  ones loop back to an earlier step, and arrows to a waiting or ended state
+  use the warning colour. With `auto_merge` off, the approver leads to
+  **Approved**, which waits for you to press Merge; with it on, it leads
+  straight to merging.
+
+The view is read-only. It is fetched each time you open it, and shows the
+config the server loaded when it started.
 
 ## Usage
 

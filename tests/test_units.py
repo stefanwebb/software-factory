@@ -538,12 +538,14 @@ def test_server_serves_graph_js_before_app_js(sandbox):
         assert client.get("/static/graph.js").status_code == 200
         page = client.get("/").text
         assert "/static/graph.js" in page and page.index("/static/graph.js") < page.index("/static/app.js")
+        assert client.get("/static/pipeline.js").status_code == 200
+        assert "/static/pipeline.js" in page and page.index("/static/pipeline.js") < page.index("/static/app.js")
 
 
 def test_static_js_has_no_inner_html():
     from importlib import resources
     files = [f for f in resources.files("software_factory").joinpath("static").iterdir() if f.name.endswith(".js")]
-    assert {f.name for f in files} >= {"app.js", "graph.js"}
+    assert {f.name for f in files} >= {"app.js", "graph.js", "pipeline.js"}
     for f in files:
         js = f.read_text()
         for bad in ("innerHTML", "outerHTML", "insertAdjacentHTML"):
@@ -597,7 +599,7 @@ def test_page_has_a_feedback_view():
     assert "Denials" not in actions[:actions.index("</div>")]
     toggle = html[html.index('<nav class="view-toggle"'):]
     toggle = toggle[:toggle.index("</nav>")]
-    assert re.findall(r'data-view="([a-z]+)"', toggle) == ["board", "graph", "usage", "tests", "feedback"]
+    assert re.findall(r'data-view="([a-z]+)"', toggle) == ["board", "graph", "pipeline", "usage", "tests", "feedback"]
     assert 'id="feedback"' in html and 'id="denials"' not in html
 
     js = static.joinpath("app.js").read_text()
@@ -751,6 +753,142 @@ def test_graph_layout_columns_and_strip():
     one, two, three = (tall["positions"][k] for k in ("1", "2", "3"))
     assert tall["columns"] == [[1, 2], [3]] and one["h"] == 200 and two["h"] == three["h"] < 200
     assert two["y"] > one["y"] + one["h"] and tall["height"] > two["y"] + two["h"]
+
+
+PIPELINE_ROUTING = {"low": {"code": "haiku"}, "medium": {"code": "sonnet"}, "high": {"code": "sonnet", "security": "opus"}}
+
+
+def _pipeline(sandbox, **overrides) -> dict:
+    factory = sandbox.factory(routing=PIPELINE_ROUTING, surface_reviewers={"ui": {"ui": "haiku"}}, **overrides)
+    with TestClient(create_app(factory), base_url="http://localhost:8765") as client:
+        r = client.get("/api/repos/repo/pipeline")
+        assert r.status_code == 200
+        data = r.json()
+    # every edge between two stages is a move the orchestrator may make
+    stages = {s["id"]: s["stage"] for s in data["steps"]} | {g["id"]: g["stage"] for g in data["groups"]}
+    assert len(stages) == len(data["steps"]) + len(data["groups"])
+    for e in data["edges"]:
+        a, b = stages[e["from"]], stages[e["to"]]
+        assert a is None or b is None or b in TRANSITIONS[a], e
+    # the gate shows how many path patterns there are, never the patterns
+    cfg = factory.config
+    gate = next(s for s in data["steps"] if s["id"] == "gate")
+    assert gate["protected_paths"] == len(cfg["protected_paths"]) and gate["forbidden_paths"] == len(cfg.forbidden_paths)
+    text = json.dumps(data)
+    patterns = cfg["protected_paths"] + cfg.forbidden_paths + cfg["escalate_paths"]
+    for pattern in patterns:
+        if pattern != gate["checks"]:  # the gate names the script it runs, which is also protected
+            assert json.dumps(pattern) not in text, pattern
+    return data
+
+
+def test_pipeline_endpoint_non_default_routing(sandbox):
+    data = _pipeline(sandbox, auto_merge=False, max_rounds=4)
+    steps = {s["id"]: s for s in data["steps"]}
+    edges = {(e["from"], e["to"]): e for e in data["edges"]}
+    assert [s["id"] for s in data["steps"]] == [
+        "queue", "intake", "spec", "build", "gate", "reviewer-code", "reviewer-security", "reviewer-ux", "reviewer-ui",
+        "approve", "approved", "merging", "merged", "needs-info", "needs-human", "rejected"]
+    assert steps["reviewer-code"]["by_risk"] == [{"risks": ["low"], "model": "haiku"},
+                                                {"risks": ["medium", "high"], "model": "sonnet"}]
+    assert steps["reviewer-security"]["by_risk"] == [{"risks": ["high"], "model": "opus"}]
+    assert steps["reviewer-ui"]["by_surface"] == [{"surface": "ui", "model": "haiku"}]
+    assert steps["reviewer-ui"]["off"] is False and steps["reviewer-code"]["by_surface"] == []
+    assert steps["reviewer-ux"]["off"] is True and steps["reviewer-ux"]["by_risk"] == []
+    assert all(steps[f"reviewer-{r}"]["group"] == "review" for r in roles.REVIEWERS)
+    assert data["groups"] == [{"id": "review", "label": "Reviewers", "stage": "review"}]
+    models = sandbox.factory().config["models"]
+    for step, role in (("intake", "intake"), ("spec", "spec-writer"), ("build", "builder"), ("approve", "approver")):
+        assert steps[step]["model"] == models[role] and steps[step]["role"] == role
+    assert steps["queue"]["queue_label"] == "factory" and edges[("queue", "intake")]["label"] == "labelled factory"
+    assert steps["approved"]["label_name"] == "factory:approved"
+    assert ("approve", "approved") in edges and ("approved", "merging") in edges and ("approve", "merging") not in edges
+    assert "max 4" in edges[("gate", "build")]["label"] and "max 4" in edges[("review", "build")]["label"]
+    assert edges[("gate", "needs-human")]["label"] == "FAIL in round 4"
+    assert any(e["label"] == "branch touches escalate_paths" for e in data["edges"])
+    assert data["settings"] == {"queue_label": "factory", "max_rounds": 4, "auto_merge": False, "merge_method": "squash",
+                                "escalate_paths": True, "merge_attempts": 3}
+    assert {e["kind"] for e in data["edges"]} == {"next", "loop", "exit"}
+
+
+def test_pipeline_endpoint_auto_merge_and_no_escalate_paths(sandbox):
+    data = _pipeline(sandbox, auto_merge=True, escalate_paths=[])
+    ids = [s["id"] for s in data["steps"]]
+    edges = {(e["from"], e["to"]): e for e in data["edges"]}
+    assert "approved" not in ids and edges[("approve", "merging")]["label"] == "APPROVE + auto_merge"
+    assert not any("escalate_paths" in e["label"] for e in data["edges"])
+    assert data["settings"]["escalate_paths"] is False and data["settings"]["auto_merge"] is True
+    assert next(s for s in data["steps"] if s["id"] == "approve")["escalate_paths"] is False
+
+
+def test_pipeline_known_reviewers_include_custom_ones(sandbox):
+    from software_factory import pipeline
+    cfg = sandbox.factory(routing={"low": {"perf": "haiku"}}, surface_reviewers={"docs": {"writer": "sonnet"}}).config
+    assert pipeline.known_reviewers(cfg) == [*roles.REVIEWERS, "perf", "writer"]
+    steps = {s["id"]: s for s in pipeline.describe(cfg)["steps"]}
+    assert steps["reviewer-code"]["off"] and not steps["reviewer-perf"]["off"] and not steps["reviewer-writer"]["off"]
+
+
+def test_pipeline_layout(sandbox):
+    import shutil
+    from importlib import resources
+
+    from software_factory import pipeline
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    cfg = sandbox.factory(routing=PIPELINE_ROUTING, surface_reviewers={"ui": {"ui": "haiku"}}).config
+    data = pipeline.describe(cfg)
+    with resources.as_file(resources.files("software_factory").joinpath("static/pipeline.js")) as path:
+        script = (f"const {{ pipelineLayout, pipelineLines }} = require({json.dumps(str(path))});"
+                  f"const d = {json.dumps(data)};"
+                  "console.log(JSON.stringify({layout: pipelineLayout(d.steps, d.groups, d.edges),"
+                  "lines: Object.fromEntries(d.steps.map((s) => [s.id, pipelineLines(s)]))}));")
+        out = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    layout, lines = out["layout"], out["lines"]
+    units, members = layout["units"], layout["members"]
+    unit = {s["id"]: s["group"] or s["id"] for s in data["steps"]}
+    assert set(units) == {"review"} | {s["id"] for s in data["steps"] if not s["group"]}
+    assert set(members) == {s["id"] for s in data["steps"] if s["group"]}
+    # each `next` edge goes to a strictly later column
+    for e in data["edges"]:
+        if e["kind"] == "next":
+            a, b = units[unit.get(e["from"], e["from"])], units[unit.get(e["to"], e["to"])]
+            assert b["col"] > a["col"] and a["row"] == b["row"] == "main", e
+    # states reached only by exits sit below the main row
+    main_bottom = max(u["y"] + u["h"] for u in units.values() if u["row"] == "main")
+    for state in ("needs-info", "needs-human", "rejected"):
+        assert units[state]["row"] == "exit" and units[state]["y"] > main_bottom
+    assert units["needs-info"]["col"] == units["rejected"]["col"] == units["intake"]["col"]
+    # no two boxes overlap; a group's members sit inside its frame
+    boxes = [(k, v) for k, v in units.items() if k != "review"] + list(members.items())
+    for i, (k1, p) in enumerate(boxes):
+        for k2, q in boxes[i + 1:]:
+            apart = (p["x"] + p["w"] <= q["x"] or q["x"] + q["w"] <= p["x"]
+                     or p["y"] + p["h"] <= q["y"] or q["y"] + q["h"] <= p["y"])
+            assert apart, (k1, k2)
+        assert p["x"] + p["w"] <= layout["width"] and p["y"] + p["h"] <= layout["height"]
+    frame = units["review"]
+    for k, m in members.items():
+        assert frame["x"] <= m["x"] and m["x"] + m["w"] <= frame["x"] + frame["w"], k
+        assert frame["y"] <= m["y"] and m["y"] + m["h"] <= frame["y"] + frame["h"], k
+    assert len(layout["paths"]) == len(data["edges"]) and all(p["d"].startswith("M") for p in layout["paths"])
+    # the routing strings on the reviewer boxes
+    assert lines["reviewer-code"] == ["low: haiku", "medium, high: sonnet"]
+    assert lines["reviewer-security"] == ["high: opus"]
+    assert lines["reviewer-ui"] == ["+ ui surface: haiku"] and lines["reviewer-ux"] == ["off"]
+    assert lines["gate"][2:] == [f"{len(cfg['protected_paths'])} protected", f"{len(cfg.forbidden_paths)} forbidden patterns"]
+    assert lines["approve"][-1] == "escalate_paths on"
+
+
+def test_app_js_front_views():
+    from importlib import resources
+    js = resources.files("software_factory").joinpath("static/app.js").read_text()
+    assert 'pipeline: { label: "Pipeline", rest: "/pipeline", back: "Back to the pipeline" },' in js
+    route = js[js.index("function route() {"):]
+    route = route[:route.index("\n}\n")]
+    assert "if (isFront(view)) {" in route and "renderPipeline();" in route
+    assert ': "board");' in js[js.index("const savedView"):]  # savedView falls back to the board
 
 
 def test_redact_data():

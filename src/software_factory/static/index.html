@@ -36,6 +36,7 @@
     <nav class="view-toggle" aria-label="View">
       <a href="#/" data-view="board">Board</a>
       <a href="#/graph" data-view="graph">Graph</a>
+      <a href="#/pipeline" data-view="pipeline">Pipeline</a>
       <a href="#/usage" data-view="usage">Usage</a>
       <a href="#/tests" data-view="tests">Tests</a>
       <a href="#/feedback" data-view="feedback">Feedback</a>
@@ -50,6 +51,7 @@
 
   <main class="kanban" id="kanban" aria-label="Board"></main>
   <main class="graph" id="graph" aria-label="Dependency graph"></main>
+  <main class="pipeline" id="pipeline" aria-label="Pipeline"></main>
 
   <div class="layout">
     <aside class="board" id="board" aria-label="Jobs"></aside>
@@ -66,6 +68,7 @@
 
   <div class="toasts" id="toasts" role="status"></div>
   <script src="/static/graph.js"></script>
+  <script src="/static/pipeline.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>
