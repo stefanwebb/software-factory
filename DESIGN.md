@@ -278,6 +278,21 @@ person who chooses to start it early knows something the declaration doesn't.
 A merge on GitHub doesn't restart a finished drain by itself; the next Run
 queue or watch tick starts the dependent.
 
+**The operator can reorder the queue.** Dragging a Queue card, or its Move
+up/Move down buttons, posts the column's new order to
+`POST …/queue/order`, and the server keeps it in `factory/queue-order.json`
+(a JSON array of issue numbers, written atomically, deleted when empty,
+gitignored like `factory/jobs/`). It lives on the server, not in the browser,
+because draining reads it: Run queue, refills and watch ticks run without a
+page open, other windows must agree, and it has to survive a restart.
+`refresh_issues` puts the saved issues that are still queued first, in saved
+order, then everything else in start order, and prunes numbers that got a
+job or left the queue. `_fill` is unchanged, so a card dropped above its
+prerequisite still waits: the order says what to try first, dependencies say
+what may start. Saving the order makes no GitHub call; it reorders the
+issues the last refresh read, and is refused until a refresh has happened,
+so it can't wipe a saved order by seeing nothing queued.
+
 **Watch mode.** Off by default. With `[watch] interval` or `factory serve
 --watch [SECONDS]`, one background task runs a tick at startup and then every
 interval after the last tick finished. A tick is Run queue's `_fill` under the

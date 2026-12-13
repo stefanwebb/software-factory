@@ -27,7 +27,7 @@ from .sandbox import Sandbox
 if TYPE_CHECKING:
     from .store import Store
 
-GITIGNORE = ("/factory/jobs/", "/factory/replays/", "/.worktrees/")
+GITIGNORE = ("/factory/jobs/", "/factory/replays/", "/factory/queue-order.json", "/.worktrees/")
 LABELS = {
     "queue": ("5319E7", "Build this with the software factory"),
     "needs_info": ("FBCA04", "The software factory asked the author a question"),
@@ -421,8 +421,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     check(f"origin/{config.base} exists",
           _out(["git", "ls-remote", "--exit-code", "--heads", "origin", config.base], repo) is not None)
     check("factory/checks.sh", config.paths.checks.exists())
-    ignored = _out(["git", "check-ignore", "factory/jobs/x", "factory/replays/x", ".worktrees/x"], repo)
-    check("runtime state gitignored", bool(ignored) and len(ignored.splitlines()) == 3)
+    ignored = _out(["git", "check-ignore", "factory/jobs/x", "factory/replays/x", "factory/queue-order.json",
+                    ".worktrees/x"], repo)
+    check("runtime state gitignored", bool(ignored) and len(ignored.splitlines()) == 4)
     mcp = config.data.get("mcp", {})
     if mcp.get("config") or mcp.get("tools"):
         try:

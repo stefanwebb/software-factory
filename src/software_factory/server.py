@@ -21,6 +21,7 @@ Everything about one repository is under /api/repos/{repo}:
     GET  …/jobs/{id}/runs/{run}/stream        SSE: one run's output, replayed then live
     GET  …/jobs/{id}/files/{path}             a file the job wrote
     POST …/queue/refresh | …/queue/run | …/issues/{n}/run
+    POST …/queue/order                        {"order": [n, …]}: save the Queue column's order; [] resets it
     POST …/jobs/{id}/{feedback|answer|reject|merge|cancel|resume}
     POST …/jobs/{id}/follow-ups/{fid}         set a suggested follow-up open, filed or dismissed
 
@@ -136,6 +137,14 @@ def _settings_changes(body: Any) -> dict[str, Any]:
     if bad:
         raise ConfigError("; ".join(bad))
     return dict(body)
+
+
+def _queue_order(body: Any) -> list[int]:
+    """The issue numbers a POST …/queue/order body gives, in order; a ConfigError saying what to send otherwise."""
+    order = body.get("order") if isinstance(body, dict) else None
+    if not isinstance(order, list) or not all(isinstance(n, int) and not isinstance(n, bool) for n in order):
+        raise ConfigError('send {"order": [issue numbers]}; order must be a list of whole numbers')
+    return order
 
 
 def create_app(target: Hub | Factory) -> FastAPI:
@@ -348,6 +357,11 @@ def create_app(target: Hub | Factory) -> FastAPI:
     @one.post("/queue/run")
     async def run_queue(factory: Factory = Depends(repository)):
         await factory.run_queue()
+        return factory.snapshot()
+
+    @one.post("/queue/order")
+    async def queue_order(request: Request, factory: Factory = Depends(repository)):
+        factory.set_queue_order(_queue_order(await _body(request)))
         return factory.snapshot()
 
     @one.post("/issues/{number}/run")

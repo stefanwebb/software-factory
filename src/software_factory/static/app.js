@@ -7,14 +7,15 @@ const WAITING = ["needs-info", "needs-human", "approved", "cancelled"];
 const STEPS = ["intake", "spec", "build", "gate", "review", "approve", "merge"];
 
 const S = {
-  repos: {},     // name → { name, path, error, state, jobs, issues, deps, queueLoad }, for every repository on the list
+  repos: {},     // name → { name, path, error, state, jobs, issues, queueOrder, deps, queueLoad }, for every repository on the list
   order: [],     // their names, in the list's order
-  repo: null,    // the one being shown; state, jobs, issues, deps and queueLoad below are always its
+  repo: null,    // the one being shown; state, jobs, issues, queueOrder, deps and queueLoad below are always its
   booted: false, // whether the server has told us the list yet
   es: null,
   state: null,
   jobs: {},
   issues: [],
+  queueOrder: [],  // the Queue column's saved order; empty when the default order applies
   selected: null,
   tab: "live",
   run: null,
@@ -206,6 +207,7 @@ function showRepo(name) {
   S.state = r ? r.state : null;
   S.jobs = r ? r.jobs : {};
   S.issues = r ? r.issues : [];
+  S.queueOrder = r ? r.queueOrder : [];
   S.deps = r ? r.deps : NO_DEPS;
   S.queueLoad = r ? r.queueLoad : "idle";
 }
@@ -473,17 +475,119 @@ function runIssue(issue, button) {
   });
 }
 
-function issueCard(issue) {
+// A queued issue. With `reorder` (the board's Queue column only) it gets a drag handle and Move up/Move down;
+// `index` and `count` place it among the column's cards.
+function issueCard(issue, { reorder = false, index = 0, count = 0 } = {}) {
   const blocked = issue.blocked_by || [];
-  return h("div", { class: issue.blocked ? "card issue blocked" : "card issue" },
-    h("div", { class: "line1" },
-      h("span", { class: "id" }, `#${issue.number}`),
+  const n = issue.number;
+  return h("div", { class: issue.blocked ? "card issue blocked" : "card issue", dataset: { n } },
+    h("div", { class: reorder ? "line1 reorder" : "line1" },
+      reorder ? h("button", { type: "button", class: "small ghost drag-handle", "aria-label": `Drag #${n} to reorder`,
+        title: "Drag to reorder", dataset: { focus: `drag-${n}` }, onpointerdown: (e) => dragQueue(e, n) }, "⠿") : null,
+      h("span", { class: "id" }, `#${n}`),
       issue.author ? h("span", { class: "by" }, `@${issue.author}`) : null,
       h("span", { class: "spacer" }),
+      reorder ? [
+        h("button", { type: "button", class: "small ghost move", "aria-label": `Move #${n} up`, title: "Move up",
+          disabled: index === 0, dataset: { focus: `up-${n}` }, onclick: () => moveQueue(n, index - 1) }, "↑"),
+        h("button", { type: "button", class: "small ghost move", "aria-label": `Move #${n} down`, title: "Move down",
+          disabled: index === count - 1, dataset: { focus: `down-${n}` }, onclick: () => moveQueue(n, index + 1) }, "↓"),
+      ] : null,
       h("button", { class: "small", onclick: (e) => runIssue(issue, e.currentTarget) }, "Run")),
     h("a", { class: "title", href: issue.url, target: "_blank", rel: "noopener", title: issue.title }, issue.title),
     issue.blocked ? h("div", { class: "why" }, issue.blocked) : null,
     blocked.length ? h("div", { class: "blockers" }, blocked.map(blockerChip)) : null);
+}
+
+// ---- queue order ----
+
+const sayQueue = (text) => { $("queue-live").textContent = text; };
+
+function applyQueueOrder(r, snap) {
+  r.issues = snap.issues;
+  r.queueOrder = snap.queue_order || [];
+  if (S.repo !== r.name) return;
+  showRepo(r.name);
+  renderBoard();
+}
+
+// Moves queued issue `number` to `to` among the Queue column's cards: shown at once, then saved on the server.
+// If saving fails the old order comes back, unless an event has brought the server's list since.
+async function moveQueue(number, to) {
+  const r = S.repos[S.repo];
+  if (!r) return;
+  const order = grouped().queue.map((i) => i.number);
+  const from = order.indexOf(number);
+  if (from < 0 || to === from || to < 0 || to >= order.length) return;
+  order.splice(from, 1);
+  order.splice(to, 0, number);
+  const rank = new Map(order.map((n, k) => [n, k]));
+  const before = r.issues;
+  const queued = before.filter((i) => rank.has(i.number)).sort((a, b) => rank.get(a.number) - rank.get(b.number));
+  let k = 0;
+  const moved = before.map((i) => (rank.has(i.number) ? queued[k++] : i));  // issues with jobs keep their places
+  r.issues = moved;
+  showRepo(r.name);
+  renderBoard();
+  sayQueue(`#${number} moved to position ${to + 1} of ${order.length}`);
+  try {
+    applyQueueOrder(r, await api("POST", repoPath("/queue/order", r.name), { order }));
+  } catch (e) {
+    if (r.issues === moved) {
+      r.issues = before;
+      if (S.repo === r.name) {
+        showRepo(r.name);
+        renderBoard();
+      }
+    }
+    toast(e.message);
+    sayQueue(`Move of #${number} failed; order restored`);
+  }
+}
+
+function resetQueueOrder(button) {
+  const r = S.repos[S.repo];
+  if (!r) return;
+  return act(button, async () => {
+    applyQueueOrder(r, await api("POST", repoPath("/queue/order", r.name), { order: [] }));
+    sayQueue("Queue order reset");
+  });
+}
+
+// Dragging a Queue card by its handle. Pointer events, not HTML5 drag and drop, so touch screens work too.
+// A marker shows where the card will land; Escape or a cancelled pointer leaves the order alone.
+function dragQueue(e, number) {
+  if (e.button !== 0) return;
+  const handle = e.currentTarget;
+  const card = handle.closest(".card");
+  const cards = [...card.parentElement.querySelectorAll(".card.issue")];
+  const from = cards.indexOf(card);
+  const others = cards.filter((c) => c !== card);
+  if (from < 0 || !others.length) return;
+  e.preventDefault();
+  handle.setPointerCapture(e.pointerId);
+  card.classList.add("lifted");
+  const marker = h("div", { class: "drop-marker", "aria-hidden": "true" });
+  let to = from;
+  const ctl = new AbortController();
+  const finish = (drop) => {
+    ctl.abort();
+    marker.remove();
+    card.classList.remove("lifted");
+    if (handle.hasPointerCapture(e.pointerId)) handle.releasePointerCapture(e.pointerId);
+    if (drop && to !== from && card.isConnected) moveQueue(number, to);
+  };
+  const place = (y) => {
+    to = others.findIndex((c) => { const b = c.getBoundingClientRect(); return y < b.top + b.height / 2; });
+    if (to < 0) to = others.length;
+    if (to < others.length) others[to].before(marker);
+    else cards[cards.length - 1].after(marker);
+  };
+  const on = { signal: ctl.signal };
+  handle.addEventListener("pointermove", (ev) => place(ev.clientY), on);
+  handle.addEventListener("pointerup", () => finish(true), on);
+  handle.addEventListener("pointercancel", () => finish(false), on);
+  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") finish(false); }, on);
 }
 
 // What an empty Queue says: it depends on whether the issues have been read from GitHub yet.
@@ -535,8 +639,10 @@ function handledSuggestions(items) {
           "Restore")))));
 }
 
-const cardsFor = (key, items) => (key === "queue" ? items.map(issueCard) : key === "suggested" ? items.map(suggestionCard)
-  : items.slice(0, key === "done" ? 30 : undefined).map(jobCard));
+// `opts` goes to the Queue column's cards: only the board passes { reorder: true }.
+const cardsFor = (key, items, opts = {}) => (key === "queue"
+  ? items.map((issue, index) => issueCard(issue, { ...opts, index, count: items.length }))
+  : key === "suggested" ? items.map(suggestionCard) : items.slice(0, key === "done" ? 30 : undefined).map(jobCard));
 
 // The front page: one column per bucket. Columns are built once so each keeps its scroll position.
 function renderKanban(groups) {
@@ -544,13 +650,21 @@ function renderKanban(groups) {
   if (!root.children.length) {
     fill(root, COLUMNS.map((c) => h("section", { class: `column ${c.key}`, dataset: { col: c.key } },
       h("header", { class: "column-head" },
-        h("i", { class: "dot" }), h("h2", {}, c.title), h("span", { class: "count" }), h("span", { class: "caption" })),
+        h("i", { class: "dot" }), h("h2", {}, c.title), h("span", { class: "count" }), h("span", { class: "caption" }),
+        c.key === "queue" ? h("button", { type: "button", class: "small ghost", id: "queue-reset", hidden: true,
+          title: "Go back to the default order: prerequisites first, then by issue number",
+          onclick: (e) => resetQueueOrder(e.currentTarget) }, "Reset order") : null),
       h("div", { class: "column-body" }))));
   }
+  // a move or a live update rebuilds the cards: put keyboard focus back on the same control afterwards
+  const focused = root.contains(document.activeElement) ? document.activeElement.closest("[data-focus]") : null;
+  const focusKey = focused ? focused.getAttribute("data-focus") : null;
   root.classList.toggle("no-done", !S.showDone);
   const st = S.state;
   const captions = st ? {
-    queue: `label “${st.config.labels.queue}”`,
+    queue: [`label “${st.config.labels.queue}”`,
+      groups.queue.some((i) => (i.blocked_by || []).length) ? "blocked issues wait their turn" : null]
+      .filter(Boolean).join(" · "),
     running: `${Object.values(S.jobs).filter((j) => RUNNING.includes(j.stage)).length}/${st.config.concurrency} slots`,
     done: groups.done.length ? fmtUSD(groups.done.reduce((a, j) => a + j.totals.cost_usd, 0)) : "",
   } : {};
@@ -562,9 +676,16 @@ function renderKanban(groups) {
     col.hidden = c.key === "done" && !S.showDone;
     if (col.hidden) continue;  // no cards for a column nobody sees
     const empty = c.key === "queue" ? queueEmpty() : c.empty;
-    fill(col.querySelector(".column-body"), items.length ? cardsFor(c.key, items) : h("div", { class: "none" }, empty),
-      c.key === "suggested" ? handledSuggestions(groups.handled) : null);
+    fill(col.querySelector(".column-body"), items.length ? cardsFor(c.key, items, { reorder: true })
+      : h("div", { class: "none" }, empty), c.key === "suggested" ? handledSuggestions(groups.handled) : null);
   }
+  $("queue-reset").hidden = !S.queueOrder.length;
+  let refocus = focusKey && root.querySelector(`[data-focus="${focusKey}"]`);
+  if (refocus && refocus.disabled) {  // Move up on the new first card: Move down instead, and the other way round
+    const [dir, n] = focusKey.split("-");
+    refocus = root.querySelector(`[data-focus="${dir === "up" ? "down" : "up"}-${n}"]`);
+  }
+  if (refocus && !refocus.disabled) refocus.focus({ preventScroll: true });
   const toggle = $("show-done");
   toggle.textContent = `Show done (${groups.done.length})`;
   toggle.setAttribute("aria-pressed", String(S.showDone));
@@ -680,7 +801,9 @@ function renderGraph() {
   // blocker chips stack one per line, so a node is as tall as its chips need and every chip shows in full
   const heights = {};
   for (const [n, { issue }] of nodes) heights[n] = GRAPH_NODE_H + ((issue && issue.blocked_by) || []).length * GRAPH_CHIP_H;
-  const layout = graphLayout([...nodes.keys()], edges, heights);
+  // with a saved queue order, queued issues keep the Queue column's order within each column and the strip
+  const rank = S.queueOrder.length ? Object.fromEntries(grouped().queue.map((i, k) => [i.number, k])) : undefined;
+  const layout = graphLayout([...nodes.keys()], edges, heights, rank);
   const els = new Map();
   const edgeEls = [];
   const tipHint = "Hover over or tab to an arrow to read it.";
@@ -1693,7 +1816,8 @@ function applyHub(hub) {
     if (was && was.state) for (const job of Object.values(jobs)) announce(item.name, was.jobs[job.id], job);
     repos[item.name] = {
       name: item.name, path: item.path, error: item.error, state: item.state, jobs,
-      issues: item.state ? item.state.issues : [], deps: (item.state && item.state.dependencies) || NO_DEPS,
+      issues: item.state ? item.state.issues : [], queueOrder: (item.state && item.state.queue_order) || [],
+      deps: (item.state && item.state.dependencies) || NO_DEPS,
       queueLoad: was ? was.queueLoad : "idle",
     };
   }
@@ -1725,6 +1849,7 @@ function onEvent(evt) {
     r.state = evt.state;
     r.jobs = Object.fromEntries(evt.state.jobs.map((j) => [j.id, j]));
     r.issues = evt.state.issues;
+    r.queueOrder = evt.state.queue_order || [];
     r.deps = evt.state.dependencies || NO_DEPS;
     for (const job of Object.values(r.jobs)) announce(r.name, before[job.id], job);
     renderRepos();
@@ -1756,6 +1881,7 @@ function onEvent(evt) {
     }
   } else if (evt.type === "issues") {
     r.issues = evt.issues;
+    r.queueOrder = evt.queue_order || [];
     r.deps = evt.dependencies || NO_DEPS;
     r.state.issues_at = evt.issues_at;
     if (!shown) return;

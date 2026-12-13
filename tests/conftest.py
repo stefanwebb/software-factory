@@ -241,7 +241,7 @@ def sandbox(tmp_path: Path, monkeypatch) -> Sandbox:
     (repo / "factory" / "config.toml").write_text(CONFIG.format(auto_merge="false",
                                                                 token_file=tmp_path / "no-token-file"))
     (repo / "factory" / "checks.sh").write_text(CHECKS)
-    (repo / ".gitignore").write_text("/factory/jobs/\n/factory/replays/\n/.worktrees/\n")
+    (repo / ".gitignore").write_text("/factory/jobs/\n/factory/replays/\n/factory/queue-order.json\n/.worktrees/\n")
     (repo / "README.md").write_text("demo\n")
     sh(repo, "git", "add", ".")
     sh(repo, "git", "commit", "-q", "-m", "init")
