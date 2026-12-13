@@ -519,6 +519,19 @@ def test_app_js_rail_collapsible():
     assert "rail-collapsed" in css[start:css.index("\n}\n", start)]
 
 
+def test_top_bar_wraps_on_narrow_screens():
+    from importlib import resources
+    css = resources.files("software_factory").joinpath("static").joinpath("app.css").read_text()
+    start = css.index(".topbar {")
+    assert "flex-wrap: wrap" in css[start:css.index("}", start)]
+    start = css.index(".top-actions {")
+    assert "flex-wrap: wrap" in css[start:css.index("}", start)]
+    start = css.index("@media (max-width: 900px)")
+    media = css[start:css.index("\n}\n", start)]
+    start = media.index(".top-actions {")
+    assert "margin-left: auto" in media[start:media.index("}", start)]
+
+
 def test_server_serves_graph_js_before_app_js(sandbox):
     app = create_app(sandbox.factory())
     with TestClient(app, base_url="http://localhost:8765") as client:
@@ -1093,3 +1106,16 @@ def test_usage_endpoint(sandbox):
     assert recent["since"] and recent["total"]["runs"] == 11
     assert_usage_agrees(recent)
     assert bogus.status_code == 400 and "7d" in bogus.json()["error"]
+
+
+def test_startup_tolerates_run_without_status(sandbox):
+    bare = {"id": "01-intake", "agent": "intake", "kind": "agent"}
+    running = {"id": "02-spec-writer", "agent": "spec-writer", "kind": "agent", "status": "running"}
+    write_job(sandbox.repo, "001-mixed", [dict(bare), running])
+    path = write_job(sandbox.repo, "002-bare", [dict(bare)])
+    before = path.read_bytes()
+    f = sandbox.factory()  # runs startup()
+    runs = f.store.get("001-mixed")["runs"]
+    assert runs[0] == bare
+    assert runs[1]["status"] == "interrupted" and runs[1]["ended"]
+    assert path.read_bytes() == before
