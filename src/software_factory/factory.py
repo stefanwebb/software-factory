@@ -552,7 +552,8 @@ class Factory:
                 browser = self.sandbox.browser_command(self.job_dir(job))
                 lines.append(f"Headless browser: `{browser} --timeout=8000 --window-size=1280,900 "
                              "--screenshot=$TMPDIR/page.png <url>` saves a picture of a page that you can open with "
-                             f"Read, and `{browser} --virtual-time-budget=3000 --dump-dom <url>` prints its DOM after "
+                             "Read; a phone-sized window (`--window-size=390,844`, also accepted by `run`) shows the "
+                             f"phone layout. `{browser} --virtual-time-budget=3000 --dump-dom <url>` prints its DOM after "
                              f"its scripts ran. To interact, `{browser} run goto <url> wait '<selector>' click "
                              "'<selector>' type '<selector>' <text> press Enter screenshot $TMPDIR/after.png dom` runs "
                              "steps in one session (goto, wait, click, type, press, screenshot, dom, text <selector>; "

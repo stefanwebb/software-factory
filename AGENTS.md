@@ -25,7 +25,8 @@ built by the factory itself. Read `DESIGN.md` for how it works and why.
   `#/settings`) in the headless browser your prompt gives you: take a screenshot and open it. The page keeps
   an event stream open, so `--dump-dom` never finishes on it: for its DOM and to interact (click a button,
   type, open a dialog), use `browser run`, e.g. `browser run goto <url> wait '<selector>' click '<selector>'
-  screenshot $TMPDIR/after.png dom`. Stop the server when done.
+  screenshot $TMPDIR/after.png dom`. A phone-sized window (`--window-size=390,844`, also accepted by `run`)
+  shows the phone layout. Stop the server when done.
 - Run the UI: `uv run factory serve`. One server serves every repository on the machine's list
   (`factory repos`); started inside a repo, it adds that repo first. Don't point a second server at a
   repo another server is running jobs for: starting up marks its running jobs as interrupted. To check
