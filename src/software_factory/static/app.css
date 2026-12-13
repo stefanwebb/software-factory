@@ -658,6 +658,8 @@ table.usage tfoot td { font-weight: 650; border-bottom: none; }
 .activity { list-style: none; padding: 0; margin: 0; }
 .activity li { display: grid; grid-template-columns: 90px 1fr; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--border); }
 .activity time { color: var(--muted); font: 12px var(--mono); }
+.activity-head { font-size: 13px; margin: 16px 0 6px; }
+.activity-head:first-child { margin-top: 0; }
 
 .toasts { position: fixed; bottom: 16px; right: 16px; display: grid; gap: 8px; z-index: 10; }
 .toast { background: var(--panel); border: 1px solid var(--border); border-left: 4px solid var(--bad); padding: 10px 14px; border-radius: 8px; max-width: 420px; box-shadow: var(--shadow-lift); font-size: 13px; }

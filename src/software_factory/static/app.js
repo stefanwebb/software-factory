@@ -1351,10 +1351,10 @@ function renderActivity(job) {
   const items = (job.activity || []).slice().reverse();
   const acted = (job.actions || []).slice().reverse();
   fill($("d-body"), h("div", { class: "pane" },
-    acted.length ? h("h3", {}, "Actions") : null,
+    acted.length ? h("h3", { class: "activity-head" }, "Actions") : null,
     acted.length ? h("ul", { class: "activity" }, acted.map((a) =>
       h("li", {}, h("time", { title: a.at }, new Date(a.at).toLocaleTimeString()), h("span", {}, actedText(a))))) : null,
-    acted.length ? h("h3", {}, "Activity") : null,
+    acted.length ? h("h3", { class: "activity-head" }, "Activity") : null,
     h("ul", { class: "activity" }, items.map((a) =>
       h("li", {}, h("time", { title: a.at }, new Date(a.at).toLocaleTimeString()), h("span", {}, a.text)))),
     items.length ? null : h("div", { class: "fine" }, "Nothing yet.")));
