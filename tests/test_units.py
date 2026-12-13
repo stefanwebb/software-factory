@@ -489,6 +489,60 @@ def test_app_js_refreshes_queue_on_load():
     assert onopen and not any("refresh" in line.lower() for line in onopen)
 
 
+def test_top_bar_icon_buttons_have_names():
+    from importlib import resources
+    static = resources.files("software_factory").joinpath("static")
+    html = static.joinpath("index.html").read_text()
+    js = static.joinpath("app.js").read_text()
+    actions = html[html.index('<div class="top-actions">'):html.index("</header>")]
+    for button_id, svgs in (("run-queue", 2), ("refresh", 1), ("bell", 2)):
+        start = actions.index(f'<button id="{button_id}"')
+        button = actions[start:actions.index("</button>", start)]
+        tag = button[:button.index(">") + 1]
+        assert re.search(r'class="[^"]*\bicon\b', tag), button_id
+        assert re.search(r'aria-label="[^"]+"', tag) and re.search(r'title="[^"]+"', tag), button_id
+        assert len(re.findall(r'<svg [^>]*aria-hidden="true"', button)) == svgs, button_id
+        # nothing visible but the icons
+        assert not re.sub(r"<[^>]*>", "", button[len(tag):]).strip(), button_id
+    assert 'class="i-play"' in actions and 'class="i-drain"' in actions
+    assert 'class="i-bell"' in actions and 'class="i-bell-off"' in actions
+    assert 'id="bell-text"' not in html and "bell-text" not in js
+    css = static.joinpath("app.css").read_text()
+    rule = re.search(r"^button\.icon \{([^}]*)\}", css, re.M).group(1)
+    width = int(re.search(r"\bwidth: (\d+)px", rule).group(1))
+    height = int(re.search(r"\bheight: (\d+)px", rule).group(1))
+    assert width == height >= 32 and "padding: 0" in rule
+    assert re.search(r"\.draining [^{]*\{[^}]*animation:", css)
+    assert re.search(r"\.bell\.blocked \{[^}]*dashed", css)
+    narrow = css[css.index("@media (max-width: 900px)"):]
+    narrow = narrow[:narrow.index("\n}\n")]
+    assert ".bell span" not in narrow and "#install { display: none; }" in narrow
+
+
+def test_act_keeps_icon_button_children():
+    from importlib import resources
+    js = resources.files("software_factory").joinpath("static/app.js").read_text()
+    start = js.index("async function act(")
+    body = js[start:js.index("\n}\n", start)]
+    assert 'classList.contains("icon")' in body and '"busy"' in body and "aria-busy" in body
+    assert body.count('textContent = "…"') == 1
+    icon_branch = body[body.index("if (icon) {"):body.index("} else {")]
+    assert "textContent" not in icon_branch
+    assert "toast(e.message)" in body
+    assert "innerHTML" not in js
+
+
+def test_top_bar_state_labels():
+    from importlib import resources
+    js = resources.files("software_factory").joinpath("static/app.js").read_text()
+    assert re.search(r'st\.draining \? "Draining the queue" : "Run queue"', js)
+    for label in ("Notifications on: click to turn off", "Notifications off: click to turn on",
+                  "Notifications blocked by the browser"):
+        assert f'"{label}"' in js
+    for gone in ("Draining queue…", "Notify me", '"Notifying"'):
+        assert gone not in js
+
+
 def test_app_js_issue_card_shows_blocked_reason_as_text():
     from importlib import resources
     js = resources.files("software_factory").joinpath("static/app.js").read_text()
