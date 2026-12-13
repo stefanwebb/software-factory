@@ -301,7 +301,7 @@ table.denials-table td.example .fine { margin: 4px 0 0; }
 .pnode.end { --tone: var(--ok); }
 .pnode.off { opacity: .5; border-style: dashed; border-left-style: solid; --tone: var(--border); }
 .pnode-title { flex: none; height: 30px; line-height: 30px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
-.pnode-line { flex: none; height: 18px; line-height: 18px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font: 12px var(--mono); }
+.pnode-line { flex: none; height: 18px; line-height: 18px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font-size: 12px; font-family: var(--mono); }
 .pnode-controls { flex: none; height: 26px; margin-top: auto; }
 .pedge .line { fill: none; stroke: var(--muted); stroke-width: 1.5px; pointer-events: stroke; }
 .pedge.loop .line { stroke-dasharray: 5 4; }
