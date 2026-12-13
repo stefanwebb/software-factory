@@ -25,7 +25,6 @@
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5a4 4 0 0 0-4 4v2.6L2.6 11a.6.6 0 0 0 .5.9h9.8a.6.6 0 0 0 .5-.9L12 8.1V5.5a4 4 0 0 0-4-4zM6.3 13a1.8 1.8 0 0 0 3.4 0z"/></svg>
         <span id="bell-text">Notify me</span>
       </button>
-      <a id="denials-link" href="#/denials" class="ghost" title="Refused tool calls across all jobs">Denials</a>
       <button id="refresh" class="ghost">Refresh queue</button>
       <button id="run-queue" class="primary">Run queue</button>
     </div>
@@ -36,7 +35,9 @@
     <nav class="view-toggle" aria-label="View">
       <a href="#/" data-view="board">Board</a>
       <a href="#/graph" data-view="graph">Graph</a>
+      <a href="#/usage" data-view="usage">Usage</a>
       <a href="#/tests" data-view="tests">Tests</a>
+      <a href="#/feedback" data-view="feedback">Feedback</a>
     </nav>
     <button id="show-done" class="ghost done-toggle" aria-pressed="false" title="Show the Done column">Show done</button>
   </div>
@@ -54,8 +55,9 @@
     <section class="detail" id="detail" aria-live="polite"></section>
   </div>
 
-  <section class="denials" id="denials" aria-label="Denials" aria-live="polite"></section>
+  <section class="usage-view" id="usage-view" aria-label="Usage" aria-live="polite"></section>
   <section class="tests" id="tests" aria-label="Tests" aria-live="polite"></section>
+  <section class="feedback" id="feedback" aria-label="Feedback" aria-live="polite"></section>
 
   <section class="blank" id="blank" aria-live="polite"></section>
 

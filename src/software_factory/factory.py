@@ -140,6 +140,10 @@ class Factory:
         """The checks, path rules, reviewers and merge behaviour, and every gate run so far."""
         return verifications.report(self.config, self.store.jobs.values(), self.job_dir)
 
+    def usage(self, period: str) -> dict:
+        """Tokens, cost and time across every job's runs, by step, model, round and job (`costs.usage`)."""
+        return costs.usage(self.store.jobs.values(), period)
+
     def save(self, job: dict) -> None:
         self.store.save(job)
         self.bus.publish({"type": "job", "job": self.public(job)})

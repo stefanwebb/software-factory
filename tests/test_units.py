@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -519,6 +521,43 @@ def test_app_js_board_hides_done_until_asked():
     assert "repeat(4," in no_done[:no_done.index("}")]
 
 
+def test_page_has_a_feedback_view():
+    from importlib import resources
+    static = resources.files("software_factory").joinpath("static")
+    html = static.joinpath("index.html").read_text()
+    assert "denials-link" not in html
+    actions = html[html.index('<div class="top-actions">'):]
+    assert "Denials" not in actions[:actions.index("</div>")]
+    toggle = html[html.index('<nav class="view-toggle"'):]
+    toggle = toggle[:toggle.index("</nav>")]
+    assert re.findall(r'data-view="([a-z]+)"', toggle) == ["board", "graph", "usage", "tests", "feedback"]
+    assert 'id="feedback"' in html and 'id="denials"' not in html
+
+    js = static.joinpath("app.js").read_text()
+    views = js[js.index("const FRONT_VIEWS = {"):]
+    views = views[:views.index("\n};\n")]
+    assert 'feedback: { label: "Feedback", rest: "/feedback"' in views
+    saved = js[js.index("const savedView ="):]
+    saved = saved[:saved.index("\n")]
+    assert "isFront(" in saved and '=== "graph"' not in saved
+    route = js[js.index("function route("):]
+    route = route[:route.index("\n}\n")]
+    assert 'if (view === "denials") view = "feedback";' in route
+    reports = js[js.index("const REPORTS = ["):]
+    reports = reports[:reports.index("\n];\n")]
+    assert 'key: "denials"' in reports and "No denials recorded." in reports and "Couldn't load the denials" in reports
+    feedback = js[js.index("function renderFeedback("):]
+    feedback = feedback[:feedback.index("\n}\n")]
+    assert "\"What this repository's runs tell you about how the factory is set up. \"" in feedback
+    assert "\"This is the factory's feedback to you; the feedback you give a job is on that job's page.\"" in feedback
+    assert "${r.error}: ${e.message}" in feedback and 'S.view === "feedback" && S.repo === repo' in feedback
+    assert "innerHTML" not in feedback
+
+    css = static.joinpath("app.css").read_text()
+    assert 'data-view="denials"' not in css and 'data-view="feedback"] .view-toggle' not in css
+    assert 'body:not([data-view="feedback"]) .feedback' in css
+
+
 def test_follow_up_link_truncates():
     from urllib.parse import parse_qs, urlsplit
 
@@ -879,3 +918,124 @@ def test_denial_redaction(monkeypatch):
     monkeypatch.setattr(denials, "pattern", lambda *a: 1 / 0)
     assert denials.record("Bash", {"command": "x"}, "auto", roles.DENY, []) == {
         "tool": "Bash", "input": '{"command": "x"}', "kind": "unknown", "pattern": "Bash"}
+
+
+# ---- usage across jobs ----
+
+USAGE_NOW = datetime(2026, 6, 1, tzinfo=timezone.utc)
+
+
+def tok(inp: int, out: int, cost: float) -> dict:
+    return {"input": inp, "output": out, "cache_read": 10, "cache_write": 5, "cost_usd": cost}
+
+
+def urun(step: str, rnd: int, agent: str, model: str | None, usage: dict | None, at: datetime,
+         minutes: int = 2, status: str = "ok") -> dict:
+    stamp = lambda t: t.strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+    return {"id": f"{step}-{agent}-{rnd}", "kind": "agent" if model else "script", "step": step, "round": rnd,
+            "agent": agent, "model": model, "usage": usage or {}, "status": status, "started": stamp(at),
+            "ended": None if status == "running" else stamp(at + timedelta(minutes=minutes))}
+
+
+def usage_jobs(now: datetime) -> list[dict]:
+    at = now - timedelta(days=1)
+    return [
+        {"id": "001-a", "issue": 1, "title": "First", "stage": "approved", "round": 2, "runs": [
+            urun("intake", 0, "intake", "opus", {"opus": tok(100, 50, 0.5)}, at),
+            urun("spec", 0, "spec", "opus", {"opus": tok(200, 80, 1.0)}, at),
+            urun("build", 1, "builder", "sonnet", {"sonnet": tok(1000, 300, 2.0), "haiku": tok(50, 10, 0.01)}, at),
+            urun("gate", 1, "gate", None, None, at, minutes=3),
+            urun("review", 1, "reviewer-security", "sonnet", {"sonnet": tok(200, 30, 0.3)}, at),
+            urun("review", 1, "reviewer-code", "opus", {"opus": tok(300, 40, 0.8)}, at),
+            urun("build", 2, "builder", "sonnet", {"sonnet": tok(500, 100, 0.0)}, at, status="cancelled"),
+            urun("gate", 2, "gate", None, None, at, minutes=4),
+            urun("review", 2, "reviewer-code", "opus", {"opus": tok(100, 10, 0.2)}, at, status="running"),
+            urun("merge-gate", 2, "gate", None, None, at, minutes=5),
+        ]},
+        {"id": "002-b", "issue": 2, "title": "Second", "stage": "done", "round": 1, "runs": [
+            urun("intake", 0, "intake", "opus", {"opus": tok(400, 60, 0.4)}, now - timedelta(days=40)),
+            urun("build", 1, "builder", "sonnet", {"sonnet": tok(300, 20, 0.25)}, at, minutes=7),
+            {"id": "01-old", "agent": "builder"},  # an old record: no kind, step, round, model, usage or times
+        ]},
+    ]
+
+
+def assert_usage_agrees(data: dict) -> None:
+    total = data["total"]
+    counts = ["runs", "input", "output", "cache_read", "cache_write", "tokens", "seconds"]
+    for name in ("by_step", "by_round", "by_job", "by_model"):
+        rows = data[name]
+        for k in counts + (["unpriced"] if name != "by_model" else []):
+            assert sum(r[k] for r in rows) == total[k], (name, k)
+        assert sum(r["cost_usd"] for r in rows) == pytest.approx(total["cost_usd"], abs=1e-4), name
+        assert sum(r["share"] for r in rows) == pytest.approx(1 if total["cost_usd"] else 0, abs=1e-3), name
+
+
+def test_usage_breakdowns_agree():
+    jobs = usage_jobs(USAGE_NOW)
+    data = costs.usage(jobs, "all", now=USAGE_NOW)
+    assert data["period"] == "all" and data["since"] is None
+    assert_usage_agrees(data)
+    total = data["total"]
+    assert total["runs"] == 13
+    for k in costs.FIELDS + ("cost_usd",):
+        assert total[k] == pytest.approx(sum(costs.totals(j)[k] for j in jobs), abs=1e-4)
+    assert total["unpriced"] == 1
+    steps = {(r["step"], r["agent"]): r for r in data["by_step"]}
+    assert [k for k in steps] == [("intake", None), ("spec", None), ("build", None), ("gate", None),
+                                  ("review", "reviewer-code"), ("review", "reviewer-security"),
+                                  ("merge-gate", None), ("unknown", None)]
+    assert steps["build", None]["unpriced"] == 1
+    assert steps["review", "reviewer-code"]["runs"] == 2
+    assert steps["review", "reviewer-code"]["median_seconds"] == 120  # the running run has no duration yet
+    for key in (("gate", None), ("merge-gate", None)):
+        assert steps[key]["tokens"] == 0 and steps[key]["cost_usd"] == 0 and steps[key]["seconds"] > 0
+    assert steps["gate", None]["seconds"] == 420 and steps["gate", None]["median_seconds"] == 210
+    rounds = {r["round"]: r for r in data["by_round"]}
+    assert list(rounds) == ["before", "1", "later"]
+    assert rounds["before"]["runs"] == steps["intake", None]["runs"] + steps["spec", None]["runs"] + 1  # + the old run
+    assert rounds["later"]["unpriced"] == 1 and rounds["1"]["unpriced"] == 0
+    models = {r["model"]: r for r in data["by_model"]}
+    assert list(models)[-1] is None and models[None]["runs"] == 4 and models[None]["tokens"] == 0
+    assert models["haiku"]["runs"] == 0 and models["haiku"]["cost_usd"] == 0.01
+    assert models["sonnet"]["unpriced"] == 1
+    assert [r["cost_usd"] for r in data["by_model"][:-1]] == sorted((r["cost_usd"] for r in data["by_model"][:-1]),
+                                                                    reverse=True)
+    job_rows = data["by_job"]
+    assert [r["id"] for r in job_rows] == ["001-a", "002-b"]
+    assert job_rows[0]["cost_usd"] >= job_rows[1]["cost_usd"]
+    assert job_rows[0]["unpriced"] == 1 and job_rows[0]["rounds"] == 2 and job_rows[0]["title"] == "First"
+    # The running run counts toward runs and tokens, not time.
+    without = [dict(j, runs=[r for r in j["runs"] if r.get("status") != "running"]) for j in jobs]
+    other = costs.usage(without, "all", now=USAGE_NOW)["total"]
+    assert other["runs"] == total["runs"] - 1 and other["seconds"] == total["seconds"]
+    assert other["tokens"] < total["tokens"]
+    assert costs.usage([], now=USAGE_NOW)["total"]["runs"] == 0
+
+
+def test_usage_period_filter():
+    jobs = usage_jobs(USAGE_NOW)
+    every = costs.usage(jobs, "all", now=USAGE_NOW)
+    for period, since in (("7d", "2026-05-25T00:00:00Z"), ("30d", "2026-05-02T00:00:00Z")):
+        data = costs.usage(jobs, period, now=USAGE_NOW)
+        assert data["period"] == period and data["since"] == since
+        assert data["total"]["runs"] == every["total"]["runs"] - 2  # the 40-day-old run and the one with no times
+        assert data["total"]["tokens"] == every["total"]["tokens"] - 475
+        assert_usage_agrees(data)
+    with pytest.raises(ValueError):
+        costs.usage(jobs, "bogus")
+
+
+def test_usage_endpoint(sandbox):
+    for job in usage_jobs(datetime.now(timezone.utc)):
+        # startup marks running runs interrupted, and reads every run's status
+        write_job(sandbox.repo, job["id"], [{"status": "ok"} | r for r in job["runs"]])
+    with TestClient(create_app(sandbox.factory()), base_url="http://localhost:8765") as client:
+        every = client.get("/api/repos/repo/usage").json()
+        recent = client.get("/api/repos/repo/usage?period=30d").json()
+        bogus = client.get("/api/repos/repo/usage?period=bogus")
+    assert every["period"] == "all" and every["total"]["runs"] == 13
+    assert_usage_agrees(every)
+    assert recent["since"] and recent["total"]["runs"] == 11
+    assert_usage_agrees(recent)
+    assert bogus.status_code == 400 and "7d" in bogus.json()["error"]

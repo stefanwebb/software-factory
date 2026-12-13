@@ -25,10 +25,23 @@ const S = {
   actionKey: null,
   queueLoad: "idle",  // idle | loading | failed | ok: the last queue refresh from GitHub
   deps: { edges: [], cycles: [] },  // `requires` edges between issues, and the cycles left out of them
-  view: "board",  // board | graph | tests | job | denials | blank (no repository to show)
-  front: "board",  // board | graph | tests: the front view last shown, where the job view's back link goes
+  view: "board",  // a FRONT_VIEWS key, or job | blank (no repository to show)
+  front: "board",  // the FRONT_VIEWS key last shown, where the job view's back link goes
   openSuggestions: new Set(),  // `jobId/id` of suggestion Details left open, and "handled" for the disclosure
+  usagePeriod: "all",  // all | 7d | 30d: the Usage view's period, not kept across reloads
+  usageSort: { key: "cost_usd", dir: -1 },  // the Usage view's job table order
 };
+
+// The front views, one tab each under the top bar: their address after #/r/<repo>, and the job view's back link.
+// Adding one takes an entry here, an <a data-view> in index.html and its section's show/hide rules in app.css.
+const FRONT_VIEWS = {
+  board: { label: "Board", rest: "", back: "Back to the board" },
+  graph: { label: "Graph", rest: "/graph", back: "Back to the graph" },
+  usage: { label: "Usage", rest: "/usage", back: "Back to usage" },
+  tests: { label: "Tests", rest: "/tests", back: "Back to the tests" },
+  feedback: { label: "Feedback", rest: "/feedback", back: "Back to the feedback view" },
+};
+const isFront = (view) => Object.hasOwn(FRONT_VIEWS, view);
 
 // ---- helpers -----------------------------------------------------------------
 
@@ -71,7 +84,11 @@ const tokens = (t) => t.input + t.output + t.cache_read + t.cache_write;
 
 function fmtDuration(fromIso, toIso) {
   if (!fromIso) return "";
-  const s = Math.max(0, Math.round(((toIso ? new Date(toIso) : new Date()) - new Date(fromIso)) / 1000));
+  return fmtSeconds(((toIso ? new Date(toIso) : new Date()) - new Date(fromIso)) / 1000);
+}
+
+function fmtSeconds(seconds) {
+  const s = Math.max(0, Math.round(seconds || 0));
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
@@ -197,7 +214,6 @@ function renderRepos() {
       r.error ? h("span", { class: "badge bad" }, "!") : null);
   }));
   $("home").href = here();
-  $("denials-link").href = here("/denials");
   document.querySelectorAll(".view-toggle a").forEach((a) => {
     a.href = here(FRONT_VIEWS[a.dataset.view].rest);
     if (a.dataset.view === S.front) a.setAttribute("aria-current", "page");
@@ -703,33 +719,29 @@ function renderGraph() {
 // ---- detail ----------------------------------------------------------------------
 
 // The address says what is showing: #/r/<repo> is that repository's board, #/r/<repo>/graph its
-// dependency graph, #/r/<repo>/tests its checks and gate history, #/r/<repo>/job/<id> one of its jobs,
-// and #/r/<repo>/denials every refused tool call in it.
+// dependency graph, #/r/<repo>/usage its tokens, cost and time, #/r/<repo>/tests its checks and gate history,
+// #/r/<repo>/feedback what its runs tell you about the setup (the old #/r/<repo>/denials address goes there),
+// and #/r/<repo>/job/<id> one of its jobs.
 function selectJob(id) {
   location.hash = id ? here(`/job/${encodeURIComponent(id)}`) : frontHash();
 }
-
-// The front views, one per tab of the Board | Graph | Tests control: the address after the repository,
-// the tab's label (the job view's back link reads "← <label>") and what "Back to …" names.
-const FRONT_VIEWS = {
-  board: { rest: "", label: "Board", back: "the board" },
-  graph: { rest: "/graph", label: "Graph", back: "the graph" },
-  tests: { rest: "/tests", label: "Tests", back: "the tests" },
-};
 
 // The front view last shown: where a job's back link goes, and what a repository's tab opens.
 const frontRest = () => FRONT_VIEWS[S.front].rest;
 const frontHash = () => here(frontRest());
 
 // The front view last chosen, so an address that names no view opens it again.
-const savedView = () => (Object.hasOwn(FRONT_VIEWS, recall("factory.view")) ? recall("factory.view") : "board");
+const savedView = () => (isFront(recall("factory.view")) ? recall("factory.view") : "board");
+
+// The views an address names after the repository: every front view but the board, and the old denials.
+const NAMED_VIEWS = [...Object.keys(FRONT_VIEWS).filter((v) => FRONT_VIEWS[v].rest), "denials"].join("|");
 
 function route() {
   let name = null;
   let id = null;
   let view = null;
-  const m = location.hash.match(/^#\/r\/([^/]+)(?:\/(job)\/([^/]+)|\/(graph|tests|denials))?$/);
-  const old = location.hash.match(/^#\/(?:job\/([^/]+)|(graph|tests|denials))$/);  // an address from before there were repositories
+  const m = location.hash.match(new RegExp(`^#/r/([^/]+)(?:/(job)/([^/]+)|/(${NAMED_VIEWS}))?$`));
+  const old = location.hash.match(/^#\/(?:job\/([^/]+)|(graph|tests|feedback|denials))$/);  // an address from before there were repositories
   try {
     if (m) {
       name = decodeURIComponent(m[1]);
@@ -743,6 +755,7 @@ function route() {
   if (id) view = "job";
   else if (m) view = m[4] || "board";
   else view = (old && old[2]) || savedView();  // no view in the address: the front view last chosen
+  if (view === "denials") view = "feedback";  // the old Denials page is now the Feedback view's first section
 
   if (S.booted && !S.repos[name]) {  // no repository in the address, or one that isn't on the list
     if (name) [id, view] = [null, savedView()];
@@ -753,11 +766,11 @@ function route() {
   if (S.booted) {
     const r = S.repos[name];
     if (!r || !r.state) [id, view] = [null, "blank"];
-    const rest = view === "job" ? `/job/${encodeURIComponent(id)}` : view in FRONT_VIEWS ? FRONT_VIEWS[view].rest : view === "denials" ? "/denials" : "";
+    const rest = view === "job" ? `/job/${encodeURIComponent(id)}` : isFront(view) ? FRONT_VIEWS[view].rest : "";
     if (name && location.hash !== here(rest)) history.replaceState(null, "", here(rest));
   }
   S.view = document.body.dataset.view = view;
-  if (view in FRONT_VIEWS) {
+  if (isFront(view)) {
     S.front = view;
     remember("factory.view", view);
   }
@@ -767,8 +780,12 @@ function route() {
     renderBlank();
     return;
   }
-  if (view === "denials") {
-    renderDenials();
+  if (view === "feedback") {
+    renderFeedback();
+    return;
+  }
+  if (view === "usage") {
+    renderUsage();
     return;
   }
   if (view === "tests") {
@@ -792,7 +809,7 @@ function buildDetail() {
   const detail = $("detail");
   if (!job) {
     fill(detail, h("div", { class: "empty" }, S.state ? "There is no job with that id. " : "Loading… ",
-      h("a", { href: frontHash() }, `Back to ${FRONT_VIEWS[S.front].back}`)));
+      h("a", { href: frontHash() }, FRONT_VIEWS[S.front].back)));
     return;
   }
   const tabs = ["live", "files", "usage", "activity"];
@@ -945,7 +962,7 @@ function renderBody(full) {
   if (!body || !job) return;
   if (S.tab === "live") renderLive(job, full);
   else if (S.tab === "files") { if (full) renderFiles(job); }
-  else if (S.tab === "usage") renderUsage(job);
+  else if (S.tab === "usage") renderJobUsage(job);
   else renderActivity(job);
 }
 
@@ -1077,7 +1094,7 @@ async function renderFiles(job) {
   if (first) show(first);
 }
 
-function renderUsage(job) {
+function renderJobUsage(job) {
   const rows = [];
   for (const r of job.runs.filter((r) => r.kind === "agent")) {
     const entries = Object.entries(r.usage || {});
@@ -1112,40 +1129,198 @@ function renderActivity(job) {
     items.length ? null : h("div", { class: "fine" }, "Nothing yet.")));
 }
 
-// ---- denials ---------------------------------------------------------------------------
+// ---- feedback ---------------------------------------------------------------------------
 
 const DENIAL_TONE = { "deny-rule": "bad", allowlist: "warn", classifier: "info" };
 
-// Every job's refused tool calls, grouped by pattern; fetched each time the view opens.
-async function renderDenials() {
-  const el = $("denials");
-  fill(el, h("div", { class: "empty" }, "Loading…"));
+// The Feedback view's sections, in order: each loads its own data, and says when it has none or couldn't load it.
+const REPORTS = [
+  {
+    key: "denials",
+    title: "Denials",
+    load: () => api("GET", repoPath("/denials")),
+    error: "Couldn't load the denials",
+    isEmpty: (data) => !data.patterns.length,
+    empty: "No denials recorded.",
+    // Every job's refused tool calls, grouped by pattern.
+    render: (data) => {
+      const short = (s) => (s.length > 200 ? `${s.slice(0, 200)}…` : s);
+      return [
+        h("p", { class: "fine" }, `Tool calls the agents were refused, across all jobs, grouped by pattern. `
+          + `Permission mode: ${data.mode}. Suggestions are lines you could add to factory/config.toml; `
+          + "the factory never changes it."),
+        h("table", { class: "usage denials-table" },
+          h("thead", {}, h("tr", {}, ["count", "kind", "pattern", "jobs", "roles", "example", "suggestion"].map((c) =>
+            h("th", { class: c === "count" || c === "jobs" ? "n" : null }, c)))),
+          h("tbody", {}, data.patterns.map((g) => h("tr", {},
+            h("td", { class: "n" }, fmtN(g.count)),
+            h("td", {}, h("span", { class: `pill ${DENIAL_TONE[g.kind] || ""}` }, g.kind)),
+            h("td", {}, h("code", {}, g.pattern)),
+            h("td", { class: "n" }, fmtN(g.jobs)),
+            h("td", {}, g.roles.join(", ")),
+            h("td", { class: "example" }, h("code", { title: g.example }, short(g.example)),
+              g.example_job ? h("div", { class: "fine" }, h("a", { href: here(`/job/${encodeURIComponent(g.example_job)}`) }, g.example_job)) : null),
+            h("td", { class: "suggestion" }, g.suggestion || "—"))))),
+      ];
+    },
+  },
+];
+
+// What this repository's runs tell the operator about the setup. Each section is fetched afresh every time the
+// view opens, on its own: one that fails or is slow leaves the others alone.
+function renderFeedback() {
+  const repo = S.repo;
+  const bodies = {};
+  fill($("feedback"), h("div", { class: "pane" },
+    h("h2", {}, "Feedback"),
+    h("p", { class: "fine" }, "What this repository's runs tell you about how the factory is set up. "
+      + "This is the factory's feedback to you; the feedback you give a job is on that job's page."),
+    REPORTS.map((r) => h("section", { class: "report", id: `feedback-${r.key}` },
+      h("h3", {}, r.title),
+      bodies[r.key] = h("div", {}, h("div", { class: "empty" }, "Loading…"))))));
+  if (!S.booted) return;  // the list of repositories arrives first, and routes here again
+  const current = () => S.view === "feedback" && S.repo === repo;  // drop a load the page has moved on from
+  REPORTS.forEach(async (r) => {
+    let data;
+    try {
+      data = await r.load();
+    } catch (e) {
+      if (current()) fill(bodies[r.key], h("div", { class: "empty" }, `${r.error}: ${e.message}`));
+      return;
+    }
+    if (current()) fill(bodies[r.key], r.isEmpty(data) ? h("div", { class: "empty" }, r.empty) : r.render(data));
+  });
+}
+
+// ---- usage -------------------------------------------------------------------------------
+
+const USAGE_PERIODS = { all: "All time", "7d": "Last 7 days", "30d": "Last 30 days" };
+const ROUND_LABELS = { before: "Before round 1 (intake, spec)", 1: "Round 1", later: "Round 2 and later" };
+const isGateStep = (row) => row.step === "gate" || row.step === "merge-gate";
+
+const unpricedPill = (row) => (row.unpriced ? h("span", { class: "pill warn" }, `${row.unpriced} without price`) : null);
+
+function shareBar(share) {
+  const pct = Math.max(0, Math.min(1, share || 0)) * 100;
+  return h("span", { class: "share" },
+    h("span", { class: "share-bar" }, h("span", { style: `width:${pct.toFixed(1)}%` })),
+    h("span", { class: "share-pct" }, `${Math.round(pct)}%`));
+}
+
+// A table of rows shaped like `total`: by step, by model or by round. `gate(row)` rows have no tokens or cost.
+function usageTable(title, head, rows, label, total, gate = () => false) {
+  const cells = (r, g) => [
+    h("td", { class: "n" }, fmtN(r.runs)),
+    ["input", "output", "cache_read", "cache_write"].map((k) => h("td", { class: "n" }, g ? "—" : fmtN(r[k]))),
+    h("td", { class: "n" }, g ? "—" : fmtUSD(r.cost_usd)),
+    h("td", {}, shareBar(r.share)),
+    h("td", { class: "n" }, fmtSeconds(r.seconds)),
+    h("td", { class: "n" }, r.median_seconds === null ? "—" : fmtSeconds(r.median_seconds)),
+  ];
+  return h("section", { class: "usage-block" }, h("h3", {}, title),
+    h("table", { class: "usage" },
+      h("thead", {}, h("tr", {}, h("th", {}, head),
+        ["Runs", "Input", "Output", "Cache read", "Cache write", "Cost"].map((c) => h("th", { class: "n" }, c)),
+        h("th", {}, "Share"), h("th", { class: "n" }, "Time"), h("th", { class: "n" }, "Median"))),
+      h("tbody", {}, rows.map((r) => h("tr", {}, h("td", {}, label(r), " ", unpricedPill(r)), cells(r, gate(r))))),
+      h("tfoot", {}, h("tr", {}, h("td", {}, "Total ", unpricedPill(total)), cells(total, false)))));
+}
+
+const JOB_COLUMNS = [
+  { key: "issue", label: "Issue", num: true },
+  { key: "title", label: "Title" },
+  { key: "stage", label: "Stage" },
+  { key: "rounds", label: "Rounds", num: true },
+  { key: "tokens", label: "Tokens", num: true },
+  { key: "cost_usd", label: "Cost", num: true },
+  { key: "share", label: "Share", num: true },
+  { key: "seconds", label: "Time", num: true },
+];
+
+// The job table, in S.usageSort's order; sorting only reorders the server's rows.
+function usageJobTable(data) {
+  const { key, dir } = S.usageSort;
+  const col = JOB_COLUMNS.find((c) => c.key === key) || JOB_COLUMNS[5];
+  const value = (r) => (col.num ? r[col.key] || 0 : String(r[col.key] ?? ""));
+  const rows = data.by_job.slice().sort((a, b) =>
+    dir * (col.num ? value(a) - value(b) : value(a).localeCompare(value(b))));
+  const sortBy = (c) => (e) => {
+    S.usageSort = c.key === key ? { key, dir: -dir } : { key: c.key, dir: c.num ? -1 : 1 };
+    const table = usageJobTable(data);
+    e.currentTarget.closest("table").replaceWith(table);
+    table.querySelector(`[data-sort="${c.key}"]`).focus();
+  };
+  const t = data.total;
+  return h("table", { class: "usage usage-jobs" },
+    h("thead", {}, h("tr", {}, JOB_COLUMNS.map((c) => h("th", {
+        class: c.num && c.key !== "share" ? "n" : null,
+        "aria-sort": c.key === col.key ? (dir < 0 ? "descending" : "ascending") : null,
+      },
+      h("button", { class: "sort", dataset: { sort: c.key }, onclick: sortBy(c) },
+        c.label, c.key === col.key ? (dir < 0 ? " ↓" : " ↑") : ""))))),
+    h("tbody", {}, rows.map((r) => h("tr", {},
+      h("td", { class: "n" }, r.issue ? `#${r.issue}` : "—"),
+      h("td", { class: "title" }, h("a", { href: here(`/job/${encodeURIComponent(r.id)}`) }, r.title || r.id),
+        " ", unpricedPill(r)),
+      h("td", {}, r.stage ? stagePill({ stage: r.stage }) : "—"),
+      h("td", { class: "n" }, r.rounds ?? "—"),
+      h("td", { class: "n" }, fmtN(r.tokens)),
+      h("td", { class: "n" }, fmtUSD(r.cost_usd)),
+      h("td", {}, shareBar(r.share)),
+      h("td", { class: "n" }, fmtSeconds(r.seconds))))),
+    h("tfoot", {}, h("tr", {},
+      h("td", { colspan: 4 }, "Total ", unpricedPill(t)),
+      h("td", { class: "n" }, fmtN(t.tokens)), h("td", { class: "n" }, fmtUSD(t.cost_usd)),
+      h("td", {}, shareBar(t.share)), h("td", { class: "n" }, fmtSeconds(t.seconds)))));
+}
+
+// Tokens, cost and time across the repository's runs; fetched when the view opens and when the period
+// changes, never live.
+async function renderUsage() {
+  const el = $("usage-view");
+  const { repo, usagePeriod: period } = S;
+  const current = () => document.body.dataset.view === "usage" && S.repo === repo && S.usagePeriod === period;
+  const periods = h("div", { class: "periods", role: "group", "aria-label": "Period" },
+    Object.entries(USAGE_PERIODS).map(([p, label]) => h("button", {
+      "aria-pressed": String(p === period),
+      onclick: () => {
+        if (S.usagePeriod === p) return;
+        S.usagePeriod = p;
+        renderUsage();
+      },
+    }, label)));
+  const show = (...body) => fill(el, h("div", { class: "pane" }, h("h2", {}, "Usage"), periods, body));
+  show(h("div", { class: "empty" }, "Loading…"));
+  if (!S.booted) return;  // the list of repositories arrives first, and routes here again
   let data;
   try {
-    data = await api("GET", repoPath("/denials"));
+    data = await api("GET", repoPath(`/usage?period=${encodeURIComponent(period)}`));
   } catch (e) {
-    fill(el, h("div", { class: "empty" }, `Couldn't load the denials: ${e.message}`));
+    if (current()) show(h("div", { class: "empty" }, `Couldn't load usage: ${e.message}`));
     return;
   }
-  if (document.body.dataset.view !== "denials") return;
-  const short = (s) => (s.length > 200 ? `${s.slice(0, 200)}…` : s);
-  fill(el, h("div", { class: "pane" },
-    h("h2", {}, "Denials"),
-    h("p", { class: "fine" }, `Tool calls the agents were refused, across all jobs, grouped by pattern. `
-      + `Permission mode: ${data.mode}. Suggestions are lines you could add to factory/config.toml; `
-      + "the factory never changes it."),
-    data.patterns.length ? h("table", { class: "usage denials-table" },
-      h("thead", {}, h("tr", {}, ["count", "kind", "pattern", "jobs", "roles", "example", "suggestion"].map((c) =>
-        h("th", { class: c === "count" || c === "jobs" ? "n" : null }, c)))),
-      h("tbody", {}, data.patterns.map((g) => h("tr", {},
-        h("td", { class: "n" }, fmtN(g.count)),
-        h("td", {}, h("span", { class: `pill ${DENIAL_TONE[g.kind] || ""}` }, g.kind)),
-        h("td", {}, h("code", {}, g.pattern)),
-        h("td", { class: "n" }, fmtN(g.jobs)),
-        h("td", {}, g.roles.join(", ")),
-        h("td", { class: "example" }, h("code", { title: g.example }, short(g.example)),
-          g.example_job ? h("div", { class: "fine" }, h("a", { href: here(`/job/${encodeURIComponent(g.example_job)}`) }, g.example_job)) : null),
-        h("td", { class: "suggestion" }, g.suggestion || "—"))))) : h("div", { class: "empty" }, "No denials recorded.")));
+  if (!current()) return;
+  const t = data.total;
+  if (!t.runs) {
+    show(h("div", { class: "empty" },
+      period === "all" ? "No runs recorded yet." : `No runs in the last ${parseInt(period, 10)} days.`));
+    return;
+  }
+  show(
+    h("div", { class: "kpis" },
+      h("div", { class: "kpi" }, h("b", {}, fmtUSD(t.cost_usd)), h("span", {}, "API-equivalent")),
+      h("div", { class: "kpi" }, h("b", {}, fmtN(t.tokens)), h("span", {}, "tokens")),
+      h("div", { class: "kpi" }, h("b", {}, fmtN(t.runs)), h("span", {}, "runs")),
+      h("div", { class: "kpi" }, h("b", {}, fmtSeconds(t.seconds)), h("span", {}, "agent and gate time")),
+      t.unpriced ? h("div", { class: "kpi" }, h("b", {}, fmtN(t.unpriced)), h("span", {}, "runs without price")) : null),
+    h("p", { class: "fine" }, "Priced by Claude Code at API list prices. On a subscription plan this measures usage, "
+      + "not your bill. Runs that were cancelled or failed before finishing report tokens but no price. "
+      + "Time counts agent and gate runs only, not time waiting on you (needs info, needs you, approved); "
+      + "a run still in progress counts toward time only once it ends."),
+    usageTable("By step", "Step", data.by_step, (r) => (r.agent ? `review · ${r.agent}` : r.step), t, isGateStep),
+    usageTable("By model", "Model", data.by_model, (r) => r.model ?? "no model (gate)", t, (r) => r.model === null),
+    usageTable("By round", "Round", data.by_round, (r) => ROUND_LABELS[r.round] || r.round, t),
+    h("section", { class: "usage-block" }, h("h3", {}, "By job"), usageJobTable(data)));
 }
 
 // ---- tests ---------------------------------------------------------------------------

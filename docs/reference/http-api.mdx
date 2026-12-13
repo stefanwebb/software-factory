@@ -37,6 +37,7 @@ curl -s http://localhost:8765/api/repos/my-app/jobs/001-add-a-power-operation | 
 | `GET` | `/api/repos/{repo}/jobs/{id}` | One job, plus `files`, the Markdown and log files it wrote |
 | `GET` | `/api/repos/{repo}/jobs/{id}/files/{path}` | One of those files, as plain text |
 | `GET` | `/api/repos/{repo}/denials` | Every job's refused tool calls, grouped: `{"mode", "patterns": [...]}` (below) |
+| `GET` | `/api/repos/{repo}/usage?period=all\|7d\|30d` | Tokens, API-equivalent cost and time across every job's runs, by step, model, round and job ([below](#usage)) |
 | `GET` | `/api/repos/{repo}/tests` | The checks, path rules, reviewers and merge behaviour, and every gate run: `{"checks", "paths", "reviewers", "merge", "history", "summary"}` (below) |
 
 `GET /api/repos/{repo}/denials` returns the configured permission `mode` and one entry per
@@ -116,6 +117,64 @@ config line you could add, or `null`. See
   `GET …/jobs/{id}/files/{path}`.
 - `summary.pass_rate` counts only runs with a known verdict (`null` when there are none); `most_failed`
   lists up to five jobs with failed runs, most failures first.
+
+### Usage
+
+`GET /api/repos/{repo}/usage` adds up the runs recorded in every job's
+`job.json`, the figures behind the web UI's [Usage](/guides/web-ui#usage) view.
+Replays aren't counted. `period` is `all` (the default), `7d` or `30d`; a run
+counts when its `started` time is at or after `since`, and a run with no start
+time counts only in `all`. Any other `period` returns HTTP 400 with
+`{"error": "unknown period 'x': use one of all, 7d, 30d"}`.
+
+```json
+{
+  "period": "30d",
+  "since": "2026-11-12T10:00:00Z",
+  "total": {"runs": 42, "input": 1200, "output": 85000, "cache_read": 2400000, "cache_write": 310000,
+            "tokens": 2796200, "cost_usd": 12.3456, "share": 1.0, "seconds": 5400, "median_seconds": 95,
+            "unpriced": 1},
+  "by_step": [{"step": "review", "agent": "reviewer-code", "runs": 6, "...": "…"}],
+  "by_model": [{"model": "claude-opus-4-6", "...": "…"}, {"model": null, "...": "…"}],
+  "by_round": [{"round": "before", "...": "…"}, {"round": "1", "...": "…"}, {"round": "later", "...": "…"}],
+  "by_job": [{"id": "004-add-x", "issue": 4, "title": "Add x", "stage": "merged", "rounds": 2, "...": "…"}]
+}
+```
+
+Every row and `total` have the same fields:
+
+| Field | Meaning |
+|---|---|
+| `runs` | How many runs |
+| `input`, `output`, `cache_read`, `cache_write`, `tokens` | Tokens, and their sum |
+| `cost_usd` | API-equivalent cost, rounded to 4 decimal places |
+| `share` | The row's cost as a fraction of the total cost, `0` when the total is `0` |
+| `seconds` | Wall-clock time of the runs that have ended, in whole seconds |
+| `median_seconds` | The median time of those runs, or `null` when none has ended |
+| `unpriced` | Runs that report tokens but cost `0` (cancelled or failed before finishing) |
+
+The rows:
+
+- `by_step`: one row per `step`, with `agent` set only on `review` rows (one per
+  reviewer). In pipeline order: `intake`, `spec`, `build`, `gate`, the reviews,
+  `approve`, `merge-gate`, then any other step. Gate rows have time but no
+  tokens or cost.
+- `by_model`: tokens, cost and `unpriced` go to each model in a run's usage;
+  `runs` and time go to the model the run was launched with. Gate runs are in
+  the `"model": null` row, which comes last; the rest are by cost, highest first.
+  A model used only inside runs launched with another has `runs: 0`.
+- `by_round`: always three rows. `before` is round 0 (intake and spec), `1` is
+  round 1 and `later` is round 2 and above.
+- `by_job`: one row per job with runs in the period, by cost, highest first.
+  `rounds` is the job's current round.
+
+A run that hasn't ended counts toward `runs`, tokens and cost but not time.
+Each breakdown adds up to `total`: runs, every token field, cost (to within
+rounding), `seconds` and `unpriced` for `by_step`, `by_round` and `by_job`,
+and the same except `unpriced` for `by_model`, where one run can be unpriced for
+two models. With `period=all`, the token fields and `cost_usd` of `total`
+equal the sum of the jobs' `totals` in `/state`. Like the denials, this reads
+`job.json` files only and calls nothing on GitHub.
 
 ## Act
 
