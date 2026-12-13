@@ -544,7 +544,9 @@ and the server-side notification covers the same case on the same machine.
   `tailnet: not shared yet:` with what Tailscale said (such as the link to enable Serve) and a notice. A watcher
   thread then reports a later success (prints the address, starts answering the tailnet name, notice) or the
   child exiting (one line, stops answering it, notice); notices from that thread go through `Hub.announce`, which
-  hops onto the server's loop. The `Host` check then accepts exactly one more name, the machine's own tailnet
+  hops onto the server's loop. Where sharing stands (pending with Tailscale's lines, shared, or stopped with the
+  reason) is also kept as `tailnet` in the hub snapshot, so a page opened later still shows it as a banner: a
+  notice reaches only the pages connected at the time. The `Host` check then accepts exactly one more name, the machine's own tailnet
   name, only while sharing is confirmed; the binding, `allow_remote` and the `Origin` check don't change. Any
   Tailscale failure prints one line and serving carries on locally. With Funnel turned on anywhere in `tailscale serve status` it refuses to share, and the server refuses
   any request carrying Tailscale's `Tailscale-Funnel-Request` header, so the page never reaches the public internet.

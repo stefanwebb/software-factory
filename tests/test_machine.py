@@ -223,6 +223,10 @@ def test_serve_tailnet_waits_while_serve_isnt_enabled(sandbox, monkeypatch, caps
         r = client.post("/api/settings", json={"port": 9000})
         assert r.status_code == 403 and r.json() == {"error": server.NOT_WHILE_SHARED}
         until(lambda: notices)
+        # A page opened after startup missed that notice, but its first snapshot says what Tailscale said.
+        assert client.get("/api/state").json()["tailnet"] == {"state": "pending", "lines": [
+            "Serve is not enabled on your tailnet.", "To enable, visit:",
+            "https://login.tailscale.com/f/serve?node=nFAKE123"]}
         return notices
 
     ran = serve_running(monkeypatch, check)
@@ -245,12 +249,17 @@ def test_serve_tailnet_shares_once_tailscale_serves(sandbox, monkeypatch, capsys
     def check(app, client, notices):
         assert app.state.tailnet_host is None
         assert "(on your tailnet)" not in capsys.readouterr().out
+        hubs = []  # what a connected page hears: the banner goes once the snapshot says it's shared
+        app.state.hub.bus.subscribe(lambda e: e["type"] == "hub" and hubs.append(e["hub"]["tailnet"]) and False)
         (tmp_path / "tailscale.jsonl.enable").touch()
         until(lambda: app.state.tailnet_host == TAILNET_NAME)
         assert client.get("/", headers={"host": TAILNET_NAME}).status_code == 200
         until(lambda: any(n["level"] == "info" for n in notices))
         shared = f"Shared on your tailnet: https://{TAILNET_NAME}/"
         assert {"type": "notice", "level": "info", "text": shared} in notices
+        until(lambda: hubs)
+        assert hubs == [{"state": "shared", "url": f"https://{TAILNET_NAME}/"}]
+        assert client.get("/api/state").json()["tailnet"] == {"state": "shared", "url": f"https://{TAILNET_NAME}/"}
         return capsys.readouterr().out
 
     ran = serve_running(monkeypatch, check)
@@ -270,6 +279,8 @@ def test_serve_tailnet_reports_a_late_exit(sandbox, monkeypatch, capsys, tailsca
         assert client.get("/", headers={"host": TAILNET_NAME}).status_code == 403
         assert client.get("/api/settings").json()["writable"] is False  # still locked
         until(lambda: notices)
+        assert client.get("/api/state").json()["tailnet"] == {
+            "state": "stopped", "reason": "error: lost connection to tailscaled"}
         return notices
 
     ran = serve_running(monkeypatch, check)

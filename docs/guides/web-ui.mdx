@@ -553,11 +553,13 @@ It runs `tailscale serve <port>` while the server is up and prints the address,
   internet.
 - It counts the page as shared only once `tailscale serve status` lists the port. Until then (for example, while
   Serve isn't enabled on your tailnet) it prints `tailnet: not shared yet:` and what Tailscale said, including the
-  link to enable Serve, and answers only locally. Once Tailscale serves the port, it prints the address and the
+  link to enable Serve, and answers only locally. The page says the same in a banner under the top bar, with the
+  link, for as long as it lasts. Once Tailscale serves the port, it prints the address, the banner goes and the
   page shows a notice. If `tailscale serve` exits later, it prints
-  `tailnet: not shared: tailscale serve stopped: <reason>`, the page shows a notice, and the server carries on
-  locally.
-- While the page is shared, or a `tailscale serve` might start sharing it, the [Settings](#settings) page shows the machine's settings but can't change them,
+  `tailnet: not shared: tailscale serve stopped: <reason>`, the page shows a notice and a banner saying why, and
+  the server carries on locally.
+- While the page is shared, or a `tailscale serve` might start sharing it, the [Settings](#settings) page shows
+  the machine's settings but can't change them,
   from this computer either: Tailscale forwards requests from this machine, so the server can't tell a request
   from the tailnet from a local one. Use `factory add`, `factory remove` or edit
   `~/.software-factory/config.toml`.

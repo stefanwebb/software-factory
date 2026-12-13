@@ -304,18 +304,24 @@ def cmd_serve(args: argparse.Namespace) -> int:
         app.state.allow_remote = remote
         app.state.tailnet_locked = bool(share)  # settings stay read-only while a share exists, even a pending one
         app.state.tailnet_host = share.name if shared else None
+        # The page shows where sharing stands (hub.tailnet) as a banner, since a page opened later misses notices.
         if share and not shared:
+            hub.set_tailnet({"state": "pending", "lines": said})
             hub.announce("Not shared on your tailnet yet" + (f". Tailscale says: {' '.join(said)}" if said else
                                                              ": tailscale serve hasn't said it's serving"), "error")
+        elif share:
+            hub.set_tailnet({"state": "shared", "url": f"https://{share.name}/"})
         if share:
             def on_shared() -> None:
                 print_shared(share.name, flush=True)
                 app.state.tailnet_host = share.name
+                hub.set_tailnet({"state": "shared", "url": f"https://{share.name}/"})
                 hub.announce(f"Shared on your tailnet: https://{share.name}/")
 
             def on_ended(reason: str) -> None:
                 print(f"  tailnet: not shared: tailscale serve stopped: {reason}", flush=True)
                 app.state.tailnet_host = None
+                hub.set_tailnet({"state": "stopped", "reason": reason})
                 hub.announce(f"Not shared on your tailnet any more: tailscale serve stopped: {reason}", "error")
 
             share.watch(on_shared, on_ended)

@@ -165,6 +165,8 @@ button.icon.busy svg { opacity: .5; }
   font-weight: 550;
   border-bottom: 1px solid var(--border);
 }
+.tailnet .said { margin: 2px 0 2px 12px; font: 12.5px var(--mono); overflow-wrap: anywhere; }
+.tailnet a { color: inherit; text-decoration: underline; }
 .down code, .blank code { font: 12.5px var(--mono); padding: 1px 5px; border-radius: 5px; background: color-mix(in srgb, currentColor 12%, transparent); }
 
 /* no repositories yet, or one that couldn't be loaded */
