@@ -45,7 +45,7 @@ flowchart LR
     end
     subgraph sub["Under it"]
         repos["Repositories"]
-        toggle["Board · Graph · Usage · Feedback tabs"]
+        toggle["Board · Graph · Usage · Tests · Feedback tabs"]
         showdone["Show done (N)"]
     end
     subgraph board["Board (front page)"]
@@ -63,6 +63,10 @@ flowchart LR
     subgraph usageview["Usage (…/usage)"]
         breakdowns["Tokens, cost and time<br/>by step · model · round · job"]
     end
+    subgraph testsview["Tests (…/tests)"]
+        setup["What is set up<br/>checks · path rules · reviewers · after approval"]
+        gone["How it has gone<br/>summary · every gate run"]
+    end
     subgraph feedbackview["Feedback (…/feedback)"]
         dens["Denials"]
     end
@@ -71,28 +75,31 @@ flowchart LR
         head["Title · stage · issue / PR / branch<br/>progress · KPIs · banner · actions"]
         tabs["Live · Files · Usage · Activity"]
     end
-    board <-->|"Board · Graph · Usage · Feedback tabs"| graphview
+    board <-->|"Board · Graph · Usage · Tests · Feedback tabs"| graphview
     board <-->|tabs| usageview
+    board <-->|tabs| testsview
     board <-->|tabs| feedbackview
     board -->|click a card| detail
     graphview -->|click a node| detail
     usageview -->|click a job| detail
+    testsview -->|click a job| detail
     feedbackview -->|example job link| detail
-    detail -->|"← Board / ← Graph / ← Usage / ← Feedback, Esc or Back"| board
+    detail -->|"← Board / ← Graph / ← Usage / ← Tests / ← Feedback, Esc or Back"| board
 ```
 
-The front page has four views of the selected repository, switched with the
-**Board | Graph | Usage | Feedback** tabs under the top bar: the board at `#/r/<repo>`, the
+The front page has five views of the selected repository, switched with the
+**Board | Graph | Usage | Tests | Feedback** tabs under the top bar: the board at `#/r/<repo>`, the
 [dependency graph](#graph) at `#/r/<repo>/graph`, [usage](#usage) at
-`#/r/<repo>/usage` and the [Feedback](#feedback) view at `#/r/<repo>/feedback`. Each has its own address, so
+`#/r/<repo>/usage`, the [tests](#tests) at `#/r/<repo>/tests` and the [Feedback](#feedback) view at
+`#/r/<repo>/feedback`. Each has its own address, so
 Back and reload keep the view. The page remembers your last choice in the
 browser (`localStorage`): opening it with no address after the `#` shows that
 view again, and so does switching to another repository. An address that
 names a view always wins.
 
-Clicking a card, node, job in the usage table or example job in the Feedback view opens that job's view, which has
-its own address (`#/r/<repo>/job/<job-id>`). Its back link reads **← Board**, **← Graph**, **← Usage** or
-**← Feedback**,
+Clicking a card, node, job in the usage or tests tables or example job in the Feedback view opens that job's view,
+which has its own address (`#/r/<repo>/job/<job-id>`). Its back link reads **← Board**, **← Graph**, **← Usage**,
+**← Tests** or **← Feedback**,
 whichever front view you came from, and it, <kbd>Esc</kbd> and the browser's
 Back button all return there. The logo always goes to the board.
 
@@ -105,14 +112,15 @@ Back button all return there. The logo always goes to the board.
   rejects jobs whose PR was closed without merging, and starts a round for new feedback you left on a waiting job's PR.
   The page does this by itself each time you open or reload it; the button does it again on demand. A refresh never
   starts a queued issue.
+- **Settings**: opens the machine's [Settings](#settings) (`#/settings`): its repositories and its server settings.
 - **Run queue**: drains the queue, keeping `concurrency` jobs running until nothing is left to start.
 
 The bar under the top bar holds the
-[repositories](#repositories) on the left and, on the right, the **Board | Graph | Usage | Feedback** tabs, which
-switch the front page between the board, the [dependency graph](#graph), [usage](#usage) and the
-[Feedback](#feedback) view. The current tab is underlined. The tabs are hidden on the job view. Next to them, on the
-board only, **Show done (N)** shows or hides the Done column; N is the number of merged and rejected jobs in the
-repository. The browser remembers the choice (`localStorage`) for every repository.
+[repositories](#repositories) on the left and, on the right, the **Board | Graph | Usage | Tests | Feedback** tabs,
+which switch the front page between the board, the [dependency graph](#graph), [usage](#usage), the
+[tests](#tests) and the [Feedback](#feedback) view. The current tab is underlined. The tabs are hidden on the job
+view. Next to them, on the board only, **Show done (N)** shows or hides the Done column; N is the number of merged
+and rejected jobs in the repository. The browser remembers the choice (`localStorage`) for every repository.
 
 ### Board
 
@@ -232,10 +240,43 @@ doesn't refresh live while jobs run: open it again for new numbers. The same
 figures are served by
 [`GET /api/repos/{repo}/usage`](/reference/http-api#usage).
 
+## Tests
+
+The Tests view shows what stands between an agent's change and a merge, and how
+the [gate](/guides/writing-checks) has gone so far. It only reads: nothing on the
+page runs checks or changes a setting. It loads each time you open it, so
+reopen it (or switch repository and back) to see new gate runs.
+
+**What is set up**
+
+- **Checks**: the `checks_timeout`, the commands in the main checkout's
+  `factory/checks.sh` (every line that isn't blank or a comment) and the whole
+  file. Without the file, the view says the gate has nothing to run.
+- **Path rules**: the `protected_paths`, `forbidden_paths` and `escalate_paths`
+  patterns, each with what it does. A list that isn't valid in
+  `factory/config.toml` shows its error instead.
+- **Reviewers**: the reviewers and models for each risk level (`[routing]`) and
+  each surface (`[surface_reviewers]`).
+- **After approval**: whether auto-merge is on, and the merge method. Either
+  way, merging through the factory syncs with the base and re-runs the gate first.
+
+**How it has gone**
+
+A summary (runs, pass rate, median duration and the jobs that failed most)
+above a table of every gate run, newest first: each job's `round-N/checks.md`
+(kind `build`) and `round-N/merge-checks.md` (kind `merge`). Each row links to
+the job, shows the round, the verdict and the seconds `checks.sh` took, and
+opens `checks.md` and `checks.log` in a new tab.
+
 ## Job view
 
-A side list on the left shows every job in the same four groups, so you can
-move between jobs without going back to the board.
+The side list of other jobs is collapsed by default, so the job gets the full
+width: a slim strip on the left holds the back link and a `»` button. Click
+the button to expand the list to every job in the same four groups, so you
+can move between jobs without going back to the board; `«` hides it again.
+Expanding or collapsing leaves the open job and its live console alone. The
+choice is remembered in this browser for every repository. On narrow windows
+the strip sits above the detail.
 
 The header shows the title, a stage pill, the job id, links to the issue and
 the PR, and the branch, then the same progress strip as the card with each
@@ -298,6 +339,31 @@ yourself if you agree with it. See
 [Seeing denials](/security/permissions#seeing-denials) for what the kinds and
 suggestions mean. The logo returns to the board.
 
+## Settings
+
+**Settings** in the top bar opens a page (`#/settings`) for the machine rather
+than one repository. The repository tabs stay where they are.
+
+- **Repositories** lists every repository on the machine's list with its path,
+  and either "loaded" or why it couldn't be loaded. Type a repository's full
+  path and press **Add** to put it on the list, as `factory add` does; its tab
+  appears straight away, in every open page. **Remove** takes one off the list
+  after you confirm, as `factory remove` does; its `factory/` folder and jobs
+  are untouched. A repository with jobs still running stays until they finish.
+- **Server and notifications** shows `host`, `port` and `native` from the
+  [machine's settings](/reference/configuration#the-machines-settings), each
+  with its default, and says when a `factory serve --host` or `--port` flag
+  overrides one. It also shows where the machine folder is and whether a login
+  token is saved there (never the token). **Save** writes only what you
+  changed. `native` takes effect at once; `host` and `port` take effect the
+  next time `factory serve` starts, and an installed app and its notification
+  permission belong to the old address. Saving rewrites `config.toml` without
+  its comments. A host other than `localhost`, `127.0.0.1` or `::1` asks you
+  to confirm first: the page has no login.
+
+Only a page on the computer the server runs on can change anything here. Opened
+from anywhere else, the page is read-only and says so.
+
 ## Notifications
 
 The page tells you when a job starts to need you: intake has a question, the
@@ -348,7 +414,10 @@ machine can use it. Requests that change anything must be JSON and come from
 the page's own origin, so another website open in your browser can't drive the
 factory. To serve on another interface, pass `--host` (or set
 `[server] host` in the [machine's settings](/reference/configuration#the-machines-settings)).
-Only do that on a network you trust: the UI has no login. Installing the app
+Only do that on a network you trust: the UI has no login. Even then, the
+[Settings](#settings) page's changes (the list of repositories and the server's
+settings) are accepted only from this computer, judged by both the `Host`
+header and the address the request comes from. Installing the app
 and its notifications need a secure origin, which `localhost` is and a plain
 `http://` address on another interface is not.
 
@@ -371,6 +440,10 @@ It runs `tailscale serve <port>` while the server is up and prints the address,
 - It never uses `tailscale funnel`, and it refuses to share while Funnel is turned on on this machine (it prints
   why). The server also refuses any request Tailscale marks as coming over Funnel, so the page stays off the public
   internet.
+- While the page is shared, the [Settings](#settings) page shows the machine's settings but can't change them,
+  from this computer either: Tailscale forwards requests from this machine, so the server can't tell a request
+  from the tailnet from a local one. Use `factory add`, `factory remove` or edit
+  `~/.software-factory/config.toml`.
 - When the server stops, the `tailscale serve` it started stops too. If
   something already serves that port, it's left alone, now and on exit.
 - Because the address is HTTPS, installing the app and its notifications work

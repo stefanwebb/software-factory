@@ -4,11 +4,17 @@
     GET  /api/state                           every repository on the list, with its jobs, queue and totals
     GET  /api/events                          SSE: every repository's job, run, issues and notice events
     POST /api/repos/sync                      re-read the machine's list of repositories
+    POST /api/repos                           {"path"}: put a repository on the list (Settings view)
+    POST /api/repos/remove                    {"name"}: take a repository off the list; its folder is untouched
+    GET  /api/settings                        config.toml's settings with their defaults and serve flags, the
+                                              machine folder, whether a login token is saved, whether this page may write
+    POST /api/settings                        {"host"?, "port"?, "native"?}: change config.toml
 
 Everything about one repository is under /api/repos/{repo}:
 
     GET  …/state                              jobs, queue, totals
     GET  …/denials                            every job's refused tool calls, grouped by pattern
+    GET  …/tests                              the checks, path rules, reviewers and every gate run so far
     GET  …/usage?period=all|7d|30d            tokens, cost and time by step, model, round and job
     GET  …/jobs/{id}                          one job, with its files
     GET  …/jobs/{id}/runs/{run}/stream        SSE: one run's output, replayed then live
@@ -22,16 +28,24 @@ service worker's only job is to show static/offline.html when the server isn't r
 
 The server binds to localhost and answers only to a loopback Host, plus the
 machine's tailnet name while `factory serve --tailnet` shares it. Requests that change anything must be JSON and
-come from the page itself, so another website can't drive the factory.
+come from the page itself, so another website can't drive the factory. The three
+routes that change the machine (POST /api/repos, /api/repos/remove and /api/settings)
+also refuse anything that doesn't come from this computer, by both its Host header and
+its peer address: they decide where the server listens and which folders agents run in,
+and `--host` lets a remote client send any Host it likes. While the page is shared on the
+tailnet they refuse everything, because Tailscale's proxy makes every request look local.
 """
 
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from importlib import resources
+from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, FastAPI, Request
@@ -39,7 +53,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__
+from . import __version__, machine
 from .config import ConfigError
 from .factory import Factory
 from .hub import Hub, UnknownRepo
@@ -58,6 +72,71 @@ class FollowUpStatus(BaseModel):
     status: str = ""
 
 
+NOT_WHILE_SHARED = ("Settings can't be changed from the page while `factory serve --tailnet` shares it. Use "
+                    "`factory add` and `factory remove`, or edit config.toml in the machine's folder.")
+
+
+class NotLocal(Exception):
+    """A request to change the machine that didn't come from this computer."""
+
+
+def _host(request: Request) -> str:
+    """The Host header's name, without its port or IPv6 brackets."""
+    return (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]")
+
+
+def is_local(request: Request) -> bool:
+    """Whether the request names this computer in its Host header and also comes from it.
+
+    While `factory serve --tailnet` shares the page, no request does: `tailscale serve` is a proxy on this
+    computer, so what comes from the tailnet arrives from a loopback address too, with any Host its sender chose.
+    """
+    if getattr(request.app.state, "tailnet_host", None):
+        return False
+    if _host(request) not in LOOPBACK or request.client is None:
+        return False
+    try:
+        peer = ipaddress.ip_address(request.client.host)
+    except ValueError:
+        return False
+    return (getattr(peer, "ipv4_mapped", None) or peer).is_loopback
+
+
+def local_only(request: Request) -> None:
+    if not is_local(request):
+        raise NotLocal()
+
+
+async def _body(request: Request) -> Any:
+    """The raw JSON body, so nothing is coerced on the way in."""
+    try:
+        return await request.json()
+    except ValueError as e:
+        raise ConfigError(f"send a JSON body ({e})") from e
+
+
+def _settings_changes(body: Any) -> dict[str, Any]:
+    """The settings a POST /api/settings body asks for, all checked; a ConfigError naming what's wrong otherwise."""
+    if not isinstance(body, dict) or not body:
+        raise ConfigError("send the settings to change: any of host, port and native")
+    if unknown := sorted(set(body) - set(machine.SETTINGS)):
+        raise ConfigError(f"unknown setting {', '.join(unknown)}; the page can change host, port and native")
+    bad = []
+    if "port" in body:
+        port = body["port"]
+        if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
+            bad.append("port must be a whole number from 1 to 65535")
+    if "host" in body:
+        host = body["host"]
+        if not isinstance(host, str) or not host or any(c.isspace() for c in host):
+            bad.append("host must be a host name or address, without spaces")
+    if "native" in body and not isinstance(body["native"], bool):
+        bad.append("native must be true or false")
+    if bad:
+        raise ConfigError("; ".join(bad))
+    return dict(body)
+
+
 def create_app(target: Hub | Factory) -> FastAPI:
     """The app for a hub, or for one factory that already exists (it gets a hub of its own)."""
     hub = target if isinstance(target, Hub) else Hub.of(target)
@@ -72,11 +151,12 @@ def create_app(target: Hub | Factory) -> FastAPI:
     app = FastAPI(title="Software factory", lifespan=lifespan)
     app.state.hub = hub
     app.state.tailnet_host = None  # the machine's tailnet name while `factory serve --tailnet` shares the page
+    app.state.flags = {"host": None, "port": None}  # `factory serve --host/--port`, when given (cli.py)
     app.mount("/static", StaticFiles(directory=str(static)), name="static")
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
-        host = (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]").lower()
+        host = _host(request).lower()
         tailnet_host = getattr(app.state, "tailnet_host", None)
         if (host not in LOOPBACK and not (tailnet_host and host == tailnet_host)
                 and not getattr(app.state, "allow_remote", False)):
@@ -105,6 +185,13 @@ def create_app(target: Hub | Factory) -> FastAPI:
     @app.exception_handler(UnknownRepo)
     async def unknown_repo(request: Request, exc: UnknownRepo):
         return JSONResponse({"error": f"no repository named {exc} on this server's list"}, status_code=404)
+
+    @app.exception_handler(NotLocal)
+    async def not_local(request: Request, exc: NotLocal):
+        if getattr(app.state, "tailnet_host", None):
+            return JSONResponse({"error": NOT_WHILE_SHARED}, status_code=403)
+        return JSONResponse({"error": "Settings can only be changed from the computer the factory server runs on."},
+                            status_code=403)
 
     @app.exception_handler(Exception)
     async def failed(request: Request, exc: Exception):
@@ -140,6 +227,56 @@ def create_app(target: Hub | Factory) -> FastAPI:
         await hub.sync()
         return hub.snapshot()
 
+    @app.post("/api/repos", dependencies=[Depends(local_only)])
+    async def add_repo(request: Request):
+        body = await _body(request)
+        given = body.get("path") if isinstance(body, dict) else None
+        if not isinstance(given, str) or not given.strip():
+            raise ConfigError("give the repository's path")
+        path = Path(given.strip()).expanduser()
+        if not path.is_absolute():
+            raise ConfigError(f"{given} isn't an absolute path; give the full path to the repository")
+        if not path.is_dir():
+            raise ConfigError(f"{given} isn't a folder")
+        repo, added = machine.add(path)
+        await hub.sync()
+        return hub.snapshot() | {"name": repo.name, "added": added}
+
+    @app.post("/api/repos/remove", dependencies=[Depends(local_only)])
+    async def remove_repo(request: Request):
+        body = await _body(request)
+        name = body.get("name") if isinstance(body, dict) else None
+        if not isinstance(name, str) or name not in {r.name for r in machine.repos()}:
+            raise UnknownRepo(name)
+        machine.remove(name)
+        await hub.sync()
+        return hub.snapshot() | {"name": name}
+
+    def settings_view(request: Request) -> dict:
+        values = machine.settings()
+        return {
+            "settings": {table: {key: {"value": values[table][key], "default": default,
+                                       "flag": app.state.flags.get(key) if table == "server" else None}
+                                 for key, default in defaults.items()}
+                         for table, defaults in machine.DEFAULTS.items()},
+            "home": str(machine.home()),
+            "token_saved": (machine.home() / "oauth-token").is_file(),
+            "writable": is_local(request),
+            "tailnet": bool(getattr(app.state, "tailnet_host", None)),  # shared on the tailnet: never writable
+        }
+
+    @app.get("/api/settings")
+    async def get_settings(request: Request):
+        return settings_view(request)
+
+    @app.post("/api/settings", dependencies=[Depends(local_only)])
+    async def post_settings(request: Request):
+        changes = _settings_changes(await _body(request))
+        machine.save_settings(changes)
+        if "native" in changes:
+            hub.notifier.enabled = changes["native"]
+        return settings_view(request)
+
     @app.get("/api/events")
     async def events(request: Request, notify: int = 0):
         """Every repository's events. `notify=1` says this page shows its own notifications (see notify.py)."""
@@ -168,6 +305,10 @@ def create_app(target: Hub | Factory) -> FastAPI:
     @one.get("/denials")
     async def denials(factory: Factory = Depends(repository)):
         return factory.denials()
+
+    @one.get("/tests")
+    async def tests(factory: Factory = Depends(repository)):
+        return factory.tests()
 
     @one.get("/usage")
     async def usage(period: str = "all", factory: Factory = Depends(repository)):

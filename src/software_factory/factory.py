@@ -23,7 +23,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable
 
-from . import costs, deps, denials, followups, gitops, roles
+from . import costs, deps, denials, followups, gitops, roles, verifications
 from .bus import Bus
 from .claude import SETTING_SOURCES, AgentError, RunOutcome, run_agent, view
 from .config import Config, check_watch_interval
@@ -135,6 +135,10 @@ class Factory:
         mode = self.config["permissions"].get("mode", "auto")
         return {"mode": mode, "patterns": denials.aggregate(self.store.jobs.values(), mode,
                                                             denials.rules(self.config), self.sandbox.secrets())}
+
+    def tests(self) -> dict:
+        """The checks, path rules, reviewers and merge behaviour, and every gate run so far."""
+        return verifications.report(self.config, self.store.jobs.values(), self.job_dir)
 
     def usage(self, period: str) -> dict:
         """Tokens, cost and time across every job's runs, by step, model, round and job (`costs.usage`)."""

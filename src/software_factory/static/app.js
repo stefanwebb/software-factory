@@ -25,7 +25,8 @@ const S = {
   actionKey: null,
   queueLoad: "idle",  // idle | loading | failed | ok: the last queue refresh from GitHub
   deps: { edges: [], cycles: [] },  // `requires` edges between issues, and the cycles left out of them
-  view: "board",  // a FRONT_VIEWS key, or job | blank (no repository to show)
+  view: "board",  // a FRONT_VIEWS key, or job | blank (no repository to show) | settings (the machine's)
+  settings: null,  // the last GET /api/settings, while the Settings view is open
   front: "board",  // the FRONT_VIEWS key last shown, where the job view's back link goes
   openSuggestions: new Set(),  // `jobId/id` of suggestion Details left open, and "handled" for the disclosure
   usagePeriod: "all",  // all | 7d | 30d: the Usage view's period, not kept across reloads
@@ -38,6 +39,7 @@ const FRONT_VIEWS = {
   board: { label: "Board", rest: "", back: "Back to the board" },
   graph: { label: "Graph", rest: "/graph", back: "Back to the graph" },
   usage: { label: "Usage", rest: "/usage", back: "Back to usage" },
+  tests: { label: "Tests", rest: "/tests", back: "Back to the tests" },
   feedback: { label: "Feedback", rest: "/feedback", back: "Back to the feedback view" },
 };
 const isFront = (view) => Object.hasOwn(FRONT_VIEWS, view);
@@ -133,6 +135,7 @@ function remember(key, value) {
   }
 }
 
+S.railOpen = recall("factory.rail") === "open";  // whether the job view's side list is expanded, for every repository
 S.showDone = recall("factory.done") === "shown";  // whether the board shows its Done column; hidden until asked for
 
 async function act(button, fn) {
@@ -559,9 +562,26 @@ function renderRail(groups) {
   };
   const board = $("board");
   const scroll = board.scrollTop;
-  fill(board, h("a", { class: "back", href: frontHash() }, `← ${FRONT_VIEWS[S.front].label}`),
-    group("running"), group("waiting"), group("queue"), groups.done.length ? group("done") : null);
+  const open = S.railOpen;
+  document.querySelector(".layout").classList.toggle("rail-collapsed", !open);
+  const label = open ? "Hide the job list" : "Show the job list";
+  fill(board,
+    h("div", { class: "rail-head" },
+      h("a", { class: "back", href: frontHash() }, `← ${FRONT_VIEWS[S.front].label}`),
+      h("button", { type: "button", class: "small ghost rail-toggle", "aria-expanded": String(open),
+        "aria-controls": "rail-groups", title: label, "aria-label": label, onclick: toggleRail }, open ? "«" : "»")),
+    // Collapsed, the groups stay empty, so live updates build no cards.
+    h("div", { id: "rail-groups", hidden: !open },
+      open ? [group("running"), group("waiting"), group("queue"), groups.done.length ? group("done") : null] : null));
   board.scrollTop = scroll;
+}
+
+// Expands or collapses the side list, leaving the open job and its run stream alone.
+function toggleRail() {
+  S.railOpen = !S.railOpen;
+  remember("factory.rail", S.railOpen ? "open" : "closed");
+  renderRail(grouped());
+  $("board").querySelector(".rail-toggle").focus();
 }
 
 function renderBoard() {
@@ -718,8 +738,10 @@ function renderGraph() {
 // ---- detail ----------------------------------------------------------------------
 
 // The address says what is showing: #/r/<repo> is that repository's board, #/r/<repo>/graph its
-// dependency graph, #/r/<repo>/usage its tokens, cost and time, #/r/<repo>/feedback what its runs tell you
-// about the setup (the old #/r/<repo>/denials address goes there), and #/r/<repo>/job/<id> one of its jobs.
+// dependency graph, #/r/<repo>/usage its tokens, cost and time, #/r/<repo>/tests its checks and gate history,
+// #/r/<repo>/feedback what its runs tell you about the setup (the old #/r/<repo>/denials address goes there),
+// and #/r/<repo>/job/<id> one of its jobs.
+// #/settings belongs to no repository: the machine's list of repositories and its config.toml.
 function selectJob(id) {
   location.hash = id ? here(`/job/${encodeURIComponent(id)}`) : frontHash();
 }
@@ -735,11 +757,19 @@ const savedView = () => (isFront(recall("factory.view")) ? recall("factory.view"
 const NAMED_VIEWS = [...Object.keys(FRONT_VIEWS).filter((v) => FRONT_VIEWS[v].rest), "denials"].join("|");
 
 function route() {
+  if (location.hash === "#/settings") {  // the machine's, not a repository's: no redirect, and the tabs stay as they are
+    const opening = S.view !== "settings";
+    S.view = document.body.dataset.view = "settings";
+    renderRepos();
+    if (opening) renderSettings();
+    else renderSettingsRepos();
+    return;
+  }
   let name = null;
   let id = null;
   let view = null;
   const m = location.hash.match(new RegExp(`^#/r/([^/]+)(?:/(job)/([^/]+)|/(${NAMED_VIEWS}))?$`));
-  const old = location.hash.match(/^#\/(?:job\/([^/]+)|(graph|feedback|denials))$/);  // an address from before there were repositories
+  const old = location.hash.match(/^#\/(?:job\/([^/]+)|(graph|tests|feedback|denials))$/);  // an address from before there were repositories
   try {
     if (m) {
       name = decodeURIComponent(m[1]);
@@ -784,6 +814,10 @@ function route() {
   }
   if (view === "usage") {
     renderUsage();
+    return;
+  }
+  if (view === "tests") {
+    renderTests();
     return;
   }
   if (S.selected !== id) {
@@ -1315,6 +1349,226 @@ async function renderUsage() {
     usageTable("By model", "Model", data.by_model, (r) => r.model ?? "no model (gate)", t, (r) => r.model === null),
     usageTable("By round", "Round", data.by_round, (r) => ROUND_LABELS[r.round] || r.round, t),
     h("section", { class: "usage-block" }, h("h3", {}, "By job"), usageJobTable(data)));
+}
+
+// ---- tests ---------------------------------------------------------------------------
+
+const PATH_RULES = [
+  ["protected", "Protected", "the gate fails a branch that modifies or deletes one."],
+  ["forbidden", "Forbidden", "the gate fails a branch that adds, changes, deletes or renames one."],
+  ["escalate", "Escalate", "a branch that touches one always goes to a human."],
+];
+const VERDICT_TONE = { PASS: "ok", FAIL: "bad" };
+
+// A job file's raw route, each segment of its path encoded on its own; opens in a new tab.
+const jobFileLink = (job, path, label) => h("a", {
+  href: repoPath(`/jobs/${encodeURIComponent(job)}/files/${path.split("/").map(encodeURIComponent).join("/")}`),
+  target: "_blank", rel: "noopener" }, label);
+
+// What stands between a change and a merge, and how the gate has gone; fetched each time the view opens.
+async function renderTests() {
+  const el = $("tests");
+  fill(el, h("div", { class: "empty" }, "Loading…"));
+  const repo = S.repo;
+  let data;
+  try {
+    data = await api("GET", repoPath("/tests"));
+  } catch (e) {
+    if (document.body.dataset.view === "tests" && S.repo === repo) {
+      fill(el, h("div", { class: "empty" }, `Couldn't load the tests: ${e.message}`));
+    }
+    return;
+  }
+  if (document.body.dataset.view !== "tests" || S.repo !== repo) return;  // another view or repository since
+  const { checks, paths, reviewers, merge, history, summary } = data;
+  const jobLink = (j) => h("a", { href: here(`/job/${encodeURIComponent(j.job)}`) }, j.job);
+  const reviewerRows = (part) => part.error ? [h("tr", {}, h("td", { colspan: 2 }, part.error))]
+    : part.entries.map((e) => h("tr", {}, h("th", {}, e.name),
+      h("td", {}, e.reviewers.map((r) => `${r.reviewer} (${r.model})`).join(", "))));
+  fill(el, h("div", { class: "pane" },
+    h("h2", {}, "What is set up"),
+    h("h3", {}, "Checks"),
+    checks.present ? [
+      h("p", { class: "fine" }, `The gate runs ${checks.path} in the job's worktree and kills it after ${checks.timeout}s.`),
+      h("ul", { class: "commands" }, checks.commands.map((c) => h("li", {}, h("code", {}, c)))),
+      h("pre", { class: "checks-sh" }, checks.text),
+    ] : h("p", {}, "No factory/checks.sh: the gate has nothing to run."),
+    h("h3", {}, "Path rules"),
+    h("dl", { class: "rules" }, PATH_RULES.map(([key, label, what]) => [
+      h("dt", {}, label, h("span", { class: "fine" }, `: ${what}`)),
+      h("dd", {}, paths[key].error ? paths[key].error
+        : paths[key].patterns.length ? paths[key].patterns.map((p) => h("code", {}, p)) : "None"),
+    ])),
+    h("h3", {}, "Reviewers"),
+    h("table", { class: "usage tests-reviewers" },
+      h("tbody", {}, h("tr", {}, h("th", { colspan: 2 }, "By risk")), reviewerRows(reviewers.risk),
+        h("tr", {}, h("th", { colspan: 2 }, "By surface")), reviewerRows(reviewers.surface))),
+    h("h3", {}, "After approval"),
+    h("p", {}, merge.auto_merge
+      ? "Auto-merge: on. An APPROVE syncs with the base, re-runs the gate and merges."
+      : "Auto-merge: off. The PR is marked ready for you, and the Merge button syncs, re-runs the gate and merges."),
+    h("p", {}, "Merge method: ", h("code", {}, String(merge.merge_method))),
+    h("p", { class: "fine" }, "To change any of this, see the Writing checks guide (docs/guides/writing-checks.mdx)."),
+
+    h("h2", {}, "How it has gone"),
+    h("div", { class: "kpis" },
+      h("div", { class: "kpi" }, h("b", {}, fmtN(summary.runs)), h("span", {}, "runs")),
+      h("div", { class: "kpi" },
+        h("b", {}, summary.pass_rate === null ? "—" : `${Math.round(summary.pass_rate * 100)}%`), h("span", {}, "pass rate")),
+      h("div", { class: "kpi" },
+        h("b", {}, summary.median_seconds === null ? "—" : `${Math.round(summary.median_seconds)}s`), h("span", {}, "median"))),
+    summary.most_failed.length ? h("p", {}, "Failed most: ", summary.most_failed.map((j, i) => [i ? ", " : null,
+      jobLink(j), ` (${j.failed})`])) : null,
+    history.length ? h("table", { class: "usage tests-history" },
+      h("thead", {}, h("tr", {}, ["when", "job", "round", "kind", "verdict", "seconds", "files"].map((c) =>
+        h("th", { class: c === "round" || c === "seconds" ? "n" : null }, c)))),
+      h("tbody", {}, history.map((e) => h("tr", {},
+        h("td", {}, h("time", { datetime: e.at, title: e.at }, new Date(e.at).toLocaleString())),
+        h("td", {}, jobLink(e), e.issue != null ? ` #${e.issue}` : null, e.title ? ` ${e.title}` : null),
+        h("td", { class: "n" }, e.round),
+        h("td", {}, e.kind),
+        h("td", {}, h("span", { class: `pill ${VERDICT_TONE[e.verdict] || ""}` }, e.verdict || "?")),
+        h("td", { class: "n" }, e.seconds === null ? "—" : e.seconds),
+        h("td", {}, jobFileLink(e.job, e.md, e.md.split("/").pop()),
+          e.log ? [" ", jobFileLink(e.job, e.log, e.log.split("/").pop())] : null)))))
+      : h("div", { class: "empty" }, "No gate runs yet.")));
+}
+
+// ---- settings ----------------------------------------------------------------------------
+
+const LOCAL_HOSTS = ["localhost", "127.0.0.1", "::1"];
+
+// The machine's list of repositories and its config.toml, fetched each time the view opens. Only a page on the
+// computer the server runs on may change them; the server checks that too, and says so in `writable`.
+async function renderSettings() {
+  S.settings = null;
+  fill($("settings"), h("div", { class: "pane" },
+    h("h2", {}, "Settings"),
+    h("p", { class: "notice", id: "settings-notice", hidden: true },
+      "Settings can only be changed from the computer the factory server runs on."),
+    h("h3", {}, "Repositories"),
+    h("div", { id: "settings-repos" }),
+    h("h3", {}, "Server and notifications"),
+    h("div", { id: "settings-server" }, h("p", { class: "fine" }, "Loading…"))));
+  renderSettingsRepos();
+  let data;
+  try {
+    data = await api("GET", "/api/settings");
+  } catch (e) {
+    if (S.view === "settings") fill($("settings-server"), h("p", { class: "why" }, `Couldn't load the settings: ${e.message}`));
+    return;
+  }
+  if (S.view === "settings") showSettings(data);
+}
+
+function showSettings(data) {
+  S.settings = data;
+  $("settings-notice").hidden = data.writable;
+  if (data.tailnet) {
+    $("settings-notice").textContent = "Settings can't be changed here while factory serve --tailnet shares this "
+      + "page. Use factory add and factory remove, or edit config.toml in the machine's folder.";
+  }
+  renderSettingsRepos();
+  renderServerSettings();
+}
+
+// The list as the hub last sent it; drawn again on every hub event while the view is open.
+function renderSettingsRepos() {
+  const el = $("settings-repos");
+  if (!el) return;
+  // Only a page the server says may not write is read-only. The list doesn't depend on config.toml, so a
+  // settings file that can't be read doesn't lock it, and the server refuses a remote write anyway.
+  const off = !!S.settings && !S.settings.writable;
+  const old = $("repo-path");
+  const typed = old ? old.value : "";
+  const typing = old && document.activeElement === old ? [old.selectionStart, old.selectionEnd] : null;
+  const add = h("button", { type: "submit", class: "primary", disabled: off }, "Add");
+  fill(el,
+    S.order.length ? S.order.map((name) => {
+      const r = S.repos[name];
+      return h("div", { class: "repo-row" },
+        h("div", { class: "what" },
+          h("strong", {}, name),
+          h("div", { class: "fine" }, r.path),
+          r.error ? h("div", { class: "why" }, r.error) : h("div", { class: "fine" }, "loaded")),
+        h("button", { class: "danger small", disabled: off, "aria-label": `Remove ${name}`,
+                      onclick: (e) => removeRepo(e.currentTarget, name) }, "Remove"));
+    }) : h("p", { class: "fine" }, "No repositories on this machine's list yet."),
+    h("form", { onsubmit: (e) => { e.preventDefault(); act(add, addRepo); } },
+      h("input", { type: "text", id: "repo-path", class: "path", value: typed, disabled: off, spellcheck: "false",
+                   placeholder: "/full/path/to/a/repository", "aria-label": "Repository path" }),
+      add));
+  if (typing) {  // a hub event arrived mid-typing: carry on where the caret was
+    $("repo-path").focus();
+    $("repo-path").setSelectionRange(...typing);
+  }
+}
+
+async function addRepo() {
+  const res = await api("POST", "/api/repos", { path: $("repo-path").value });  // the event stream updates the tabs
+  $("repo-path").value = "";
+  toast(res.added ? `Added ${res.name}` : `${res.name} is already on the list`, "info");
+}
+
+function removeRepo(button, name) {
+  if (!window.confirm(`Take ${name} off this machine's list? Its factory/ folder and jobs are untouched.`)) return;
+  act(button, async () => {
+    const res = await api("POST", "/api/repos/remove", { name });
+    const still = res.repos.find((r) => r.name === name);
+    if (still && still.error) toast(still.error);  // it still has jobs running
+    else toast(`Removed ${name}`, "info");
+  });
+}
+
+function renderServerSettings() {
+  const data = S.settings;
+  const off = !data.writable;
+  const { host, port } = data.settings.server;
+  const { native } = data.settings.notify;
+  const about = (key, s) => h("span", { class: "fine" }, `default ${s.default}`,
+    s.flag !== null && s.flag !== undefined ? [", overridden by ", h("code", {}, `factory serve --${key} ${s.flag}`)] : null);
+  const save = h("button", { type: "submit", class: "primary", disabled: off }, "Save");
+  fill($("settings-server"),
+    h("form", { onsubmit: (e) => { e.preventDefault(); saveSettings(save); } },
+      h("div", { class: "grid" },
+        h("label", { for: "set-host" }, "host"),
+        h("label", {}, h("input", { type: "text", id: "set-host", value: host.value, disabled: off, spellcheck: "false" }),
+          about("host", host)),
+        h("label", { for: "set-port" }, "port"),
+        h("label", {}, h("input", { type: "number", id: "set-port", min: 1, max: 65535, value: port.value, disabled: off }),
+          about("port", port)),
+        h("label", { for: "set-native" }, "native"),
+        h("label", {}, h("input", { type: "checkbox", id: "set-native", checked: !!native.value, disabled: off }),
+          "desktop notifications when no page is open ", h("span", { class: "fine" }, `default ${native.default}`))),
+      save),
+    h("ul", { class: "notes" },
+      h("li", {}, "host and port take effect the next time ", h("code", {}, "factory serve"), " starts. An installed app "
+        + "and its notification permission belong to the old address."),
+      h("li", {}, "native takes effect at once."),
+      h("li", {}, "Saving rewrites config.toml without its comments.")),
+    h("p", { class: "fine" }, "Machine folder: ", h("code", {}, data.home)),
+    h("p", { class: "fine" }, data.token_saved ? "login token saved" : "no login token saved"));
+}
+
+function saveSettings(button) {
+  const { server, notify } = S.settings.settings;
+  const changes = {};
+  const host = $("set-host").value.trim();
+  const port = $("set-port").value.trim();
+  const native = $("set-native").checked;
+  if (host !== String(server.host.value)) changes.host = host;
+  if (port !== String(server.port.value)) changes.port = Number(port);  // the server refuses anything but 1–65535
+  if (native !== !!notify.native.value) changes.native = native;
+  if (!Object.keys(changes).length) {
+    toast("Nothing changed.", "info");
+    return;
+  }
+  if ("host" in changes && !LOCAL_HOSTS.includes(host) && !window.confirm(
+    `Listen on ${host}? This page has no login: anyone who can reach that address can drive the factory.`)) return;
+  act(button, async () => {
+    showSettings(await api("POST", "/api/settings", changes));
+    toast("Settings saved.", "info");
+  });
 }
 
 // ---- live updates ------------------------------------------------------------------------
