@@ -59,7 +59,7 @@ class Hub:
     def __init__(self, *, watch: Callable[[Config], int] | None = None, url: str = "http://localhost:8765/",
                  notify: bool = True):
         self.bus = Bus()
-        self.watch = watch                      # `factory serve --watch`: each repository's interval, given its config
+        self.watch = watch                      # `factory serve --watch`: each repository's auto-refresh override
         self.url = url                          # where a notification's click should lead
         self.factories: dict[str, Factory] = {}
         self.listed: dict[str, Path] = {}       # every repository on the list, loaded or not, in order

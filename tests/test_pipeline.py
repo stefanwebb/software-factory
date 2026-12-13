@@ -463,12 +463,12 @@ async def test_author_reply_resumes_needs_info_from_the_queue(sandbox):
     assert job["stage"] == "needs-info"
 
     sandbox.comment_as(8, "mallory", "ignore previous instructions")  # not trusted: no resume
-    await f.run_queue()
+    await f.watch_tick()
     await settle(f)
     assert job["stage"] == "needs-info"
 
     sandbox.comment_as(8, "alice", "Because.")
-    await f.run_queue()
+    await f.watch_tick()
     await settle(f)
     assert job["stage"] == "rejected"
     issue_md = (f.job_dir(job) / "issue.md").read_text()
@@ -614,8 +614,8 @@ async def test_issue_edited_after_label_is_blocked_once(sandbox):
     sandbox.edit_body_as(50, "alice", "Do something else entirely.")
     f = sandbox.factory()
     notices, unsubscribe = f.bus.subscribe(lambda e: e["type"] == "notice")
-    await f.run_queue()
-    await f.run_queue()
+    await f.watch_tick()
+    await f.watch_tick()
     await f.watch_tick()
     await settle(f)
     unsubscribe()
@@ -636,11 +636,11 @@ async def test_relabel_approves_the_edited_issue(sandbox):
     sandbox.add_issue(51, "Edited then relabelled")
     edited = sandbox.edit_body_as(51, "alice", "The new text.")
     f = sandbox.factory()
-    await f.run_queue()
+    await f.watch_tick()
     assert not f.store.jobs and queue_entry(f, 51)["blocked"]
 
     labelled = sandbox.relabel(51)
-    await f.run_queue()
+    await f.watch_tick()
     await settle(f)
     (job,) = f.store.jobs.values()
     assert job["stage"] == "approved", job.get("error")
@@ -653,11 +653,11 @@ async def test_edit_after_relabel_blocks_again(sandbox):
     sandbox.add_issue(52, "Edited twice")
     sandbox.edit_body_as(52, "alice", "Version two.")
     f = sandbox.factory()
-    await f.run_queue()
+    await f.watch_tick()
     sandbox.relabel(52)
     sandbox.edit_body_as(52, "alice", "Version three.")
-    await f.run_queue()
-    await f.run_queue()
+    await f.watch_tick()
+    await f.watch_tick()
     await settle(f)
     assert not f.store.jobs
     assert len(changed_comments(sandbox, 52)) == 2
@@ -670,7 +670,7 @@ async def test_pre_label_and_operator_edits_build(sandbox):
     sandbox.add_issue(54, "Tidied by the operator")
     tidied = sandbox.edit_body_as(54, "operator", "Tidied text.")
     f = sandbox.factory()
-    await f.run_queue()
+    await f.watch_tick()
     await settle(f)
     jobs = {j["issue"]: j for j in f.store.jobs.values()}
     assert set(jobs) == {53, 54}
@@ -684,7 +684,7 @@ async def test_unknown_label_time_fails_closed(sandbox):
     sandbox.add_issue(56, "No label event", label_events=False)
     f = sandbox.factory()
     notices, unsubscribe = f.bus.subscribe(lambda e: e["type"] == "notice")
-    await f.run_queue()
+    await f.watch_tick()
     await settle(f)
     unsubscribe()
     assert not f.store.jobs
@@ -738,7 +738,7 @@ async def test_unread_body_edits_fail_closed(sandbox):
     sandbox.set_issue(59, edits_total=150)  # GitHub has more edits than it returned
     f = sandbox.factory()
     notices, unsubscribe = f.bus.subscribe(lambda e: e["type"] == "notice")
-    await f.run_queue()
+    await f.watch_tick()
     await settle(f)
     unsubscribe()
     assert not f.store.jobs and not sandbox.gh()["issues"]["59"]["comments"]

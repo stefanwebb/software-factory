@@ -277,7 +277,7 @@ function renderBlank() {
 function loadQueue(always) {
   const r = S.repos[S.repo];
   if (!r || !r.state || r.queueLoad === "loading") return;
-  if (always || (!r.state.issues_at && r.queueLoad === "idle")) act($("refresh"), refreshQueue);
+  if (always || (!r.state.issues_at && r.queueLoad === "idle")) refreshQueue().catch((e) => toast(e.message));
 }
 
 // ---- notifications --------------------------------------------------------------
@@ -456,7 +456,7 @@ function callToAction(job) {
 
 function renderStats() {
   const st = S.state;
-  $("refresh").disabled = $("run-queue").disabled = !st;
+  renderAuto();
   if (!st) {
     fill($("stats"));
     return;
@@ -472,14 +472,22 @@ function renderStats() {
       h("span", {}, "waiting", h("span", { class: "long" }, " on you"))),
     h("div", { class: "stat" }, h("b", {}, fmtN(tok)), h("span", {}, "tokens")),
     h("div", { class: "stat" }, h("b", {}, fmtUSD(total)), h("span", {}, "API-equivalent")),
-    st.config.watch > 0
-      ? h("div", { class: "stat" }, h("b", {}, `every ${st.config.watch}s`),
-          h("span", {}, st.issues_at ? `watching · checked ${new Date(st.issues_at).toLocaleTimeString()}` : "watching"))
+    st.auto && st.auto.on
+      ? h("div", { class: "stat" }, h("b", {}, `every ${st.auto.interval}s`),
+          h("span", {}, st.auto.checked_at ? `checked ${new Date(st.auto.checked_at).toLocaleTimeString()}` : "waiting for first check"))
       : null,
   );
-  const btn = $("run-queue");
-  btn.classList.toggle("draining", !!st.draining);
-  const label = st.draining ? "Draining the queue" : "Run queue";
+}
+
+// The Auto-refresh toggle: disabled until the shown repository's state has loaded.
+function renderAuto() {
+  const btn = $("auto-refresh");
+  const auto = S.state && S.state.auto;
+  const on = !!(auto && auto.on);
+  btn.disabled = !auto || btn.classList.contains("busy");
+  btn.classList.toggle("on", on);
+  btn.setAttribute("aria-pressed", String(on));
+  const label = on ? "Auto-refresh on: click to turn off" : "Auto-refresh off: click to turn on";
   btn.setAttribute("aria-label", label);
   btn.title = label;
 }
@@ -663,7 +671,7 @@ function dragQueue(e, number) {
 // What an empty Queue says: it depends on whether the issues have been read from GitHub yet.
 function queueEmpty() {
   if (S.state && S.state.issues_at) return "No new issues.";
-  return S.queueLoad === "failed" ? "Couldn't load issues. Press Refresh queue to try again." : "Loading issues from GitHub…";
+  return S.queueLoad === "failed" ? "Couldn't load issues. Reload the page or turn on Auto-refresh to try again." : "Loading issues from GitHub…";
 }
 
 // ---- suggested next steps ----
@@ -2079,8 +2087,8 @@ function onEvent(evt) {
     if (!shown) return;
     showRepo(r.name);
     renderBoard();
-  } else if (evt.type === "draining") {
-    r.state.draining = evt.draining;
+  } else if (evt.type === "auto") {
+    r.state.auto = evt.auto;
     if (shown) renderStats();
   }
 }
@@ -2108,9 +2116,9 @@ function connect() {
   S.es = es;
 }
 
-$("run-queue").addEventListener("click", (e) => act(e.currentTarget, async () => {
-  await api("POST", repoPath("/queue/run"));  // the event stream carries the new state
-  toast("Draining the queue.", "info");
+$("auto-refresh").addEventListener("click", (e) => act(e.currentTarget, async () => {
+  const on = !(S.state && S.state.auto && S.state.auto.on);
+  await api("POST", repoPath("/queue/auto"), { on });  // the event stream carries the new state
 }));
 
 async function refreshQueue() {
@@ -2132,8 +2140,6 @@ async function refreshQueue() {
     throw e;
   }
 }
-
-$("refresh").addEventListener("click", (e) => act(e.currentTarget, refreshQueue));
 
 $("show-done").addEventListener("click", () => {
   S.showDone = !S.showDone;

@@ -152,6 +152,9 @@ textarea {
 .bell.blocked { border-style: dashed; }
 .bell .i-bell, .bell.on .i-bell-off { display: none; }
 .bell.on .i-bell { display: block; }
+.auto.on { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.auto .i-auto, .auto.on .i-auto-off { display: none; }
+.auto.on .i-auto { display: block; }
 .i-gear { display: none; width: 16px; height: 16px; }  /* the Settings link's icon, on a phone only */
 
 /* the top bar's icon buttons: one fixed size, whatever their state, so the bar doesn't shift */
@@ -159,9 +162,6 @@ button.icon { display: inline-flex; align-items: center; justify-content: center
 button.icon svg { width: 16px; height: 16px; fill: currentColor; }
 button.icon.busy { cursor: progress; }
 button.icon.busy svg { opacity: .5; }
-#run-queue .i-drain, #run-queue.draining .i-play { display: none; }
-#run-queue.draining .i-drain { display: block; animation: spin 1.6s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
 [hidden] { display: none !important; }
 .down {
   padding: 8px calc(20px + var(--safe-r)) 8px calc(20px + var(--safe-l));

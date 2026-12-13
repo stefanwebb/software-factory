@@ -534,7 +534,35 @@ def test_page_load_refresh_reads_queue_without_starting_jobs(sandbox):
         assert r.status_code == 200
         state = r.json()
         assert [i["number"] for i in state["issues"]] == [1] and state["issues_at"]
-        assert state["jobs"] == [] and state["draining"] is False
+        assert state["jobs"] == [] and state["auto"] == {"on": False, "interval": 60, "checked_at": None}
+
+
+def test_queue_auto_endpoint_turns_auto_refresh_on_and_off(sandbox):
+    f = sandbox.factory()
+    app = create_app(f)
+    events, unsubscribe = f.bus.subscribe(lambda e: e["type"] == "auto")  # the app gives f the hub's bus
+    with TestClient(app, base_url="http://localhost:8765") as client:
+        for bad in ({}, {"on": "yes"}, {"on": 1}, [True], {"on": None}):
+            r = client.post("/api/repos/repo/queue/auto", json=bad)
+            assert r.status_code == 409 and r.json()["error"] == 'send {"on": true} or {"on": false}', bad
+        assert not f.paths.auto_refresh.exists() and events.empty()
+        r = client.post("/api/repos/repo/queue/auto", json={"on": True})
+        assert r.status_code == 200 and r.json()["auto"]["on"] is True and r.json()["auto"]["interval"] == 60
+        assert json.loads(f.paths.auto_refresh.read_text()) == {"on": True}
+        r = client.post("/api/repos/repo/queue/auto", json={"on": False})
+        assert r.status_code == 200 and r.json()["auto"]["on"] is False
+        assert json.loads(f.paths.auto_refresh.read_text()) == {"on": False}
+        assert client.post("/api/repos/nope/queue/auto", json={"on": True}).status_code == 404
+        assert client.post("/api/repos/repo/queue/run", json={}).status_code in (404, 405)
+        assert client.post("/api/repos/repo/queue/auto", content='{"on": true}',
+                           headers={"content-type": "text/plain"}).status_code == 415
+        assert client.post("/api/repos/repo/queue/auto", json={"on": True},
+                           headers={"origin": "https://evil.example"}).status_code == 403
+    unsubscribe()
+    published = []
+    while not events.empty():
+        published.append(events.get_nowait()["auto"]["on"])
+    assert published[:2] == [True, False] and not f.auto_on
 
 
 def test_page_load_refresh_failure_keeps_cached_queue(sandbox):
@@ -559,7 +587,7 @@ def test_app_js_refreshes_queue_on_load():
     hub = lines[lines.index("function applyHub(hub) {"):lines.index("function onEvent(evt) {")]
     assert "  const first = !S.booted;" in hub and "  if (first) loadQueue(true);" in hub
     load = lines[lines.index("function loadQueue(always) {"):][:6]
-    assert any('act($("refresh"), refreshQueue)' in line for line in load)
+    assert any("refreshQueue().catch((e) => toast(e.message))" in line for line in load)
     onopen = [line for line in lines if "es.onopen" in line or "es.onerror" in line]
     assert onopen and not any("refresh" in line.lower() for line in onopen)
 
@@ -570,7 +598,8 @@ def test_top_bar_icon_buttons_have_names():
     html = static.joinpath("index.html").read_text()
     js = static.joinpath("app.js").read_text()
     actions = html[html.index('<div class="top-actions">'):html.index("</header>")]
-    for button_id, svgs in (("run-queue", 2), ("refresh", 1), ("bell", 2)):
+    assert 'id="run-queue"' not in html and 'id="refresh"' not in html
+    for button_id, svgs in (("auto-refresh", 2), ("bell", 2)):
         start = actions.index(f'<button id="{button_id}"')
         button = actions[start:actions.index("</button>", start)]
         tag = button[:button.index(">") + 1]
@@ -579,7 +608,8 @@ def test_top_bar_icon_buttons_have_names():
         assert len(re.findall(r'<svg [^>]*aria-hidden="true"', button)) == svgs, button_id
         # nothing visible but the icons
         assert not re.sub(r"<[^>]*>", "", button[len(tag):]).strip(), button_id
-    assert 'class="i-play"' in actions and 'class="i-drain"' in actions
+    assert 'class="i-auto"' in actions and 'class="i-auto-off"' in actions
+    assert re.search(r'<button id="auto-refresh"[^>]*aria-pressed="false"[^>]*disabled', actions)
     assert 'class="i-bell"' in actions and 'class="i-bell-off"' in actions
     assert 'id="bell-text"' not in html and "bell-text" not in js
     css = static.joinpath("app.css").read_text()
@@ -587,7 +617,10 @@ def test_top_bar_icon_buttons_have_names():
     width = int(re.search(r"\bwidth: (\d+)px", rule).group(1))
     height = int(re.search(r"\bheight: (\d+)px", rule).group(1))
     assert width == height >= 32 and "padding: 0" in rule
-    assert re.search(r"\.draining [^{]*\{[^}]*animation:", css)
+    assert ".draining" not in css and "#run-queue" not in css
+    # on and off differ by which icon shows, not only by colour
+    assert re.search(r"\.auto\.on \.i-auto-off[^{]*\{ display: none; \}", css)
+    assert re.search(r"\.auto\.on \.i-auto \{ display: block; \}", css)
     assert re.search(r"\.bell\.blocked \{[^}]*dashed", css)
     narrow = css[css.index("@media (max-width: 900px)"):]
     narrow = narrow[:narrow.index("\n}\n")]
@@ -610,11 +643,11 @@ def test_act_keeps_icon_button_children():
 def test_top_bar_state_labels():
     from importlib import resources
     js = resources.files("software_factory").joinpath("static/app.js").read_text()
-    assert re.search(r'st\.draining \? "Draining the queue" : "Run queue"', js)
-    for label in ("Notifications on: click to turn off", "Notifications off: click to turn on",
+    for label in ("Auto-refresh on: click to turn off", "Auto-refresh off: click to turn on",
+                  "Notifications on: click to turn off", "Notifications off: click to turn on",
                   "Notifications blocked by the browser"):
         assert f'"{label}"' in js
-    for gone in ("Draining queue…", "Notify me", '"Notifying"'):
+    for gone in ("Draining", "Run queue", "Refresh queue", "Notify me", '"Notifying"'):
         assert gone not in js
 
 
@@ -1474,6 +1507,7 @@ def test_init_scaffolds_a_python_repo(tmp_path, monkeypatch):
     assert (repo / ".gitignore").read_text().count("/factory/jobs/") == 1
     assert (repo / ".gitignore").read_text().count("/factory/replays/") == 1
     assert (repo / ".gitignore").read_text().count("/factory/queue-order.json") == 1
+    assert (repo / ".gitignore").read_text().count("/factory/auto-refresh.json") == 1
 
 
 def test_permission_mode_is_configurable(sandbox):

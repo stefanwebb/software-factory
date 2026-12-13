@@ -21,7 +21,8 @@ Everything about one repository is under /api/repos/{repo}:
     GET  …/jobs/{id}                          one job, with its files
     GET  …/jobs/{id}/runs/{run}/stream        SSE: one run's output, replayed then live
     GET  …/jobs/{id}/files/{path}             a file the job wrote
-    POST …/queue/refresh | …/queue/run | …/issues/{n}/run
+    POST …/queue/refresh | …/issues/{n}/run
+    POST …/queue/auto                         {"on": true | false}: turn the repository's auto-refresh on or off
     POST …/queue/order                        {"order": [n, …]}: save the Queue column's order; [] resets it
     POST …/jobs/{id}/{feedback|answer|reject|merge|cancel|resume}
     POST …/jobs/{id}/follow-ups/{fid}         {"status": "open" | "dismissed"}: restore or dismiss a suggested follow-up
@@ -175,6 +176,14 @@ def _queue_order(body: Any) -> list[int]:
     if not isinstance(order, list) or not all(isinstance(n, int) and not isinstance(n, bool) for n in order):
         raise ConfigError('send {"order": [issue numbers]}; order must be a list of whole numbers')
     return order
+
+
+def _auto(body: Any) -> bool:
+    """The state a POST …/queue/auto body asks for; a ConfigError saying what to send otherwise."""
+    on = body.get("on") if isinstance(body, dict) else None
+    if not isinstance(on, bool):
+        raise ConfigError('send {"on": true} or {"on": false}')
+    return on
 
 
 def create_app(target: Hub | Factory) -> FastAPI:
@@ -393,9 +402,9 @@ def create_app(target: Hub | Factory) -> FastAPI:
         await factory.refresh_issues()
         return factory.snapshot()
 
-    @one.post("/queue/run")
-    async def run_queue(request: Request, factory: Factory = Depends(repository)):
-        await factory.run_queue(by=actor(request))
+    @one.post("/queue/auto")
+    async def queue_auto(request: Request, factory: Factory = Depends(repository)):
+        factory.set_auto(_auto(await _body(request)))
         return factory.snapshot()
 
     @one.post("/queue/order")

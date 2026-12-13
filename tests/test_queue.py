@@ -1,4 +1,4 @@
-"""End-to-end runs of the queue: watch mode, dependencies between issues and the operator's order."""
+"""End-to-end runs of the queue: auto-refresh, dependencies between issues and the operator's order."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import asyncio
 import json
 from pathlib import Path
 
+import httpx
 from fastapi.testclient import TestClient
 
 from conftest import FAKE_BIN, settle, sh
@@ -47,7 +48,8 @@ async def test_watch_off_polls_nothing(sandbox):
     assert f.watcher is None
     await asyncio.sleep(0.2)
     assert f.issues_at is None and not f.store.jobs
-    assert f.snapshot()["config"]["watch"] == 0
+    assert f.snapshot()["auto"] == {"on": False, "interval": 60, "checked_at": None}
+    assert "watch" not in f.snapshot()["config"]
     await f.shutdown()
 
 
@@ -64,34 +66,30 @@ async def test_watch_does_not_restart_failed_or_interrupted_jobs(sandbox):
     interrupted["stage"] = "build"
     f.store.save(interrupted)
 
-    g = sandbox.factory(watch={"interval": 30})  # a restart: drain_failed is empty
-    assert not g.drain_failed
+    g = sandbox.factory()  # a restart: startup marks #43's job interrupted
+    assert not g.auto_on
     calls = len(sandbox.calls())
     ticks = Ticks(g)
-    g.start_watch()
+    g.set_auto(True)
     await ticks.wait()
+    await settle(g)
+    await ticks.next()
     await settle(g)
     for job_id, stage in ((failed["id"], "spec"), (interrupted["id"], "build")):
         job = g.store.get(job_id)
         assert job["stage"] == stage and job["error"] and job_id not in g.tasks
     assert len(sandbox.calls()) == calls
 
+    assert g.auto_checked_at and len(ticks.slept) == 2
+
     await g.resume(failed["id"])
     await settle(g)
     assert g.store.get(failed["id"])["stage"] == "approved"
+    await g.resume(interrupted["id"])
+    assert interrupted["id"] in g.tasks  # only Resume restarts it
+    await settle(g)
+    assert len(sandbox.calls()) > calls
     await g.shutdown()
-
-
-async def test_watch_tick_keeps_drain_failed(sandbox):
-    f = sandbox.factory(watch={"interval": 30})
-    f.drain_failed = {"001-something"}
-    events, unsubscribe = f.bus.subscribe(lambda e: e["type"] == "draining")
-    await f.watch_tick()
-    unsubscribe()
-    assert f.drain_failed == {"001-something"}
-    assert f.issues_at and not f.draining
-    while not events.empty():
-        assert events.get_nowait()["draining"] is False
 
 
 async def test_watch_poll_failure_shows_a_notice_and_continues(sandbox):
@@ -103,13 +101,14 @@ async def test_watch_poll_failure_shows_a_notice_and_continues(sandbox):
     f.start_watch()
     await ticks.wait()
     assert "offline" in notices.get_nowait()["text"]
-    assert f.issues_at is None and not f.store.jobs and not f.draining
+    assert f.issues_at is None and not f.store.jobs
+    assert f.auto_on and f.auto_checked_at is None and f.watcher is not None
 
     sandbox.set_offline(False)
     await ticks.next()
     await settle(f)
     unsubscribe()
-    assert f.issues_at
+    assert f.issues_at and f.auto_checked_at
     job = f.store.by_issue(44)
     assert job and job["stage"] == "approved", job and job.get("error")
     assert ticks.slept == [30, 30] and f.watcher is not None
@@ -127,6 +126,195 @@ async def test_shutdown_cancels_the_watcher(sandbox):
     await f.shutdown()
     assert watcher.done() and watcher.cancelled()
     assert f.watcher is None
+
+
+def api(f) -> httpx.AsyncClient:
+    """A client for f's app that runs in the test's own event loop, so the tasks it starts run there too."""
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(f)), base_url="http://localhost:8765")
+
+
+async def test_auto_refresh_starts_the_queue_and_refills_it(sandbox):
+    sandbox.scenario(builder=[{"_sleep": 0.5, "_action": "commit"}])
+    for n in (21, 22, 23):
+        sandbox.add_issue(n, f"Queued {n}")
+    f = sandbox.factory()
+    ticks = Ticks(f)
+    async with api(f) as client:
+        res = await client.post("/api/repos/repo/queue/auto", json={"on": True})
+    assert res.status_code == 200, res.text
+    assert res.json()["auto"]["on"] is True
+    await ticks.wait()
+    assert sorted(j["issue"] for j in f.store.jobs.values()) == [21, 22] and len(f.tasks) == 2  # concurrency 2
+
+    # A finished job frees a slot, and the next queued issue starts without waiting for the timer.
+    await settle(f, timeout=120)
+    assert ticks.slept == [60]
+    assert sorted((j["issue"], j["stage"]) for j in f.store.jobs.values()) == [
+        (21, "approved"), (22, "approved"), (23, "approved")]
+
+    sandbox.add_issue(24, "Labelled later")
+    await ticks.next()
+    await settle(f)
+    job = f.store.by_issue(24)
+    assert job and job["stage"] == "approved", job and job.get("error")
+    assert f.watcher is not None and not f.watcher.done()
+    await f.shutdown()
+
+
+async def test_auto_refresh_stays_on_with_an_empty_queue(sandbox):
+    f = sandbox.factory()
+    ticks = Ticks(f)
+    f.set_auto(True)
+    await ticks.wait()
+    assert f.auto_on and f.auto_checked_at and f.issues == [] and not f.store.jobs
+    assert f.watcher is not None and not f.watcher.done()
+
+    sandbox.add_issue(31, "Labelled later")
+    await ticks.next()
+    await settle(f)
+    job = f.store.by_issue(31)
+    assert job and job["stage"] == "approved", job and job.get("error")
+    assert f.auto_on
+    await f.shutdown()
+
+
+async def test_auto_refresh_off_starts_nothing_but_jobs_run_to_their_end(sandbox):
+    sandbox.add_issue(32, "Run by hand")
+    f = sandbox.factory(auto_merge=True)
+    assert not f.auto_on
+    job = await f.run_issue(32)
+    sandbox.add_issue(33, "Labelled while off")
+    await settle(f)
+    assert job["stage"] == "merged", job.get("error")
+    await asyncio.sleep(0.3)
+    assert f.store.by_issue(33) is None and f.watcher is None and not f._background
+
+    other = await f.run_issue(33)
+    await settle(f)
+    assert other["stage"] == "merged", other.get("error")
+    assert [a["action"] for a in other["actions"]] == ["run"]
+
+
+async def test_auto_refresh_marks_a_pr_merged_on_github(sandbox):
+    sandbox.add_issue(34, "Merged by hand")
+    f = sandbox.factory()
+    job = await f.run_issue(34)
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+    ticks = Ticks(f)
+    f.set_auto(True)
+    await ticks.wait()
+    assert job["stage"] == "approved"
+
+    state = sandbox.gh()
+    state["prs"][str(job["pr"])]["state"] = "MERGED"
+    sandbox.gh_state.write_text(json.dumps(state))
+    await ticks.next()
+    await settle(f)
+    assert job["stage"] == "merged"
+    await f.shutdown()
+
+
+async def test_auto_refresh_state_survives_a_restart(sandbox):
+    f = sandbox.factory()
+    assert not f.auto_on and not f.paths.auto_refresh.exists()  # no file: [watch] interval 0 means off
+    f.set_auto(True)
+    assert json.loads(f.paths.auto_refresh.read_text()) == {"on": True}
+    again = sandbox.factory()
+    assert again.auto_on and again.auto_interval == 60  # [watch] interval 0: turned on, the interval is 60
+    again.set_auto(False)
+    assert not sandbox.factory().auto_on
+    await f.shutdown()
+    await again.shutdown()
+
+
+async def test_auto_refresh_defaults_to_the_config_without_a_saved_state(sandbox):
+    f = sandbox.factory(watch={"interval": 30})
+    assert f.auto_on and f.auto_interval == 30 and f.snapshot()["auto"]["interval"] == 30
+    assert not sandbox.factory(watch={"interval": 0}).auto_on
+    assert not f.paths.auto_refresh.exists()
+
+
+def started(sandbox, watch: int | None = None, interval: int = 0):
+    """A factory as `factory serve` makes one: `watch` is the --watch override, `interval` [watch] interval."""
+    from software_factory.factory import Factory
+    from software_factory.github import GitHub
+    cfg = config_mod.load(sandbox.repo)
+    cfg.data["watch"] = {"interval": interval}
+    return Factory(cfg, GitHub(sandbox.repo, str(FAKE_BIN / "gh")), watch=watch)
+
+
+async def test_watch_flag_overrides_the_saved_state_without_saving(sandbox):
+    sandbox.factory().set_auto(True)
+    path = sandbox.repo / "factory" / "auto-refresh.json"
+    off = started(sandbox, watch=0)
+    assert not off.auto_on and off.auto_interval == 60
+    assert json.loads(path.read_text()) == {"on": True}
+
+    sandbox.factory().set_auto(False)
+    on = started(sandbox, watch=45)
+    assert on.auto_on and on.auto_interval == 45
+    assert json.loads(path.read_text()) == {"on": False}
+
+
+async def test_unreadable_auto_refresh_state_uses_the_config(sandbox, caplog):
+    path = sandbox.repo / "factory" / "auto-refresh.json"
+    for bad in ("{", '{"on": "yes"}', "[true]", '{"on": 1}'):
+        path.write_text(bad)
+        caplog.clear()
+        assert not started(sandbox).auto_on, bad
+        assert "Couldn't read the saved auto-refresh state" in caplog.text, bad
+        assert started(sandbox, interval=30).auto_on, bad
+        assert path.read_text() == bad
+
+
+async def test_auto_refresh_has_one_loop_and_turning_it_off_ends_it(sandbox):
+    f = sandbox.factory()
+    ticks = Ticks(f)
+    f.set_auto(True)
+    watcher = f.watcher
+    f.set_auto(True)  # already running: no second loop
+    assert f.watcher is watcher
+    await ticks.wait()
+    f.set_auto(False)  # sleeping: it stops at once
+    await asyncio.wait_for(asyncio.gather(watcher, return_exceptions=True), 5)
+    assert watcher.done() and not f.auto_on
+
+    ticks = Ticks(f)
+    f.set_auto(True)
+    watcher = f.watcher
+    assert watcher is not None and not watcher.done()
+    await ticks.wait()
+    await f.shutdown()
+    assert watcher.done() and watcher.cancelled() and f.watcher is None
+    assert json.loads(f.paths.auto_refresh.read_text()) == {"on": True}  # shutdown doesn't change the saved state
+
+
+async def test_turning_auto_refresh_off_lets_the_check_in_progress_finish(sandbox):
+    sandbox.add_issue(35, "Started by the last check")
+    f = sandbox.factory()
+    ticks = Ticks(f)
+    reading = asyncio.Event()
+    release = asyncio.Event()
+    refresh = f.refresh_issues
+
+    async def slow_refresh() -> None:
+        reading.set()
+        await release.wait()
+        await refresh()
+    f.refresh_issues = slow_refresh
+    f.set_auto(True)
+    watcher = f.watcher
+    await asyncio.wait_for(reading.wait(), 10)
+    f.set_auto(False)
+    release.set()
+    await asyncio.wait_for(asyncio.gather(watcher, return_exceptions=True), 30)
+    assert not watcher.cancelled()
+    assert f.auto_checked_at and f.store.by_issue(35)
+    await settle(f)
+    assert ticks.slept == [] and not f.auto_on
+    job = f.store.by_issue(35)
+    assert job["stage"] == "approved", job.get("error")
 
 
 async def test_running_an_issue_announces_that_it_left_the_queue(sandbox):
@@ -161,8 +349,9 @@ async def test_dependency_waits_for_merge(sandbox):
     sandbox.add_issue(40, "Needs 41", body="Builds on the other one.\n\nDepends on #41\n")
     sandbox.add_issue(41, "Prerequisite")
     f = sandbox.factory()
-    await f.run_queue()
+    await f.watch_tick()
     await settle(f)
+    await f.refresh_issues()
     assert [j["issue"] for j in f.store.jobs.values()] == [41]
     dep = f.store.by_issue(41)
     assert dep["stage"] == "approved"
@@ -173,7 +362,7 @@ async def test_dependency_waits_for_merge(sandbox):
     state = sandbox.gh()
     state["prs"][str(dep["pr"])]["state"] = "MERGED"
     sandbox.gh_state.write_text(json.dumps(state))
-    await f.run_queue()
+    await f.watch_tick()
     await settle(f)
     assert dep["stage"] == "merged"  # a PR merged on GitHub is noticed at the next refresh
     assert "factory:approved" not in sandbox.gh()["issues"]["41"]["labels"]
@@ -186,7 +375,7 @@ async def test_unrelated_issue_runs_alongside_blocked(sandbox):
     sandbox.add_issue(51, "Prerequisite")
     sandbox.add_issue(52, "Unrelated")
     f = sandbox.factory()
-    await f.run_queue()
+    await f.watch_tick()
     assert sorted(j["issue"] for j in f.store.jobs.values()) == [51, 52]
     assert len(f.tasks) == 2
     assert blockers(f, 50) == [{"issue": 51, "kind": "waiting", "reason": "waiting for #51 to be merged"}]
@@ -198,7 +387,7 @@ async def test_blocked_by_unlabelled_issue(sandbox):
     sandbox.add_issue(60, "Needs 61", body="- Blocked by: #61")
     sandbox.add_issue(61, "Not queued", labels=())
     f = sandbox.factory()
-    await f.run_queue()
+    await f.watch_tick()
     await settle(f)
     assert f.store.by_issue(60) is None and not f.store.jobs
     assert blockers(f, 60) == [{"issue": 61, "kind": "not-queued", "reason": "blocked by #61, which isn't in the queue"}]
@@ -210,13 +399,13 @@ async def test_blocked_by_issue_closed_without_merge(sandbox):
     sandbox.add_issue(63, "Closed as won't do", labels=())
     sandbox.close_issue(63)
     f = sandbox.factory()
-    await f.run_queue()
+    await f.watch_tick()
     await settle(f)
     assert f.store.by_issue(62) is None
     assert blockers(f, 62) == [{"issue": 63, "kind": "closed", "reason": "#63 was closed without a merged PR"}]
 
     sandbox.close_issue(63, merged_pr=200)
-    await f.run_queue()
+    await f.watch_tick()
     await settle(f)
     assert blockers(f, 62) == []
     job = f.store.by_issue(62)
@@ -227,7 +416,7 @@ async def test_blocked_by_missing_issue_is_unknown(sandbox):
     sandbox.add_issue(64, "Needs a ghost", body="Depends on #999")
     f = sandbox.factory()
     queue, _ = f.bus.subscribe(lambda e: e["type"] == "notice")
-    await f.run_queue()
+    await f.watch_tick()
     assert blockers(f, 64) == [{"issue": 999, "kind": "unknown", "reason": "couldn't read #999"}]
     assert not f.store.jobs and notices(queue) == []
 
@@ -237,7 +426,7 @@ async def test_dependency_cycle_notice_and_drain(sandbox):
     sandbox.add_issue(71, "Needs 70", body="Blocked by #70")
     f = sandbox.factory()
     queue, _ = f.bus.subscribe(lambda e: e["type"] == "notice")
-    await f.run_queue()
+    await f.watch_tick()
     assert notices(queue) == ["Dependency cycle among #70, #71: ignoring those declarations; "
                               "they run in issue-number order."]
     assert [j["issue"] for j in sorted(f.store.jobs.values(), key=lambda j: j["id"])] == [70, 71]
@@ -284,7 +473,7 @@ async def test_needs_info_restart_waits_for_dependency(sandbox):
 
     sandbox.comment_as(90, "alice", "Because.")
     before = len(sandbox.gh_calls())
-    await f.run_queue()
+    await f.watch_tick()
     await settle(f)
     assert job["stage"] == "needs-info"
     assert not [c for c in sandbox.gh_calls()[before:] if c[:3] == ["issue", "view", "90"]]
@@ -369,7 +558,9 @@ async def test_queue_order_drains_in_saved_order(sandbox):
     sandbox.scenario(builder=[{"_sleep": 0.5, "_action": "commit"}])
     f = await queued_factory(sandbox)
     f.set_queue_order([23, 22])
-    await f.run_queue()
+    ticks = Ticks(f)
+    f.set_auto(True)
+    await ticks.wait()
     assert len(f.tasks) == 2  # concurrency 2
     assert sorted(j["issue"] for j in f.store.jobs.values()) == [22, 23]
     assert [j["issue"] for j in sorted(f.store.jobs.values(), key=lambda j: j["number"])] == [23, 22]
@@ -377,7 +568,7 @@ async def test_queue_order_drains_in_saved_order(sandbox):
     await settle(f, timeout=120)
     assert sorted((j["issue"], j["stage"]) for j in f.store.jobs.values()) == [
         (21, "approved"), (22, "approved"), (23, "approved")]
-    assert not f.draining
+    await f.shutdown()
 
 
 async def test_queue_order_dependency_still_waits(sandbox):
@@ -387,16 +578,17 @@ async def test_queue_order_dependency_still_waits(sandbox):
     await f.refresh_issues()
     f.set_queue_order([40, 41])
     assert numbers(f) == [40, 41]
-    await f.run_queue()
+    await f.watch_tick()
     await settle(f)
     assert [j["issue"] for j in f.store.jobs.values()] == [41]
+    await f.refresh_issues()
     assert f.queue_order == [40]  # 41 left the queue when it got a job
 
     dep = f.store.by_issue(41)
     state = sandbox.gh()
     state["prs"][str(dep["pr"])]["state"] = "MERGED"
     sandbox.gh_state.write_text(json.dumps(state))
-    await f.run_queue()
+    await f.watch_tick()
     await settle(f)
     job = f.store.by_issue(40)
     assert job and job["stage"] == "approved", job and job.get("error")
@@ -498,7 +690,7 @@ async def test_intake_wait_holds_the_job_until_what_it_builds_on_has_merged(sand
     entry = queue_entry(f, 70)
     assert entry["job"] is None and entry["held"] == job["id"] and entry["requires"] == [71]
     assert [b["kind"] for b in entry["blocked_by"]] == ["approved"]
-    await f.run_queue()
+    await f.watch_tick()
     await settle(f)
     assert job["stage"] == "on-hold" and len(intake_prompts(sandbox)) == 2
     assert queue_entry(f, 70)["held"] == job["id"] and len(f.store.jobs) == 2
@@ -508,7 +700,7 @@ async def test_intake_wait_holds_the_job_until_what_it_builds_on_has_merged(sand
     await f.merge(ground["id"])
     await settle(f)
     assert ground["stage"] == "merged", ground.get("error")
-    await f.run_queue()
+    await f.watch_tick()
     await settle(f)
     assert job["stage"] == "approved", job.get("error")
     assert len(f.store.jobs) == 2 and len(intake_prompts(sandbox)) == 3
