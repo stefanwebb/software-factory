@@ -1068,6 +1068,7 @@ function route() {
   if (location.hash === "#/settings") {  // the machine's, not a repository's: no redirect, and the tabs stay but none is selected
     const opening = S.view !== "settings";
     S.view = document.body.dataset.view = "settings";
+    showBrowserWarning();
     renderRepos();
     if (opening) renderSettings();
     else renderSettingsRepos();
@@ -1106,6 +1107,7 @@ function route() {
     if (name && location.hash !== here(rest)) history.replaceState(null, "", here(rest));
   }
   S.view = document.body.dataset.view = view;
+  showBrowserWarning();
   if (isFront(view)) {
     S.front = view;
     remember("factory.view", view);
@@ -2080,6 +2082,20 @@ function showTailnet(status) {
     h("div", {}, "This page is shared by itself once Tailscale serves it."));
 }
 
+// While the selected repository's [sandbox] loopback roles have no headless browser: the server's one message for it,
+// which says why and how to fix it. Not in Settings or the blank view. Rebuilt only when it changes, like showTailnet.
+function showBrowserWarning() {
+  const el = $("browser-warning");
+  const view = document.body.dataset.view;
+  const status = S.repos[S.repo]?.state?.browser;
+  const shown = status && ["missing", "withheld"].includes(status.state) && view !== "settings" && view !== "blank"
+    ? status.message : "";
+  if (el.dataset.shown === shown) return;
+  el.dataset.shown = shown;
+  el.hidden = !shown;
+  fill(el, shown);
+}
+
 // The server's list of repositories with each one's state: sent when the stream opens (so also
 // after every reconnect) and whenever the list changes.
 function applyHub(hub) {
@@ -2101,6 +2117,7 @@ function applyHub(hub) {
   S.booted = true;
   showTailnet(hub.tailnet);
   route();
+  showBrowserWarning();
   if (S.selected && document.body.dataset.view === "job") {
     if (!$("d-title")) buildDetail();  // opened on a job's address before the state arrived
     else renderDetail(false);
@@ -2129,6 +2146,7 @@ function onEvent(evt) {
     r.deps = evt.state.dependencies || NO_DEPS;
     for (const job of Object.values(r.jobs)) announce(r.name, before[job.id], job);
     renderRepos();
+    showBrowserWarning();
     if (!shown) return;
     showRepo(r.name);
     renderBoard();

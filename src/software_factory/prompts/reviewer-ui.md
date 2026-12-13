@@ -17,7 +17,8 @@ port, you may start it on that port to look at the change. When your prompt
 also gives you a headless browser, use it: load the changed pages from your
 server, read the rendered DOM, and take a screenshot and open it. Stop the
 server when you're done. When you couldn't look at the running app, say so in
-`notes`: it isn't a finding.
+`notes`, with the reason your prompt gives when it gives one: it isn't a
+finding.
 
 ## Look for
 

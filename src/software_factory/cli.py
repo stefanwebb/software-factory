@@ -22,7 +22,7 @@ from . import __version__, costs, denials, machine, roles, tailnet
 from .config import (MIN_WATCH_INTERVAL, Config, ConfigError, Paths, check_claude_extra_args, check_escalate_paths,
                      check_forbidden_paths, check_watch_interval, find_repo, load)
 from .roles import ROLES
-from .sandbox import Sandbox, find_browser, python_reads
+from .sandbox import Sandbox
 
 if TYPE_CHECKING:
     from .store import Store
@@ -299,8 +299,10 @@ def cmd_serve(args: argparse.Namespace) -> int:
             print("  no repositories yet: run `factory init` or `factory add` in one")
         for r in listed:
             try:
-                usable(r)
+                config = usable(r)
                 print(f"  serving {r.name} ({r.path})")
+                if (status := Sandbox(config).browser_status()) and status.warning:
+                    print(f"  warning: {r.name}: {status.message}")
             except ConfigError as e:
                 print(f"factory: {r.name} can't be served: {e}", file=sys.stderr)
         if args.watch == "0":
@@ -541,14 +543,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             unknown = [r for r in sandbox.loopback if r not in ROLES and not r.startswith("reviewer-")]
             check("[sandbox] loopback roles", not unknown, f"unknown: {', '.join(unknown)}" if unknown else
                   ", ".join(sandbox.loopback))
-            browser = find_browser(sandbox.browser_setting)
-            _, unsafe = python_reads()
             print(f"note  [sandbox] loopback: {', '.join(sandbox.loopback)} can reach every service on this machine's "
                   "loopback, this factory's own server included")
-            print(f"note  no headless browser for those roles: {unsafe}; they get the ports only" if browser and unsafe
-                  else f"note  headless browser for those roles: {browser}" if browser else
-                  "note  no headless browser for those roles: none found ([sandbox] browser, or "
-                  "`npx playwright install chromium`); they get the ports only")
+            status = sandbox.browser_status()
+            print(f"warn  {status.message}" if status.warning else f"note  {status.message}")
     else:
         print("note  [sandbox] is off: agents run with your full privileges")
     return 0 if ok else 1
