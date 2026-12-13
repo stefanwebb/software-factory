@@ -140,6 +140,12 @@ The bar under the top bar holds the
 [dependency graph](#graph), the [pipeline](#pipeline), [usage](#usage), the [tests](#tests) and the
 [Feedback](#feedback) view. The current tab is underlined. The tabs are hidden on the job view.
 
+When the shown repository lists roles in [`[sandbox] loopback`](/guides/local-apps) but they get no headless
+browser, a yellow banner under that bar says so on every one of its views (not in Settings): which roles, why (none
+was found, or the factory's own Python is in your home folder) and how to fix it. It is the same text
+`factory serve` and `factory doctor` print. It belongs to that repository, so switching to another hides it, and it
+goes once the server is restarted with a browser it can use.
+
 ### Board
 
 Five columns, left to right in the order work moves. Each scrolls separately
