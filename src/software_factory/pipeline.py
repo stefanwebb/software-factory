@@ -68,10 +68,11 @@ def describe(config: Config) -> dict[str, Any]:
         steps.append(step("approved", "wait", "approved", "Approved", label_name=labels["approved"]))
     steps += [
         step("merging", "end", "merging", "Merging", merge_method=config["merge_method"],
-             merge_attempts=MERGE_ATTEMPTS, ci_required=ci["required"], ci_timeout=ci["timeout"],
+             merge_attempts=MERGE_ATTEMPTS, ci_required=ci["required"], ci_timeout=ci["timeout"], ci_reruns=ci["reruns"],
              fix_attempts=fixes, role="merger", model=config.model("merger")),
         step("merged", "end", "merged", "Merged"),
         step("needs-info", "wait", "needs-info", "Needs info", label_name=labels["needs_info"]),
+        step("on-hold", "wait", "on-hold", "On hold", depends="Depends on #N"),
         step("needs-human", "wait", "needs-human", "Needs human", label_name=labels["needs_human"]),
         step("rejected", "end", "rejected", "Rejected"),
     ]
@@ -85,6 +86,8 @@ def describe(config: Config) -> dict[str, Any]:
         edge("intake", "needs-info", "exit", "NEEDS-INFO"),
         edge("intake", "rejected", "exit", "REJECT"),
         edge("needs-info", "intake", "loop", "author replied"),
+        edge("intake", "on-hold", "exit", "WAIT"),
+        edge("on-hold", "intake", "loop", "dependency merged"),
         edge("spec", "build", "next", "spec.md"),
         edge("build", "review", "next", "committed, pushed"),
         edge("build", "needs-human", "exit", "BLOCKED"),

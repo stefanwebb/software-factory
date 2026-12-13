@@ -91,30 +91,70 @@ agent's prompt:
 <job folder>/sandbox/browser --virtual-time-budget=3000 --dump-dom <url>
 ```
 
+To interact with a page, `run` drives one browser session through a few
+steps, in order:
+
+```bash
+<job folder>/sandbox/browser run [--wait=<seconds>] [--window-size=<W>,<H>] <step> [<step> ...]
+
+# For example: open a dialog, fill in a field, save, and look at the result.
+<job folder>/sandbox/browser run goto http://127.0.0.1:5570/ wait '#new' click '#new' \
+  type '#title' 'A title' press Enter screenshot $TMPDIR/after.png dom
+```
+
+| Step | What it does |
+|---|---|
+| `goto <url>` | Navigates, and goes on as soon as the page has started loading. It never waits for the page to finish, so use `wait` for anything that renders later. |
+| `wait <selector>` | Waits until an element matches the CSS selector. |
+| `click <selector>` | Waits for the element, scrolls it into view and clicks its centre with real mouse events. |
+| `type <selector> <text>` | Waits for the element, focuses it and types the text at the caret (it doesn't clear the field first). |
+| `press <key>` | Presses a key in the focused element: `Enter`, `Tab`, `Escape`, `Backspace`, `Delete`, `Space`, the arrows (`ArrowUp` …), `Home`, `End`, or one printable character. |
+| `screenshot <path>` | Saves a PNG of the viewport. |
+| `dom` | Prints the page's DOM. |
+| `text <selector>` | Waits for the element and prints its text. |
+
+`--wait` is how long each waiting step waits, in seconds (default 10, at most
+60); `--window-size` sets the viewport (default 1280,900). `run` exits 0
+when every step passed; 1 when a step failed, with
+`browser run: step <n> (<step> <args>) failed: <reason>` on stderr; and 2 for
+a mistake in the command, before any browser starts. What earlier steps
+printed stays printed.
+
 The script starts Chromium as one process inside the agent's own sandbox.
 Chromium's usual helper processes can't start there, which is why a normal
-Chrome or a Playwright test run won't work in the sandbox and this does.
+Chrome or a Playwright test run won't work in the sandbox and this does. For
+`run`, a small Python script copied next to the browser script starts
+Chromium and talks to it over a pipe with the DevTools protocol, using the
+factory's own Python and no extra packages.
 [Local ports](/security/sandbox#local-ports) has the details.
 
 ### Limits
 
-- **It loads a URL and reports.** It can't click or type. To check
-  what happens after an interaction, the agent has to reach that state by
-  URL, or read the code.
+- **A few steps, not a test framework.** `run` can't hover, drag, upload a
+  file or use several tabs or windows. To check those, the agent reads the
+  code.
 - **`--dump-dom` never finishes on a page that keeps a connection open**, such
-  as an event stream or a websocket. Use the screenshot for those pages.
-- **Each call is killed after 60 seconds.**
+  as an event stream or a websocket. `run goto <url> wait '<selector>' dom`
+  returns the DOM of such a page.
+- **Each call is killed after 60 seconds**, a whole `run` included.
 - **Local pages only.** The browser reaches what the agent's sandbox reaches:
   pages served from this machine, not the internet, and not your home folder.
 - **No browser, ports only.** When no browser is found, the listed roles
   still get local ports (a dev server and `curl` work) but no script and no
-  browser commands in their prompt.
+  browser commands in their prompt. The same happens when the factory's own
+  Python is installed straight into your home folder or a folder directly in
+  it, such as `~/.local`: `run` needs to read that Python inside the
+  sandbox, and that would open too much. `factory doctor` says which.
 - **The sandbox must be on.** With `[sandbox] enabled = false` the factory
   writes no browser script.
 
 What was checked, on macOS with `srt` 0.0.83: a listed role binding a port,
 loading a page from its own dev server, taking a screenshot, and failing to
-reach the internet or the home folder through the browser. Linux hasn't been
+reach the internet or the home folder through the browser. For `run`: one
+command clicking a button, typing in a field, saving a screenshot and printing
+the DOM that shows both; the DOM of a page with an open event stream within
+20 seconds; a missing element failing with the step's number; and neither the
+internet nor the home folder reachable through `run goto`. Linux hasn't been
 checked.
 
 A change whose page nobody loaded can still be approved. The approver is told

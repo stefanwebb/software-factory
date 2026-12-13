@@ -125,10 +125,21 @@ The merge step waits for them on the commit it is about to merge. See
   seconds have gone by, to give every check time to appear. There is no delay
   when the commit was already on GitHub from the build round.
 </ParamField>
+<ParamField path="reruns" type="integer" default="1">
+  When the checks fail at the merge step, how many times the factory re-runs
+  the failed GitHub Actions jobs on the same commit (`gh run rerun <id>
+  --failed`) and waits again, before the failure counts as real and goes to
+  the merger (or to `needs-human` when the merger is off). A flaky test or a
+  runner that lost its network then costs a re-run, not a merger run. The
+  count is per head commit: a merger fix or a newly merged base gets its own
+  re-runs, and they don't use up `[merge] fix_attempts`. If any failed check
+  isn't an Actions job (a commit status from another service), nothing is
+  re-run. `0` turns re-runs off.
+</ParamField>
 
 `required` must be `true` or `false`, `poll`, `timeout`, `none_after` and
-`settle` a number of seconds, 0 or more, and `wait_for` a list of non-empty
-strings. Anything else fails `factory doctor` (`FAIL  [ci] / [merge]`) and
+`settle` a number of seconds, 0 or more, `wait_for` a list of non-empty
+strings, and `reruns` a whole number, 0 or more. Anything else fails `factory doctor` (`FAIL  [ci] / [merge]`) and
 stops the job with an error when it reaches the merge step.
 
 ## [merge]
@@ -327,7 +338,8 @@ interval = 0          # seconds; 0 is off, otherwise at least 30
 With a non-zero interval, `factory serve` checks the queue as soon as it
 starts and then `interval` seconds after each check finishes. Each check does
 what **Run queue** does: it refreshes the queue, marks jobs whose PR was merged
-on GitHub, sends `needs-info` jobs whose author replied back to intake, and
+on GitHub, sends `needs-info` jobs whose author replied back to intake, does
+the same for `on-hold` jobs whose dependencies have merged, and
 starts new jobs up to `concurrency`. It never retries a job that stopped with
 an error, or one marked interrupted by a restart: press **Resume** (or Run
 queue) for that. A check that fails, for example with no network, shows a

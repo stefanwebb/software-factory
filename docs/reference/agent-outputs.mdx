@@ -12,7 +12,10 @@ human can skim. They appear in the UI, in the files and in the PR.
 
 ## intake → intake.md
 
-<ResponseField name="decision" type='"ACCEPT" | "NEEDS-INFO" | "REJECT"' required />
+<ResponseField name="decision" type='"ACCEPT" | "WAIT" | "NEEDS-INFO" | "REJECT"' required>
+  WAIT puts the job [on hold](/concepts/pipeline#on-hold-intake-found-a-dependency) until the issues in
+  `waits_for` have merged. NEEDS-INFO is a last resort: see `assumptions`.
+</ResponseField>
 <ResponseField name="risk" type='"low" | "medium" | "high"' required>
   Picks the code reviewer's model from `[routing]`.
 </ResponseField>
@@ -26,12 +29,25 @@ human can skim. They appear in the UI, in the files and in the PR.
 <ResponseField name="scope" type="string" required>
   For ACCEPT, the brief the spec writer follows. Otherwise empty.
 </ResponseField>
+<ResponseField name="assumptions" type="string[]" required>
+  For ACCEPT, each open question intake settled itself instead of asking, one line each: the question, the
+  answer it chose and why. Empty when there was none.
+</ResponseField>
+<ResponseField name="waits_for" type="number[]" required>
+  For WAIT, the numbers of the issues whose unmerged work this one builds on. Issue numbers, not pull request
+  numbers. Otherwise empty.
+</ResponseField>
 <ResponseField name="why" type="string" required>
   Two or three sentences on the decision, citing the code.
 </ResponseField>
 <ResponseField name="questions" type="string[]" required>
   For NEEDS-INFO, the fewest questions that unblock the work. Otherwise empty.
 </ResponseField>
+
+`intake.md` starts with `DECISION:`, `RISK:`, `SURFACES:` and `RESCOPED:` lines. Then come `## Summary`;
+for an ACCEPT, `## Scope` and, when intake recorded any, `## Assumptions`; for a WAIT, `## Waits for`;
+`## Why`; and for a NEEDS-INFO, `## Questions`. Everything below the header lines is also what the factory
+posts on the issue, in a comment that starts with `### Factory intake: <decision>`.
 
 ## spec-writer → spec.md
 

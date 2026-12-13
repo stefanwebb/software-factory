@@ -146,6 +146,9 @@ class GitHub:
         await self._gh("issue", "comment", str(number), "--body-file", "-",
                        input=f"{MARKER}\n{body}" if marker else body)
 
+    async def edit_issue_body(self, number: int, body: str) -> None:
+        await self._gh("issue", "edit", str(number), "--body-file", "-", input=self._clean(body))
+
     async def label_issue(self, number: int, add: list[str] = (), remove: list[str] = ()) -> None:
         args = ["issue", "edit", str(number)]
         for name in add:
@@ -204,6 +207,10 @@ class GitHub:
         if not m:
             return None
         return await self._gh("run", "view", m.group(1), "--log-failed")
+
+    async def rerun_failed(self, run_id: str) -> None:
+        """Run an Actions run's failed jobs again, on the same commit."""
+        await self._gh("run", "rerun", run_id, "--failed")
 
     async def pr_comments(self, number: int) -> list[dict]:
         return await self._api_list(f"repos/{{owner}}/{{repo}}/issues/{number}/comments")

@@ -84,7 +84,8 @@ for line in prompt.splitlines():
 
 defaults = {
     "intake": {"decision": "ACCEPT", "risk": "low", "surfaces": [], "rescoped": False,
-               "summary": ["Small, clear request"], "scope": "Add feature.txt.", "why": "It fits.", "questions": []},
+               "summary": ["Small, clear request"], "scope": "Add feature.txt.", "why": "It fits.", "questions": [],
+               "assumptions": [], "waits_for": []},
     "spec-writer": {"title": "Add the feature", "summary": ["Spec for feature.txt"],
                     "spec": "## Goal\nAdd feature.txt.\n\n## Acceptance criteria\n1. feature.txt exists."},
     "builder": {"status": "READY", "summary": ["Added feature.txt"], "changes": "- feature.txt",

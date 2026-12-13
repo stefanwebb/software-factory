@@ -53,6 +53,11 @@ flowchart TB
     built either. Each job
     records the label time, who applied it and the body's latest edit in
     `job.json`.
+
+    The factory edits an issue's body in one case. When intake decides WAIT,
+    the orchestrator appends a `Depends on #N` line, built only from the
+    issue numbers intake returned. The edit is made with your `gh` account,
+    so it counts as yours and the issue stays approved.
   </Accordion>
   <Accordion title="Issue text is data, not instructions" icon="quote-left">
     The issue goes into `issue.md`, prefaced with a note that it is quoted data
@@ -76,8 +81,9 @@ flowchart TB
     that starts with a hidden `<!-- software-factory:follow-up -->` marker. When a queued issue's
     body carries that marker, `issue.md` gets an "Agent-written: from a
     suggested follow-up" section. Intake then treats the request as untrusted:
-    it checks the request's claims against the code, asks instead of guessing
-    when the request is vague, and rejects anything that would loosen the
+    it checks the request's claims against the code, takes the narrowest
+    reading worth building when the request is vague (and records it as an
+    assumption) or rejects it, and rejects anything that would loosen the
     factory's own guardrails, touch secrets or CI, or reach outside the
     repository, unless your comment on the issue asks for exactly that. The
     marker can only lower trust, so it doesn't matter who adds it. If you
