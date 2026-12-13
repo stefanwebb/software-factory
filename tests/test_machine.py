@@ -6,13 +6,14 @@ import asyncio
 import json
 import re
 import subprocess
+import tomllib
 from importlib import resources
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import CONFIG, FAKE_BIN, settle
+from conftest import CONFIG, FAKE_BIN, TOKEN, settle
 from software_factory import cli, machine, notify, server
 from software_factory.config import ConfigError
 from software_factory.hub import Hub
@@ -114,6 +115,12 @@ def test_serve_lists_the_repository_it_starts_in(sandbox, monkeypatch, capsys):
     assert cli.main(["serve", "--port", "8799"]) == 0
     assert "already running" in capsys.readouterr().out
     assert asked == [(8799, "/api/repos/sync", True)] and len(started) == 1
+
+    # The Settings view says which setting a flag overrides.
+    assert app.state.flags == {"host": None, "port": 8799}
+    with TestClient(app, base_url="http://localhost:8799") as client:
+        server_settings = client.get("/api/settings").json()["settings"]["server"]
+    assert server_settings["port"]["flag"] == 8799 and server_settings["host"]["flag"] is None
 
 
 def test_nothing_answers_as_a_factory_on_a_closed_port():
@@ -220,6 +227,159 @@ async def test_a_notifying_page_is_counted_while_it_is_connected(sandbox, monkey
     assert hub.pages == 0 and not hub.bus._subs
 
 
+# ---- settings view -------------------------------------------------------------------
+
+LOCAL = {"base_url": "http://localhost:8765", "client": ("127.0.0.1", 50000)}  # a request from this computer
+
+
+def test_settings_writer_keeps_unknown_tables(machine_home):
+    config = machine_home / "config.toml"
+    config.write_text(
+        '# my settings\n'
+        '[server]\nport = 1  # for tests\nhost = "127.0.0.1"\nproxy = "kept"\n\n'
+        '[tailnet]\nname = "box"\nwhen = 2026-01-02T03:04:05Z\n'
+        'quote = "she said \\"hi\\"\\nline two, naïve ☃ \\\\ \\u0001"\nweights = [1.5, inf, -2]\n'
+        'inline = {a = 1, "b c" = [true, {d = "e"}]}\n\n'
+        '[a.b]\nc = 3\n\n[[arr]]\nx = 1\n[arr.sub]\ny = 2\n\n[[arr]]\nx = 2\n')
+    before = tomllib.loads(config.read_text())
+    assert machine.save_settings({"port": 9000})["server"]["port"] == 9000
+    written = config.read_text()
+    after = tomllib.loads(written)
+    before["server"]["port"] = 9000
+    assert after == before and list(after) == ["server", "tailnet", "a", "arr"]
+    assert "#" not in written  # comments aren't kept
+
+    # Tables that aren't there yet are added at the end.
+    machine.save_settings({"native": False})
+    assert list(tomllib.loads(config.read_text())) == ["server", "tailnet", "a", "arr", "notify"]
+    assert machine.settings()["notify"]["native"] is False
+
+
+def test_bad_settings_are_refused_and_nothing_is_written(sandbox, machine_home):
+    config = machine_home / "config.toml"
+    app = create_app(sandbox.factory())
+    with TestClient(app, **LOCAL) as client:
+        for body in ({"port": 0}, {"port": 65536}, {"port": "8765"}, {"port": True}, {"host": ""}, {"host": "a b"},
+                     {"native": "yes"}, {"colour": 1}, {}, {"port": 9000, "bogus": 1}, [1]):
+            before, mtime = config.read_bytes(), config.stat().st_mtime_ns
+            r = client.post("/api/settings", json=body)
+            assert r.status_code == 409, body
+            assert config.read_bytes() == before and config.stat().st_mtime_ns == mtime, body
+            named = [k for k in ("port", "host", "native", "colour", "bogus") if k in body] if isinstance(body, dict) else []
+            assert all(k in r.json()["error"] for k in named[-1:]), (body, r.json())
+        assert client.post("/api/settings", json={"port": 9000, "host": "::1"}).status_code == 200
+        assert machine.settings()["server"] == {"host": "::1", "port": 9000}
+
+
+def test_settings_refuse_to_overwrite_a_broken_file(sandbox, machine_home):
+    config = machine_home / "config.toml"
+    config.write_text("[server\nport = ")
+    before = config.read_bytes()
+    app = create_app(sandbox.factory())
+    with TestClient(app, **LOCAL) as client:
+        r = client.post("/api/settings", json={"port": 9000})
+        assert r.status_code == 409 and "config.toml" in r.json()["error"]
+        assert client.get("/api/settings").status_code == 409
+    assert config.read_bytes() == before
+
+
+def test_settings_and_repos_are_written_only_from_this_machine(sandbox, machine_home):
+    config, listed = machine_home / "config.toml", machine_home / "repos.json"
+    app = create_app(sandbox.factory())
+    app.state.allow_remote = True
+    writes = [("/api/settings", {"port": 9000}), ("/api/repos", {"path": str(sandbox.repo)}),
+              ("/api/repos/remove", {"name": "repo"})]
+    machine.add(sandbox.repo)
+    files = (config.read_bytes(), listed.read_bytes())
+    for base_url, peer in (("http://192.168.1.5:8765", "127.0.0.1"), ("http://localhost:8765", "192.168.1.5"),
+                           ("http://localhost:8765", "testclient")):
+        with TestClient(app, base_url=base_url, client=(peer, 50000)) as client:
+            for path, body in writes:
+                r = client.post(path, json=body)
+                assert r.status_code == 403, (base_url, peer, path)
+                assert r.json() == {"error": "Settings can only be changed from the computer the factory server runs on."}
+            assert client.get("/api/settings").json()["writable"] is False  # but it may read them
+        assert (config.read_bytes(), listed.read_bytes()) == files
+    with TestClient(app, **LOCAL) as client:
+        assert client.get("/api/settings").json()["writable"] is True
+        assert client.post("/api/settings", json={"port": 9000}).status_code == 200
+    with TestClient(app, base_url="http://[::1]:8765", client=("::ffff:127.0.0.1", 50000)) as client:
+        assert client.post("/api/repos/remove", json={"name": "repo"}).status_code == 200
+    assert machine.repos() == []
+
+
+def test_settings_never_send_the_token(sandbox, machine_home):
+    (machine_home / "oauth-token").write_text(TOKEN)
+    app = create_app(sandbox.factory())
+    with TestClient(app, **LOCAL) as client:
+        shown = client.get("/api/settings")
+        assert shown.json()["token_saved"] is True and shown.json()["home"] == str(machine_home)
+        bodies = [shown, client.post("/api/settings", json={"native": True}),
+                  client.post("/api/repos", json={"path": str(sandbox.repo)}), client.get("/api/state")]
+        assert all(r.status_code == 200 for r in bodies)
+        assert not any(TOKEN in r.text for r in bodies)
+        (machine_home / "oauth-token").unlink()
+        assert client.get("/api/settings").json()["token_saved"] is False
+
+
+def test_repositories_are_added_and_removed_from_the_page(sandbox, tmp_path, machine_home, fakes, monkeypatch):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    listed = machine_home / "repos.json"
+    with TestClient(create_app(Hub()), **LOCAL) as client:
+        r = client.post("/api/repos", json={"path": str(sandbox.repo)})
+        assert r.status_code == 200 and (r.json()["name"], r.json()["added"]) == ("repo", True)
+        [entry] = r.json()["repos"]
+        assert entry["name"] == "repo" and entry["state"] is not None and entry["error"] is None
+        r = client.post("/api/repos", json={"path": str(sandbox.repo)})
+        assert r.status_code == 200 and r.json()["added"] is False
+
+        bare = tmp_path / "bare"
+        bare.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=bare, check=True)
+        with pytest.raises(ConfigError) as refused:
+            machine.add(bare)
+        before = listed.read_bytes()
+        for path, error in (("repo", "isn't an absolute path"), (str(tmp_path / "missing"), "isn't a folder"),
+                            (str(bare), str(refused.value)), ("  ", "give the repository's path")):
+            r = client.post("/api/repos", json={"path": path})
+            assert r.status_code == 409 and error in r.json()["error"], path
+        assert "factory init" in str(refused.value) and listed.read_bytes() == before
+
+        for name in ("nope", str(sandbox.repo)):  # only a name on the list will do, never a path
+            r = client.post("/api/repos/remove", json={"name": name})
+            assert r.status_code == 404 and "no repository named" in r.json()["error"]
+        r = client.post("/api/repos/remove", json={"name": "repo"})
+        assert r.status_code == 200 and r.json()["repos"] == [] and r.json()["name"] == "repo"
+        assert machine.repos() == [] and (sandbox.repo / "factory" / "config.toml").exists()
+
+
+def test_removing_a_repository_with_running_jobs_waits(sandbox, machine_home, fakes):
+    machine.add(sandbox.repo)
+    hub = Hub()
+    with TestClient(create_app(hub), **LOCAL) as client:
+        factory = hub.get("repo")
+        factory.tasks["fake-job"] = object()
+        try:
+            r = client.post("/api/repos/remove", json={"name": "repo"})
+        finally:
+            factory.tasks.pop("fake-job")
+        assert r.status_code == 200
+        [entry] = r.json()["repos"]
+        assert entry["name"] == "repo" and "still has jobs running" in entry["error"]
+        assert machine.repos() == []
+
+
+def test_native_notifications_follow_the_setting_at_once(sandbox, machine_home):
+    hub = Hub.of(sandbox.factory())
+    with TestClient(create_app(hub), **LOCAL) as client:
+        assert hub.notifier.enabled is True
+        r = client.post("/api/settings", json={"native": False})
+        assert r.status_code == 200 and r.json()["settings"]["notify"]["native"] == {
+            "value": False, "default": True, "flag": None}
+        assert hub.notifier.enabled is False
+        assert r.json()["settings"]["server"]["port"] == {"value": 1, "default": 8765, "flag": None}
+
+
 # ---- installable ---------------------------------------------------------------------
 
 
@@ -256,7 +416,8 @@ def test_the_page_can_be_installed_as_an_app(sandbox):
 def test_page_keeps_every_view_and_call_inside_a_repository():
     js = STATIC.joinpath("app.js").read_text()
     # Calls about jobs, issues, follow-ups and the queue go through repoPath(); only the machine's routes are spelled out.
-    assert set(re.findall(r'[`"](/api/[a-z/]*)', js)) == {"/api/repos/", "/api/repos/sync", "/api/events"}
+    assert set(re.findall(r'[`"](/api/[a-z/]*)', js)) == {
+        "/api/repos/", "/api/repos/sync", "/api/events", "/api/repos", "/api/repos/remove", "/api/settings"}
     # The dependency graph is a view of one repository, like its board, its jobs and its denials.
     assert r"(?:\/(job)\/([^/]+)|\/(graph|denials))?$/" in js
     assert "S.deps = r ? r.deps : NO_DEPS;" in js
@@ -266,6 +427,9 @@ def test_page_keeps_every_view_and_call_inside_a_repository():
     bar = index[index.index('<div class="subbar"'):]
     bar = bar[:bar.index("</div>")]
     assert 'id="repos"' in bar and 'data-view="board"' in bar and 'data-view="graph"' in bar
+    # The machine's Settings view is opened from the top bar, not from among one repository's views.
+    top = index[index.index('<header class="topbar"'):index.index("</header>")]
+    assert 'href="#/settings"' in top and "#/settings" not in bar
 
 
 def test_page_script_registers_the_worker_and_notifies():
