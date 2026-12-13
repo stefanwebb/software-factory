@@ -647,6 +647,54 @@ def test_graph_layout_columns_and_strip():
     assert two["y"] > one["y"] + one["h"] and tall["height"] > two["y"] + two["h"]
 
 
+def test_graph_layout_follows_a_rank():
+    import shutil
+    from importlib import resources
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    edges = "[{issue: 4, requires: 1}, {issue: 5, requires: 1}, {issue: 6, requires: 1}]"
+    with resources.as_file(resources.files("software_factory").joinpath("static/graph.js")) as path:
+        script = (f"const {{ graphLayout }} = require({json.dumps(str(path))});"
+                  "console.log(JSON.stringify(["
+                  f"graphLayout([1, 4, 5, 6, 7, 8, 9], {edges}, {{}}, {{6: 0, 4: 1, 9: 2, 8: 3}}),"
+                  f"graphLayout([1, 4, 5, 6, 7, 8, 9], {edges}),"
+                  "]));")
+        out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout
+    ranked, plain = json.loads(out)
+    assert ranked["columns"] == [[1], [6, 4, 5]] and ranked["strip"] == [9, 8, 7]
+    assert plain["columns"] == [[1], [4, 5, 6]] and plain["strip"] == [7, 8, 9]
+
+
+def test_app_js_reorders_the_queue():
+    from importlib import resources
+    static = resources.files("software_factory").joinpath("static")
+    js = static.joinpath("app.js").read_text()
+
+    def body(name: str) -> str:
+        start = js.index(f"function {name}(")
+        return js[start:js.index("\n}\n", start)]
+
+    assert "/queue/order" in js and "innerHTML" not in js
+    assert "pointerdown" in js and "setPointerCapture" in js and "pointercancel" in js
+    assert "draggable" not in js and "dragstart" not in js
+    assert '"Move up"' in js and '"Move down"' in js and "Move #${n} up" in js and "Drag #${n} to reorder" in js
+    assert '"queue-reset"' in js and '{ order: [] }' in body("resetQueueOrder")
+    assert '$("queue-live").textContent' in js
+    move = body("moveQueue")
+    assert "r.issues = before" in move and "toast(e.message)" in move and "order restored" in move
+    card = body("issueCard")
+    assert "reorder" in card and "drag-handle" in card
+    assert "{ reorder: true }" in body("renderKanban")
+    rail = body("renderRail")
+    assert "cardsFor(key, items)" in rail and "reorder" not in rail
+    assert "blocked issues wait their turn" in js
+    html = static.joinpath("index.html").read_text()
+    assert '<div id="queue-live" class="visually-hidden" aria-live="polite"></div>' in html
+    css = static.joinpath("app.css").read_text()
+    assert ".visually-hidden" in css and "touch-action: none" in css
+
+
 def test_redact_data():
     from software_factory.sandbox import redact, redact_data
     secret = "s3cret-token-value"

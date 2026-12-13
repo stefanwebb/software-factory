@@ -9,8 +9,9 @@ const GRAPH_GAP_Y = 20;
 const GRAPH_PAD = 16;
 
 // nodes: issue numbers; edges: [{issue, requires}], drawn from `requires` to `issue`;
-// heights: optional {[n]: px} for nodes taller than GRAPH_NODE_H. Each column stacks its own nodes.
-function graphLayout(nodes, edges, heights = {}) {
+// heights: optional {[n]: px} for nodes taller than GRAPH_NODE_H. Each column stacks its own nodes;
+// rank: optional {[n]: index}: within a column and the strip, ranked nodes come first in rank order, then the rest by number.
+function graphLayout(nodes, edges, heights = {}, rank = {}) {
   const prereqs = new Map();
   const linked = new Set();
   for (const e of edges) {
@@ -34,9 +35,10 @@ function graphLayout(nodes, edges, heights = {}) {
     return d;
   };
 
-  const byNumber = (a, b) => a - b;
+  const ranked = (n) => Object.hasOwn(rank, n);
+  const byRank = (a, b) => (ranked(a) && ranked(b) ? rank[a] - rank[b] : ranked(a) ? -1 : ranked(b) ? 1 : a - b);
   const columns = [];
-  for (const n of [...linked].sort(byNumber)) {
+  for (const n of [...linked].sort(byRank)) {
     const d = depthOf(n);
     while (columns.length <= d) columns.push([]);
     columns[d].push(n);
@@ -54,7 +56,7 @@ function graphLayout(nodes, edges, heights = {}) {
   });
   return {
     columns,
-    strip: [...all].filter((n) => !linked.has(n)).sort(byNumber),
+    strip: [...all].filter((n) => !linked.has(n)).sort(byRank),
     positions,
     width: columns.length ? 2 * GRAPH_PAD + columns.length * GRAPH_NODE_W + (columns.length - 1) * GRAPH_GAP_X : 0,
     height: columns.length ? bottom + GRAPH_PAD : 0,
