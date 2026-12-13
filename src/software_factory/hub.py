@@ -72,7 +72,8 @@ class Hub:
         self._announcements: list[Event] | None = []  # notices announced before start(), published by it
         self._announcing = threading.Lock()
         # `factory serve --tailnet`: {"state": "pending", "lines": [...]}, {"state": "shared", "url": ...} or
-        # {"state": "stopped", "reason": ...}; None without --tailnet
+        # {"state": "stopped", "reason": ...} or {"state": "refused", "reason": ...} (Funnel was on once Tailscale
+        # listed the port); None without --tailnet
         self.tailnet: dict | None = None
 
     @classmethod
