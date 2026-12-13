@@ -135,7 +135,7 @@ Each run's exact profile is in `factory/jobs/<job>/sandbox/<run>.json`.
   </Accordion>
   <Accordion title="A needs-info job never restarts">
     It restarts when you **Answer** in the UI, or when the issue's author replies
-    on GitHub and you then press **Run queue**. Replies from other people don't count:
+    on GitHub while **Auto-refresh** is on (its next check notices). Replies from other people don't count:
     only the author's and yours are trusted.
   </Accordion>
   <Accordion title="An issue sits in the queue marked “On hold”">
@@ -143,8 +143,8 @@ Each run's exact profile is in `factory/jobs/<job>/sandbox/<run>.json`.
     decided WAIT instead of asking anyone. The factory added a `Depends on #N`
     line to the issue's description, posted a `### Factory intake: WAIT`
     comment that says why, and put the job on hold. Nothing is wrong and the
-    job holds no slot. It starts again by itself on the next **Run queue**,
-    watch check or freed slot after everything it depends on has merged.
+    job holds no slot. It starts again by itself on Auto-refresh's next check
+    after everything it depends on has merged.
 
     If it stays there, look at the chips on its card:
 
@@ -153,8 +153,8 @@ Each run's exact profile is in `factory/jobs/<job>/sandbox/<run>.json`.
       labelled `factory`, was rejected, or was closed without a merged pull
       request, it won't merge by itself, and the held issue waits until you
       act.
-    - No chips, and watch mode is off: press **Run queue**. A merge on GitHub
-      doesn't start the queue by itself.
+    - No chips, and Auto-refresh is off: turn it on. While it is off, a
+      merge on GitHub doesn't start the queue by itself.
 
     To build it without waiting, press **Run** on the card and confirm, or
     open the job (the **Intake's decision** link) and press **Run now, without

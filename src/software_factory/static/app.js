@@ -277,7 +277,7 @@ function renderBlank() {
 function loadQueue(always) {
   const r = S.repos[S.repo];
   if (!r || !r.state || r.queueLoad === "loading") return;
-  if (always || (!r.state.issues_at && r.queueLoad === "idle")) act($("refresh"), refreshQueue);
+  if (always || (!r.state.issues_at && r.queueLoad === "idle")) refreshQueue().catch((e) => toast(e.message));
 }
 
 // ---- notifications --------------------------------------------------------------
@@ -456,30 +456,33 @@ function callToAction(job) {
 
 function renderStats() {
   const st = S.state;
-  $("refresh").disabled = $("run-queue").disabled = !st;
+  renderAuto();
   if (!st) {
     fill($("stats"));
     return;
   }
   const jobs = Object.values(S.jobs);
-  const slots = jobs.filter(holdsSlot).length;
-  const waiting = jobs.filter((j) => bucket(j) === "waiting").length;
   const total = jobs.reduce((a, j) => a + j.totals.cost_usd, 0);
   const tok = jobs.reduce((a, j) => a + tokens(j.totals), 0);
   fill($("stats"),
-    h("div", { class: "stat" }, h("b", {}, `${slots}/${st.config.concurrency}`), h("span", {}, "slots", h("span", { class: "long" }, " in use"))),
-    h("div", { class: `stat${waiting ? " attention" : ""}` }, h("b", {}, waiting),
-      h("span", {}, "waiting", h("span", { class: "long" }, " on you"))),
-    h("div", { class: "stat" }, h("b", {}, fmtN(tok)), h("span", {}, "tokens")),
+    h("div", { class: "stat tokens" }, h("b", {}, fmtN(tok)), h("span", {}, "tokens")),
     h("div", { class: "stat" }, h("b", {}, fmtUSD(total)), h("span", {}, "API-equivalent")),
-    st.config.watch > 0
-      ? h("div", { class: "stat" }, h("b", {}, `every ${st.config.watch}s`),
-          h("span", {}, st.issues_at ? `watching · checked ${new Date(st.issues_at).toLocaleTimeString()}` : "watching"))
+    st.auto && st.auto.on
+      ? h("div", { class: "stat" }, h("b", {}, `every ${st.auto.interval}s`),
+          h("span", {}, st.auto.checked_at ? `checked ${new Date(st.auto.checked_at).toLocaleTimeString()}` : "waiting for first check"))
       : null,
   );
-  const btn = $("run-queue");
-  btn.classList.toggle("draining", !!st.draining);
-  const label = st.draining ? "Draining the queue" : "Run queue";
+}
+
+// The Auto-refresh toggle: disabled until the shown repository's state has loaded.
+function renderAuto() {
+  const btn = $("auto-refresh");
+  const auto = S.state && S.state.auto;
+  const on = !!(auto && auto.on);
+  btn.disabled = !auto || btn.classList.contains("busy");
+  btn.classList.toggle("on", on);
+  btn.setAttribute("aria-pressed", String(on));
+  const label = on ? "Auto-refresh on: click to turn off" : "Auto-refresh off: click to turn on";
   btn.setAttribute("aria-label", label);
   btn.title = label;
 }
@@ -663,7 +666,7 @@ function dragQueue(e, number) {
 // What an empty Queue says: it depends on whether the issues have been read from GitHub yet.
 function queueEmpty() {
   if (S.state && S.state.issues_at) return "No new issues.";
-  return S.queueLoad === "failed" ? "Couldn't load issues. Press Refresh queue to try again." : "Loading issues from GitHub…";
+  return S.queueLoad === "failed" ? "Couldn't load issues. Reload the page or turn on Auto-refresh to try again." : "Loading issues from GitHub…";
 }
 
 // ---- next steps ----
@@ -684,20 +687,28 @@ const fileFollowUp = (job, f) =>
 const jobLink = (job) => h("a", { class: "source", href: here(`/job/${encodeURIComponent(job.id)}`), title: job.title },
   `#${job.issue} · ${job.title}`);
 
-// One open follow-up an agent suggested: file it as a queued GitHub issue, open GitHub's pre-filled new-issue
-// page to edit before submitting (the card stays until it's filed or dismissed), or dismiss it.
+// A suggestion card's button icon: one stroked path on a 16x16 grid, in the top bar's line style.
+const cardIcon = (d) => svg("svg", { viewBox: "0 0 16 16", "aria-hidden": "true" },
+  svg("path", { d, fill: "none", stroke: "currentColor", "stroke-width": "1.6", "stroke-linecap": "round",
+    "stroke-linejoin": "round" }));
+
+// One open follow-up an agent suggested: file it as a queued GitHub issue (check mark), open GitHub's pre-filled
+// new-issue page to edit before submitting (pencil; the card stays until it's filed or dismissed), or dismiss it
+// (cross).
 function suggestionCard({ job, f }) {
   return h("div", { class: "card suggestion" },
     h("div", { class: "title", title: f.title }, f.title),
     h("div", { class: "meta" }, h("span", { class: "pill" }, f.role), jobLink(job)),
     keptDetails(`${job.id}/${f.id}`, { class: "body" }, h("summary", {}, "Details"), h("div", { class: "text" }, f.body)),
     h("div", { class: "actions" },
-      h("button", { class: "small primary", onclick: (e) => act(e.currentTarget, () => fileFollowUp(job, f)) },
-        "File issue"),
-      h("button", { class: "small", title: "Open GitHub's new-issue page, pre-filled, to edit before submitting",
-        onclick: () => window.open(f.new_issue_url, "_blank", "noopener") }, "Open issue"),
-      h("button", { class: "small", onclick: (e) => act(e.currentTarget, () => setFollowUp(job, f, "dismissed")) },
-        "Dismiss")));
+      h("button", { class: "icon primary", "aria-label": "File issue",
+        title: "File issue: create it on GitHub and add it to the queue",
+        onclick: (e) => act(e.currentTarget, () => fileFollowUp(job, f)) }, cardIcon("M3 8.5l3.2 3.2L13 4.8")),
+      h("button", { class: "icon", "aria-label": "Open issue",
+        title: "Open issue: edit it on GitHub's new-issue page before submitting",
+        onclick: () => window.open(f.new_issue_url, "_blank", "noopener") }, cardIcon("M10.6 2.4l3 3L6 13H3v-3zM9 4l3 3")),
+      h("button", { class: "icon", "aria-label": "Dismiss", title: "Dismiss this suggestion",
+        onclick: (e) => act(e.currentTarget, () => setFollowUp(job, f, "dismissed")) }, cardIcon("M4 4l8 8M12 4l-8 8"))));
 }
 
 // The issue a follow-up was filed as: a link when its URL is GitHub's (https), otherwise plain text.
@@ -2099,8 +2110,8 @@ function onEvent(evt) {
     if (!shown) return;
     showRepo(r.name);
     renderBoard();
-  } else if (evt.type === "draining") {
-    r.state.draining = evt.draining;
+  } else if (evt.type === "auto") {
+    r.state.auto = evt.auto;
     if (shown) renderStats();
   }
 }
@@ -2128,9 +2139,9 @@ function connect() {
   S.es = es;
 }
 
-$("run-queue").addEventListener("click", (e) => act(e.currentTarget, async () => {
-  await api("POST", repoPath("/queue/run"));  // the event stream carries the new state
-  toast("Draining the queue.", "info");
+$("auto-refresh").addEventListener("click", (e) => act(e.currentTarget, async () => {
+  const on = !(S.state && S.state.auto && S.state.auto.on);
+  await api("POST", repoPath("/queue/auto"), { on });  // the event stream carries the new state
 }));
 
 async function refreshQueue() {
@@ -2152,8 +2163,6 @@ async function refreshQueue() {
     throw e;
   }
 }
-
-$("refresh").addEventListener("click", (e) => act(e.currentTarget, refreshQueue));
 
 $("bell").addEventListener("click", async () => {
   if (notifying()) {
