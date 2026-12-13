@@ -573,6 +573,12 @@ It runs `tailscale serve <port>` while the server is up and prints the address,
   from this computer either: Tailscale forwards requests from this machine, so the server can't tell a request
   from the tailnet from a local one. Use `factory add`, `factory remove` or edit
   `~/.software-factory/config.toml`.
+- `[server] tailnet_users` in `~/.software-factory/config.toml` limits the page to the listed Tailscale logins
+  (see [the machine's settings](/reference/configuration#the-machines-settings)). Any other login gets a 403 on
+  every path. Requests with no login (this computer, and tagged devices) are let through.
+- Each job records who ran, answered, sent feedback on, rejected, merged, cancelled or resumed it: the Tailscale
+  login, or "this computer" for a request without one. The job's header shows the latest, and its Activity tab
+  lists them all under Actions.
 - When the server stops, the `tailscale serve` it started stops too. If
   something already serves that port, it's left alone, now and on exit.
 - Because the address is HTTPS, installing the app and its notifications work
@@ -585,7 +591,8 @@ looks for `tailscale` in `FACTORY_TAILSCALE`, then on your `PATH`, then (on
 macOS) inside the Tailscale app.
 
 <Warning>
-  The page has no login of its own. Anyone your tailnet's access rules let
-  reach this machine can run, merge and reject jobs, and read the raw run logs.
+  The page has no login of its own. Unless `[server] tailnet_users` lists who may use it, anyone your tailnet's
+  access rules let reach this machine can run, merge and reject jobs, and read the raw run logs. Even with the
+  list, tagged devices (which have no user login) are let through.
   See [Known limits](/security/overview#known-limits).
 </Warning>
