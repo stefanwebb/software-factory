@@ -25,8 +25,9 @@ function pipelineLines(step) {
   if (step.id === "merging") {
     const reruns = step.ci_reruns === 1 ? "once" : `${step.ci_reruns} times`;
     return [`merge method: ${step.merge_method}`, "one PR at a time, base merged in",
-      step.ci_required ? `waits for the PR's checks (${step.ci_timeout}s)`
-        + (step.ci_reruns > 0 ? `, re-runs failed jobs ${reruns}` : "") : "PR checks not required",
+      step.ci_required ? `waits for the PR's checks (${step.ci_timeout}s)` : "PR checks not required",
+      // its own line: appended to the one above, it would be cut off at the box's width
+      ...(step.ci_required && step.ci_reruns > 0 ? [`re-runs failed jobs ${reruns}`] : []),
       step.fix_attempts ? `merger: ${step.model}, up to ${step.fix_attempts} fix${step.fix_attempts === 1 ? "" : "es"}` : "merger off"];
   }
   const lines = [];
