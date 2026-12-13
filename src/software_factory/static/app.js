@@ -1528,25 +1528,42 @@ async function renderPipeline() {
   }
   if (!current()) return;
   const layout = pipelineLayout(data.steps, data.groups, data.edges);
+  const els = new Map();  // step id -> its box, group id -> its frame: the ends an edge highlights
   const frames = data.groups.filter((g) => layout.units[g.id]).map((g) => {
     const pos = layout.units[g.id];
-    return h("div", { class: "pgroup", style: `left:${pos.x}px;top:${pos.y}px;width:${pos.w}px;height:${pos.h}px` },
+    const frame = h("div", { class: "pgroup", style: `left:${pos.x}px;top:${pos.y}px;width:${pos.w}px;height:${pos.h}px` },
       h("div", { class: "pgroup-title" }, g.label));
+    els.set(g.id, frame);
+    return frame;
   });
-  const boxes = data.steps.map((s) => pipelineBox(s, layout.members[s.id] || layout.units[s.id]));
+  const boxes = data.steps.map((s) => {
+    const box = pipelineBox(s, layout.members[s.id] || layout.units[s.id]);
+    els.set(s.id, box);
+    return box;
+  });
   const edges = data.edges.map((e, i) => {
     const p = layout.paths[i];
-    return svg("g", { class: `pedge ${e.kind}` },
-      svg("title", {}, e.label),
+    const text = pipelineEdgeName(e, data.steps, data.groups);
+    const ends = (on) => {
+      el.classList.toggle("hl", on);
+      for (const id of [e.from, e.to]) els.get(id)?.classList.toggle("hl", on);
+    };
+    const el = svg("g", {
+        class: `pedge ${e.kind}`, tabindex: "0", role: "img", "aria-label": text,
+        onmouseenter: () => ends(true), onmouseleave: () => ends(false), onfocus: () => ends(true), onblur: () => ends(false),
+      },
+      svg("title", {}, text),
+      svg("path", { class: "hit", d: p.d }),
       svg("path", { class: "line", d: p.d, "marker-end": `url(#pipe-arrow-${e.kind})` }),
       svg("text", { x: p.lx, y: p.ly, "text-anchor": p.anchor }, e.label));
+    return el;
   });
   const arrow = (kind) => svg("marker", { id: `pipe-arrow-${kind}`, class: kind, viewBox: "0 0 10 10", refX: "9", refY: "5",
     markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" }, svg("path", { d: "M0 0L10 5L0 10z" }));
   fill(el, h("div", { class: "pipeline-canvas", style: `width:${layout.width}px;height:${layout.height}px` },
     frames, boxes,
     svg("svg", { width: layout.width, height: layout.height },
-      svg("defs", {}, ["next", "loop", "exit"].map(arrow)), edges)));
+      svg("defs", {}, ["next", "loop", "exit", "hl"].map(arrow)), edges)));
 }
 
 // ---- tests ---------------------------------------------------------------------------

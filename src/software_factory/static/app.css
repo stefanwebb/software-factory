@@ -429,6 +429,15 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
 .pedge.exit text { fill: var(--warn); }
 #pipe-arrow-next path, #pipe-arrow-loop path { fill: var(--muted); }
 #pipe-arrow-exit path { fill: var(--warn); }
+.pedge { pointer-events: auto; cursor: help; outline: none; }
+.pedge .hit { fill: none; stroke: transparent; stroke-width: 12px; pointer-events: stroke; }
+.pedge.hl .line, .pedge.exit.hl .line { stroke: var(--accent); stroke-width: 2.5px; marker-end: url(#pipe-arrow-hl); }
+.pedge:focus-visible .line, .pedge.exit:focus-visible .line { stroke: var(--accent); stroke-width: 3px; stroke-dasharray: 6 3; marker-end: url(#pipe-arrow-hl); }
+.pedge.hl text, .pedge.exit.hl text { fill: var(--accent); font-weight: 600; }
+#pipe-arrow-hl path { fill: var(--accent); }
+.pnode, .pgroup { transition: border-color .12s, box-shadow .12s; }
+.pnode.hl { border-color: var(--accent); border-left-color: var(--tone); box-shadow: 0 0 0 1px var(--accent), var(--shadow-lift); opacity: 1; }
+.pgroup.hl { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 
 /* ---- cards (board columns and the job view's side list) ---- */
 .card {

@@ -983,6 +983,59 @@ def test_pipeline_layout(sandbox):
     assert lines["approve"][-1] == "escalate_paths on"
 
 
+def test_pipeline_edge_name(sandbox):
+    import shutil
+    from importlib import resources
+
+    from software_factory import pipeline
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    data = pipeline.describe(sandbox.factory().config)
+    edges = data["edges"] + [{"from": "intake", "to": "nowhere", "label": "X", "kind": "exit"}]
+    with resources.as_file(resources.files("software_factory").joinpath("static/pipeline.js")) as path:
+        script = (f"const {{ pipelineEdgeName }} = require({json.dumps(str(path))});"
+                  f"const d = {json.dumps(data)}; const edges = {json.dumps(edges)};"
+                  "console.log(JSON.stringify(edges.map((e) => pipelineEdgeName(e, d.steps, d.groups))));")
+        names = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    named = {(e["from"], e["to"]): n for e, n in zip(edges, names)}
+    assert named[("intake", "needs-info")] == "Intake to Needs info: NEEDS-INFO"
+    assert named[("gate", "review")] == "Gate to Reviewers: PASS"
+    assert named[("intake", "nowhere")] == "Intake to nowhere: X"
+
+
+def test_app_js_pipeline_edges_focusable_and_highlight():
+    from importlib import resources
+    js = resources.files("software_factory").joinpath("static/app.js").read_text()
+    body = js[js.index("async function renderPipeline() {"):]
+    body = body[:body.index("\n}\n")]
+    for needle in ('tabindex: "0"', 'role: "img"', '"aria-label"', "pipelineEdgeName(", 'class: "hit"',
+                   "onmouseenter", "onmouseleave", "onfocus", "onblur", '"hl"', "pipe-arrow-"):
+        assert needle in body, needle
+    assert '["next", "loop", "exit", "hl"].map(arrow)' in body
+
+
+def test_app_css_pipeline_edge_highlight():
+    import re
+    from importlib import resources
+    css = resources.files("software_factory").joinpath("static/app.css").read_text()
+
+    def rule(selector):
+        m = re.search(r"(?:^|[},]\s*|\n)" + re.escape(selector) + r"\s*(?:,[^{]*)?\{([^}]*)\}", css)
+        assert m, selector
+        return m.group(1)
+    assert "var(--accent)" in rule(".pedge.hl .line") and "pipe-arrow-hl" in rule(".pedge.hl .line")
+    focus = rule(".pedge:focus-visible .line")
+    assert "stroke-dasharray" in focus and "var(--accent)" in focus and "stroke-width: 3px" in focus
+    # .pedge.exit.hl .line would otherwise outrank the focus rule on a focused exit edge
+    assert re.search(r"\.pedge\.exit:focus-visible \.line\s*\{", css)
+    assert "stroke: transparent" in rule(".pedge .hit")
+    assert "var(--accent)" in rule(".pedge.hl text")
+    assert "var(--accent)" in rule(".pnode.hl") and "var(--accent)" in rule(".pgroup.hl")
+    assert "var(--accent)" in rule("#pipe-arrow-hl path")
+    assert "outline: none" in rule(".pedge")
+
+
 def test_app_js_front_views():
     from importlib import resources
     js = resources.files("software_factory").joinpath("static/app.js").read_text()
