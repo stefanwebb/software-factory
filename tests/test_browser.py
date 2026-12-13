@@ -5,12 +5,17 @@ from __future__ import annotations
 import base64
 import io
 import json
+import socket
 import subprocess
+import sys
 import time
+import urllib.request
+from pathlib import Path
 
 import pytest
 
 from software_factory import browser_driver as bd
+from software_factory.sandbox import BROWSER_FLAGS, find_browser
 from software_factory.browser_driver import Failure, Options, ProtocolError, Step, UsageError, parse
 
 
@@ -226,3 +231,52 @@ def test_main_says_when_chromium_doesnt_start_and_reaps_it(tmp_path, monkeypatch
     assert bd.main([fake_browser(tmp_path, "echo starting >&2; exec sleep 30"), "dom"]) == 1
     assert capsys.readouterr().err == "browser run: Chromium didn't start: starting\n"
     assert started[0].poll() is not None  # it was stopped, not left running
+
+
+@pytest.mark.skipif(find_browser() is None, reason="no headless browser installed")
+def test_phone_width_pages_fit_the_window(tmp_path, monkeypatch):
+    """At 390x844 the board and a job page never scroll sideways: what is wider scrolls in its own box."""
+    try:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+    except OSError as e:
+        pytest.skip(f"can't bind a local port: {e}")
+    script = Path(__file__).resolve().parent.parent / "scripts" / "demo_server.py"
+    server = subprocess.Popen([sys.executable, str(script), "--port", str(port), "--dir", str(tmp_path / "demo")],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    url = f"http://127.0.0.1:{port}"
+    pipe = None
+    try:
+        until = time.monotonic() + 90
+        while True:
+            try:
+                urllib.request.urlopen(url + "/", timeout=2).close()
+                break
+            except OSError:
+                assert server.poll() is None, "the demo server exited"
+                assert time.monotonic() < until, "the demo server never answered"
+                time.sleep(0.3)
+        monkeypatch.setattr(bd, "FLAGS", BROWSER_FLAGS)
+        options = Options(width=390, height=844)
+        deadline = time.monotonic() + 50
+        pipe = bd.Pipe(str(find_browser()), options, tmp_path / "profile")
+        session = bd.Session(pipe, deadline)
+        session.start(options)
+        runner = bd.Runner(session, 10, deadline, io.StringIO())
+        widths = "[document.documentElement.scrollWidth, innerWidth]"
+
+        runner.goto(f"{url}/#/r/repo")
+        runner.wait(".card")
+        scroll, inner = bd.evaluate(session, widths)
+        assert inner == 390 and scroll <= inner, "the board scrolls sideways"
+
+        runner.click(".column .card[role=button]")
+        runner.wait(".detail-head")
+        scroll, inner = bd.evaluate(session, widths)
+        assert scroll <= inner, "a job page scrolls sideways"
+    finally:
+        if pipe:
+            pipe.close()
+        server.terminate()
+        server.wait(10)

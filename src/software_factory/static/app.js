@@ -239,8 +239,22 @@ function renderRepos() {
     if (a.dataset.view === S.front) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   });
+  // on a phone both rows scroll sideways: keep the current tab and view in sight
+  revealInRow($("repos"), $("repos").querySelector(".repo-tab.active"));
+  const toggle = document.querySelector(".view-toggle");
+  revealInRow(toggle, toggle.querySelector('[aria-current="page"]'));
   document.title = total ? `(${total}) Software factory` : "Software factory";
   if (navigator.setAppBadge) (total ? navigator.setAppBadge(total) : navigator.clearAppBadge()).catch(() => {});
+}
+
+// Scrolls a sideways-scrolling row just enough that `el` shows in full. Only the row moves, never the page,
+// so not scrollIntoView. The row is `el`'s offsetParent (position: relative in app.css).
+function revealInRow(container, el) {
+  if (!el) return;
+  const left = el.offsetLeft;
+  const right = left + el.offsetWidth;
+  if (left < container.scrollLeft) container.scrollLeft = left;
+  else if (right > container.scrollLeft + container.clientWidth) container.scrollLeft = right - container.clientWidth;
 }
 
 // What shows instead of a board: there are no repositories, or the selected one couldn't be loaded.
@@ -453,8 +467,9 @@ function renderStats() {
   const total = jobs.reduce((a, j) => a + j.totals.cost_usd, 0);
   const tok = jobs.reduce((a, j) => a + tokens(j.totals), 0);
   fill($("stats"),
-    h("div", { class: "stat" }, h("b", {}, `${slots}/${st.config.concurrency}`), h("span", {}, "slots in use")),
-    h("div", { class: `stat${waiting ? " attention" : ""}` }, h("b", {}, waiting), h("span", {}, "waiting on you")),
+    h("div", { class: "stat" }, h("b", {}, `${slots}/${st.config.concurrency}`), h("span", {}, "slots", h("span", { class: "long" }, " in use"))),
+    h("div", { class: `stat${waiting ? " attention" : ""}` }, h("b", {}, waiting),
+      h("span", {}, "waiting", h("span", { class: "long" }, " on you"))),
     h("div", { class: "stat" }, h("b", {}, fmtN(tok)), h("span", {}, "tokens")),
     h("div", { class: "stat" }, h("b", {}, fmtUSD(total)), h("span", {}, "API-equivalent")),
     st.config.watch > 0
@@ -502,10 +517,17 @@ function jobCard(job) {
   );
 }
 
-// One chip per issue a queued issue waits for; the reason shows on hover.
-function blockerChip(b) {
+// One chip per issue the queued issue `n` waits for; the reason shows on hover, and in a toast on a tap or a key,
+// since a phone has no hover. It never opens the card's or the node's job.
+function blockerChip(b, n) {
   const text = b.kind === "approved" ? `waiting for you to merge #${b.issue}` : `blocked by #${b.issue}`;
-  return h("span", { class: "pill blocked", title: b.reason }, text);
+  return h("button", {
+    type: "button", class: "pill blocked", title: b.reason, "aria-label": b.reason ? `${text}: ${b.reason}` : text,
+    onclick: (e) => {
+      e.stopPropagation();
+      toast(b.reason ? `#${n}: ${text}: ${b.reason}` : `#${n}: ${text}`, "info");
+    },
+  }, text);
 }
 
 // A queued issue's Run button, on the board and in the graph: a blocked issue asks first.
@@ -544,7 +566,7 @@ function issueCard(issue, { reorder = false, index = 0, count = 0 } = {}) {
     issue.blocked ? h("div", { class: "why" }, issue.blocked) : null,
     issue.held ? h("div", { class: "why" }, "On hold: intake found it builds on work that isn't merged yet. ",
       h("a", { href: here(`/job/${encodeURIComponent(issue.held)}`) }, "Intake's decision")) : null,
-    blocked.length ? h("div", { class: "blockers" }, blocked.map(blockerChip)) : null);
+    blocked.length ? h("div", { class: "blockers" }, blocked.map((b) => blockerChip(b, n))) : null);
 }
 
 // ---- queue order ----
@@ -835,7 +857,7 @@ function graphNode(node, pos) {
       !job && issue ? h("button", { class: "small", dataset: { focus: `r${number}` },
         onclick: (e) => runIssue(issue, e.currentTarget) }, "Run") : null),
     bare ? null : title,
-    blocked.length ? h("div", { class: "blockers" }, blocked.map(blockerChip)) : null);
+    blocked.length ? h("div", { class: "blockers" }, blocked.map((b) => blockerChip(b, number))) : null);
 }
 
 // The front page's other view: issues in columns by dependency depth, arrows from prerequisite to dependent.
@@ -855,7 +877,7 @@ function renderGraph() {
   const layout = graphLayout([...nodes.keys()], edges, heights, rank);
   const els = new Map();
   const edgeEls = [];
-  const tipHint = "Hover over or tab to an arrow to read it.";
+  const tipHint = "Hover over, tap or tab to an arrow to read it.";
   const tip = h("div", { class: "graph-tip", role: "status" }, tipHint);
   const highlight = (n, on) => {
     els.get(n).classList.toggle("hl", on);
@@ -895,6 +917,7 @@ function renderGraph() {
     const el = svg("g", {
         class: "edge", tabindex: "0", role: "img", "aria-label": text, "data-focus": `e${e.requires}-${e.issue}`,
         onmouseenter: () => ends(true), onmouseleave: () => ends(false), onfocus: () => ends(true), onblur: () => ends(false),
+        onclick: () => el.focus(),  // a tap focuses it, so the tip reads it out on a phone too
       },
       svg("title", {}, text),
       svg("path", { class: "hit", d }),
@@ -1125,7 +1148,8 @@ async function renderBanner(job) {
 }
 
 function textForm(placeholder, submitLabel, onSubmit, cancel) {
-  const ta = h("textarea", { placeholder });
+  // on a phone the keyboard slides up over the page: once it is up, bring the field back into sight
+  const ta = h("textarea", { placeholder, onfocus: () => setTimeout(() => ta.scrollIntoView({ block: "nearest" }), 300) });
   const submit = h("button", {
     class: "primary",
     onclick: (e) => act(e.currentTarget, async () => {
@@ -1341,13 +1365,13 @@ function renderJobUsage(job) {
   }
   const t = job.totals;
   fill($("d-body"), h("div", { class: "pane" },
-    h("table", { class: "usage" },
+    h("div", { class: "table-wrap" }, h("table", { class: "usage" },
       h("thead", {}, h("tr", {}, ["Step", "Round", "Agent", "Model"].map((c) => h("th", {}, c)),
         ["Input", "Output", "Cache read", "Cache write", "Cost"].map((c) => h("th", { class: "n" }, c)))),
       h("tbody", {}, rows),
       h("tfoot", {}, h("tr", {}, h("td", { colspan: 4 }, "Total"), h("td", { class: "n" }, fmtN(t.input)),
         h("td", { class: "n" }, fmtN(t.output)), h("td", { class: "n" }, fmtN(t.cache_read)),
-        h("td", { class: "n" }, fmtN(t.cache_write)), h("td", { class: "n" }, fmtUSD(t.cost_usd))))),
+        h("td", { class: "n" }, fmtN(t.cache_write)), h("td", { class: "n" }, fmtUSD(t.cost_usd)))))),
     h("p", { class: "fine" }, "Priced by Claude Code at API list prices. On a subscription plan this measures usage, not your bill. "
       + "The same table is kept up to date in the PR description.")));
 }
@@ -1380,7 +1404,7 @@ const REPORTS = [
         h("p", { class: "fine" }, `Tool calls the agents were refused, across all jobs, grouped by pattern. `
           + `Permission mode: ${data.mode}. Suggestions are lines you could add to factory/config.toml; `
           + "the factory never changes it."),
-        h("table", { class: "usage denials-table" },
+        h("div", { class: "table-wrap" }, h("table", { class: "usage denials-table" },
           h("thead", {}, h("tr", {}, ["count", "kind", "pattern", "jobs", "roles", "example", "suggestion"].map((c) =>
             h("th", { class: c === "count" || c === "jobs" ? "n" : null }, c)))),
           h("tbody", {}, data.patterns.map((g) => h("tr", {},
@@ -1391,7 +1415,7 @@ const REPORTS = [
             h("td", {}, g.roles.join(", ")),
             h("td", { class: "example" }, h("code", { title: g.example }, short(g.example)),
               g.example_job ? h("div", { class: "fine" }, h("a", { href: here(`/job/${encodeURIComponent(g.example_job)}`) }, g.example_job)) : null),
-            h("td", { class: "suggestion" }, g.suggestion || "—"))))),
+            h("td", { class: "suggestion" }, g.suggestion || "—")))))),
       ];
     },
   },
@@ -1411,14 +1435,14 @@ const REPORTS = [
       if (!data.total) return [h("div", { class: "empty" }, `No requests for input recorded across ${jobs}.`), leftOut];
       return [
         h("p", { class: "fine" }, `${fmtN(data.total)} request${data.total === 1 ? "" : "s"} for input across ${jobs}.`),
-        h("table", { class: "usage requests-table" },
+        h("div", { class: "table-wrap" }, h("table", { class: "usage requests-table" },
           h("thead", {}, h("tr", {}, ["Step", "Requests", "Jobs", "Causes"].map((c) =>
             h("th", { class: c === "Requests" || c === "Jobs" ? "n" : null }, c)))),
           h("tbody", {}, data.steps.map((s) => h("tr", {},
             h("td", {}, s.label),
             h("td", { class: "n" }, fmtN(s.requests)),
             h("td", { class: "n" }, fmtN(s.jobs)),
-            h("td", { class: "causes" }, s.causes.length ? s.causes.map((c) => `${c.label} ×${c.count}`).join(", ") : "—"))))),
+            h("td", { class: "causes" }, s.causes.length ? s.causes.map((c) => `${c.label} ×${c.count}`).join(", ") : "—")))))),
         leftOut,
       ];
     },
@@ -1477,12 +1501,12 @@ function usageTable(title, head, rows, label, total, gate = () => false) {
     h("td", { class: "n" }, r.median_seconds === null ? "—" : fmtSeconds(r.median_seconds)),
   ];
   return h("section", { class: "usage-block" }, h("h3", {}, title),
-    h("table", { class: "usage" },
+    h("div", { class: "table-wrap" }, h("table", { class: "usage" },
       h("thead", {}, h("tr", {}, h("th", {}, head),
         ["Runs", "Input", "Output", "Cache read", "Cache write", "Cost"].map((c) => h("th", { class: "n" }, c)),
         h("th", {}, "Share"), h("th", { class: "n" }, "Time"), h("th", { class: "n" }, "Median"))),
       h("tbody", {}, rows.map((r) => h("tr", {}, h("td", {}, label(r), " ", unpricedPill(r)), cells(r, gate(r))))),
-      h("tfoot", {}, h("tr", {}, h("td", {}, "Total ", unpricedPill(total)), cells(total, false)))));
+      h("tfoot", {}, h("tr", {}, h("td", {}, "Total ", unpricedPill(total)), cells(total, false))))));
 }
 
 const JOB_COLUMNS = [
@@ -1579,16 +1603,20 @@ async function renderUsage() {
     usageTable("By step", "Step", data.by_step, (r) => (r.agent ? `review · ${r.agent}` : r.step), t, isGateStep),
     usageTable("By model", "Model", data.by_model, (r) => r.model ?? "no model (checks)", t, (r) => r.model === null),
     usageTable("By round", "Round", data.by_round, (r) => ROUND_LABELS[r.round] || r.round, t),
-    h("section", { class: "usage-block" }, h("h3", {}, "By job"), usageJobTable(data)));
+    h("section", { class: "usage-block" }, h("h3", {}, "By job"), h("div", { class: "table-wrap" }, usageJobTable(data))));
 }
 
 // ---- pipeline --------------------------------------------------------------------------
 
-// A step's box: its title, its settings, and an empty footer kept for future controls.
+// A step's box: its title, its settings, and an empty footer kept for future controls. It takes focus, so a tap or
+// a tab shows its lines in full in the tip line, where the box may cut them short.
 function pipelineBox(step, pos) {
   return h("div", {
       class: `pnode ${step.kind}${step.off ? " off" : ""}`,
       style: `left:${pos.x}px;top:${pos.y}px;width:${pos.w}px;height:${pos.h}px`,
+      tabindex: "0",
+      role: "group",
+      "aria-label": step.label,
     },
     h("div", { class: "pnode-title", title: step.label }, step.label),
     pipelineLines(step).map((line) => h("div", { class: "pnode-line", title: line }, line)),
@@ -1620,8 +1648,18 @@ async function renderPipeline() {
     els.set(g.id, frame);
     return frame;
   });
+  const tipHint = "Hover over, tap or tab to an arrow to read it.";
+  const tip = h("div", { class: "graph-tip", role: "status" }, tipHint);
   const boxes = data.steps.map((s) => {
     const box = pipelineBox(s, layout.members[s.id] || layout.units[s.id]);
+    const said = [s.label, ...pipelineLines(s)].join(" · ");
+    const shown = (on) => {
+      box.classList.toggle("hl", on);
+      tip.textContent = on ? said : tipHint;
+    };
+    box.addEventListener("focus", () => shown(true));
+    box.addEventListener("blur", () => shown(false));
+    box.addEventListener("click", () => box.focus());
     els.set(s.id, box);
     return box;
   });
@@ -1631,10 +1669,12 @@ async function renderPipeline() {
     const ends = (on) => {
       el.classList.toggle("hl", on);
       for (const id of [e.from, e.to]) els.get(id)?.classList.toggle("hl", on);
+      tip.textContent = on ? text : tipHint;
     };
     const el = svg("g", {
         class: `pedge ${e.kind}`, tabindex: "0", role: "img", "aria-label": text,
         onmouseenter: () => ends(true), onmouseleave: () => ends(false), onfocus: () => ends(true), onblur: () => ends(false),
+        onclick: () => el.focus(),  // a tap focuses it, so the tip reads it out on a phone too
       },
       svg("title", {}, text),
       svg("path", { class: "hit", d: p.d }),
@@ -1644,7 +1684,7 @@ async function renderPipeline() {
   });
   const arrow = (kind) => svg("marker", { id: `pipe-arrow-${kind}`, class: kind, viewBox: "0 0 10 10", refX: "9", refY: "5",
     markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" }, svg("path", { d: "M0 0L10 5L0 10z" }));
-  fill(el, h("div", { class: "pipeline-canvas", style: `width:${layout.width}px;height:${layout.height}px` },
+  fill(el, tip, h("div", { class: "pipeline-canvas", style: `width:${layout.width}px;height:${layout.height}px` },
     frames, boxes,
     svg("svg", { width: layout.width, height: layout.height },
       svg("defs", {}, ["next", "loop", "exit", "hl"].map(arrow)), edges)));
@@ -1703,9 +1743,9 @@ async function renderTests() {
         : paths[key].patterns.length ? paths[key].patterns.map((p) => h("code", {}, p)) : "None"),
     ])),
     h("h3", {}, "Reviewers"),
-    h("table", { class: "usage tests-reviewers" },
+    h("div", { class: "table-wrap" }, h("table", { class: "usage tests-reviewers" },
       h("tbody", {}, h("tr", {}, h("th", { colspan: 2 }, "By risk")), reviewerRows(reviewers.risk),
-        h("tr", {}, h("th", { colspan: 2 }, "By surface")), reviewerRows(reviewers.surface))),
+        h("tr", {}, h("th", { colspan: 2 }, "By surface")), reviewerRows(reviewers.surface)))),
     h("h3", {}, "After approval"),
     h("p", {}, merge.auto_merge
       ? "Auto-merge: on. An APPROVE sends the job to the merge step."
@@ -1726,7 +1766,7 @@ async function renderTests() {
         h("b", {}, summary.median_seconds === null ? "—" : `${Math.round(summary.median_seconds)}s`), h("span", {}, "median"))),
     summary.most_failed.length ? h("p", {}, "Failed most: ", summary.most_failed.map((j, i) => [i ? ", " : null,
       jobLink(j), ` (${j.failed})`])) : null,
-    history.length ? h("table", { class: "usage tests-history" },
+    history.length ? h("div", { class: "table-wrap" }, h("table", { class: "usage tests-history" },
       h("thead", {}, h("tr", {}, ["when", "job", "round", "kind", "verdict", "seconds", "files"].map((c) =>
         h("th", { class: c === "round" || c === "seconds" ? "n" : null }, c)))),
       h("tbody", {}, history.map((e) => h("tr", {},
@@ -1737,17 +1777,17 @@ async function renderTests() {
         h("td", {}, h("span", { class: `pill ${VERDICT_TONE[e.verdict] || ""}` }, e.verdict || "?")),
         h("td", { class: "n" }, e.seconds === null ? "—" : e.seconds),
         h("td", {}, jobFileLink(e.job, e.md, e.md.split("/").pop()),
-          e.log ? [" ", jobFileLink(e.job, e.log, e.log.split("/").pop())] : null)))))
+          e.log ? [" ", jobFileLink(e.job, e.log, e.log.split("/").pop())] : null))))))
       : h("div", { class: "empty" }, "No PR checks waited for yet."),
     h("h3", {}, "Review history"),
-    reviews.length ? h("table", { class: "usage tests-reviews" },
+    reviews.length ? h("div", { class: "table-wrap" }, h("table", { class: "usage tests-reviews" },
       h("thead", {}, h("tr", {}, reviewCols.map((c) => h("th", { class: c === "reviewer" ? null : "n" }, c)))),
       h("tbody", {}, reviews.map((r) => h("tr", {},
         h("td", {}, r.reviewer),
         h("td", { class: "n" }, r.reviews),
         h("td", { class: "n" }, h("span", { class: "pill ok" }, r.passed)),
         h("td", { class: "n" }, h("span", { class: "pill bad" }, r.changes)),
-        showInvalid ? h("td", { class: "n" }, r.invalid) : null))))
+        showInvalid ? h("td", { class: "n" }, r.invalid) : null)))))
       : h("div", { class: "empty" }, "No reviews yet.")));
 }
 
@@ -2025,8 +2065,14 @@ function maybeFollow(job) {
 function connect() {
   if (S.es) S.es.close();
   const es = new EventSource(`/api/events${notifying() ? "?notify=1" : ""}`);
-  es.onopen = () => { $("conn").classList.add("live"); $("down").hidden = true; };
-  es.onerror = () => { $("conn").classList.remove("live"); $("down").hidden = false; };
+  // a phone shows only the dot: the label says the state the hidden word would
+  const conn = (live) => {
+    $("conn").classList.toggle("live", live);
+    $("conn").setAttribute("aria-label", live ? "Connected to the factory server" : "Not connected to the factory server");
+    $("down").hidden = live;
+  };
+  es.onopen = () => conn(true);
+  es.onerror = () => conn(false);
   es.onmessage = (m) => onEvent(JSON.parse(m.data));
   S.es = es;
 }
