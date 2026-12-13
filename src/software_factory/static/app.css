@@ -252,6 +252,9 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
 .tests table.tests-reviewers th { text-align: left; }
 .tests table.tests-reviewers td { white-space: normal; }
 .tests table.tests-history td { vertical-align: top; white-space: normal; }
+.tests table.tests-history tr.tests-report td { padding-top: 0; }
+.tests ul.test-failures { margin: 0 0 6px; padding-left: 18px; }
+.tests ul.test-failures code { overflow-wrap: anywhere; }
 
 /* ---- settings ---- */
 .settings { display: flex; flex-direction: column; overflow: hidden; }

@@ -4,7 +4,8 @@
     paths     protected, forbidden and escalate path patterns
     reviewers which reviewers (and models) each risk level and surface gets
     merge     what happens after approval
-    history   one entry per round-N/checks.md or merge-checks.md, newest first
+    history   one entry per round-N/checks.md or merge-checks.md, newest first, with the kept JUnit
+              report (checks-report.xml / merge-checks-report.xml) parsed when there is one
     summary   runs, pass rate, median duration and the jobs that failed most
 
 Pure functions over the config and the job folders: nothing here writes a file or changes a job.
@@ -15,15 +16,21 @@ from __future__ import annotations
 import datetime
 import re
 import statistics
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from .config import ConfigError, _check_patterns
+from .gate import REPORT_MAX_BYTES
 
 ROUND = re.compile(r"round-(\d+)")
 EXIT = re.compile(r"^Exit (-?\d+) in (\d+)s", re.M)
 GATE_FILES = (("merge-checks", "merge"), ("checks", "build"))
 MOST_FAILED = 5
+MAX_LISTED = 50
+MAX_MESSAGE = 300
+MAX_NAME = 200
+UNSAFE_XML = re.compile(rb"<!(DOCTYPE|ENTITY)", re.I)
 
 
 def checks_info(config: Any) -> dict:
@@ -93,6 +100,57 @@ def parse_gate(md_text: str) -> tuple[str | None, int | None, int | None]:
     return verdict, int(m.group(1)) if m else None, int(m.group(2)) if m else None
 
 
+def _message(el: ET.Element) -> str:
+    text = el.get("message") or next((s.strip() for s in (el.text or "").splitlines() if s.strip()), "")
+    return text if len(text) <= MAX_MESSAGE else text[:MAX_MESSAGE] + "…"
+
+
+def parse_junit(data: bytes) -> dict:
+    """Counts and the first MAX_LISTED failing tests of a JUnit XML report, or {"unreadable": True}.
+
+    The report comes from the branch's own tests: anything with a DOCTYPE or ENTITY, too big or not JUnit is
+    unreadable, and the counts come from the testcases rather than the suites' attributes.
+    """
+    try:
+        if len(data) > REPORT_MAX_BYTES or UNSAFE_XML.search(data):
+            return {"unreadable": True}
+        root = ET.fromstring(data)
+        if root.tag not in ("testsuites", "testsuite"):
+            return {"unreadable": True}
+        total = failed = errored = skipped = 0
+        failures = []
+        for case in root.iter("testcase"):
+            total += 1
+            error, failure = case.find("error"), case.find("failure")
+            el = error if error is not None else failure
+            if el is None:
+                skipped += case.find("skipped") is not None
+                continue
+            kind = "error" if error is not None else "failure"
+            if kind == "error":
+                errored += 1
+            else:
+                failed += 1
+            if len(failures) < MAX_LISTED:
+                failures.append({"kind": kind, "classname": (case.get("classname") or "")[:MAX_NAME],
+                                 "name": (case.get("name") or "")[:MAX_NAME], "message": _message(el)})
+        return {"unreadable": False, "total": total, "failed": failed, "errored": errored, "skipped": skipped,
+                "failures": failures, "more": failed + errored - len(failures)}
+    except Exception:  # noqa: BLE001 - an untrusted report must never break the Tests view
+        return {"unreadable": True}
+
+
+def _report(path: Path) -> dict | None:
+    """parse_junit of a kept report, None when there isn't one."""
+    try:
+        if not path.is_file():
+            return None
+        with path.open("rb") as f:
+            return parse_junit(f.read(REPORT_MAX_BYTES + 1))
+    except OSError:
+        return {"unreadable": True}
+
+
 def _stamp(mtime: float) -> str:
     return datetime.datetime.fromtimestamp(mtime, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -122,7 +180,8 @@ def gate_history(jobs: Iterable[dict], job_dir: Callable[[dict], Path]) -> list[
                 log = d / f"{name}.log"
                 out.append({"job": job.get("id"), "issue": job.get("issue"), "title": job.get("title"), "round": n,
                             "kind": kind, "verdict": verdict, "exit": code, "seconds": seconds, "at": at,
-                            "md": f"{d.name}/{name}.md", "log": f"{d.name}/{name}.log" if log.is_file() else None})
+                            "md": f"{d.name}/{name}.md", "log": f"{d.name}/{name}.log" if log.is_file() else None,
+                            "report": _report(d / f"{name}-report.xml")})
     out.sort(key=lambda e: (e["at"], str(e["job"]), e["round"], e["kind"] == "merge"), reverse=True)
     return out
 

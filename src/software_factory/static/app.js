@@ -1479,7 +1479,7 @@ async function renderTests() {
     history.length ? h("table", { class: "usage tests-history" },
       h("thead", {}, h("tr", {}, ["when", "job", "round", "kind", "verdict", "seconds", "files"].map((c) =>
         h("th", { class: c === "round" || c === "seconds" ? "n" : null }, c)))),
-      h("tbody", {}, history.map((e) => h("tr", {},
+      h("tbody", {}, history.map((e) => [h("tr", {},
         h("td", {}, h("time", { datetime: e.at, title: e.at }, new Date(e.at).toLocaleString())),
         h("td", {}, jobLink(e), e.issue != null ? ` #${e.issue}` : null, e.title ? ` ${e.title}` : null),
         h("td", { class: "n" }, e.round),
@@ -1487,8 +1487,22 @@ async function renderTests() {
         h("td", {}, h("span", { class: `pill ${VERDICT_TONE[e.verdict] || ""}` }, e.verdict || "?")),
         h("td", { class: "n" }, e.seconds === null ? "—" : e.seconds),
         h("td", {}, jobFileLink(e.job, e.md, e.md.split("/").pop()),
-          e.log ? [" ", jobFileLink(e.job, e.log, e.log.split("/").pop())] : null)))))
+          e.log ? [" ", jobFileLink(e.job, e.log, e.log.split("/").pop())] : null)),
+        e.report ? h("tr", { class: "tests-report" }, h("td", { colspan: 7 }, testReport(e.report))) : null])))
       : h("div", { class: "empty" }, "No gate runs yet.")));
+}
+
+// The JUnit report kept for one gate run: counts and the failing tests. Names and messages come from the branch's
+// own tests, so they only ever go in as text.
+function testReport(r) {
+  if (r.unreadable) return h("p", { class: "fine" }, "Test report unreadable.");
+  return [
+    h("p", {}, `${r.total} tests: ${r.failed} failed, ${r.errored} errors, ${r.skipped} skipped`),
+    r.failures.length ? h("ul", { class: "test-failures" }, r.failures.map((f) => h("li", {},
+      h("code", {}, f.classname ? `${f.classname}::${f.name}` : f.name), ` ${f.kind}`,
+      f.message ? h("span", { class: "fine" }, `: ${f.message}`) : null))) : null,
+    r.more > 0 ? h("p", { class: "fine" }, `and ${r.more} more`) : null,
+  ];
 }
 
 // ---- settings ----------------------------------------------------------------------------

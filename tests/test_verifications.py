@@ -80,13 +80,14 @@ def test_tests_endpoint_reports_setup_and_history(sandbox):
 
     assert data["history"] == [
         {"job": "002-two", "issue": 8, "title": "Second thing", "round": 1, "kind": "merge", "verdict": "PASS",
-         "exit": 0, "seconds": 9, "at": "2023-11-14T22:16:40Z", "md": "round-1/merge-checks.md", "log": None},
+         "exit": 0, "seconds": 9, "at": "2023-11-14T22:16:40Z", "md": "round-1/merge-checks.md", "log": None,
+         "report": None},
         {"job": "001-one", "issue": 7, "title": "First thing", "round": 2, "kind": "build", "verdict": "PASS",
          "exit": 0, "seconds": 5, "at": "2023-11-14T22:15:00Z", "md": "round-2/checks.md",
-         "log": "round-2/checks.log"},
+         "log": "round-2/checks.log", "report": None},
         {"job": "001-one", "issue": 7, "title": "First thing", "round": 1, "kind": "build", "verdict": "FAIL",
          "exit": 1, "seconds": 3, "at": "2023-11-14T22:13:20Z", "md": "round-1/checks.md",
-         "log": "round-1/checks.log"},
+         "log": "round-1/checks.log", "report": None},
     ]
     assert data["summary"] == {"runs": 3, "passed": 2, "failed": 1, "pass_rate": 0.6667, "median_seconds": 5,
                                "most_failed": [{"job": "001-one", "issue": 7, "title": "First thing", "failed": 1}]}
@@ -152,3 +153,72 @@ def test_tests_endpoint_missing_checks_sh(sandbox):
     data = get_tests(f)
     assert data["checks"] == {"path": "factory/checks.sh", "present": False, "text": None, "commands": [],
                               "timeout": f.config["checks_timeout"]}
+
+
+def junit(cases: str, root: str = "testsuite") -> bytes:
+    return f'<?xml version="1.0" encoding="utf-8"?><{root}>{cases}</{root}>'.encode()
+
+
+def test_parse_junit_all_pass():
+    data = junit('<testcase classname="a" name="one"/><testcase classname="a" name="two"/>'
+                 '<testcase name="three"><skipped message="later"/></testcase>')
+    assert verifications.parse_junit(data) == {"unreadable": False, "total": 3, "failed": 0, "errored": 0,
+                                               "skipped": 1, "failures": [], "more": 0}
+
+
+def test_parse_junit_failures_and_errors_across_suites():
+    data = junit(
+        '<testsuite name="s1" tests="99" failures="0">'
+        '<testcase classname="tests.a" name="ok"/>'
+        '<testcase classname="tests.a" name="bad"><failure message="assert 1 == 2">long trace</failure></testcase>'
+        '</testsuite><testsuite name="s2">'
+        '<testcase name="boom"><error>\n\n  KeyError: x\nmore\n</error></testcase>'
+        '<testcase classname="tests.b" name="both"><failure message="f"/><error message="teardown"/></testcase>'
+        '</testsuite>', root="testsuites")
+    assert verifications.parse_junit(data) == {
+        "unreadable": False, "total": 4, "failed": 1, "errored": 2, "skipped": 0, "more": 0, "failures": [
+            {"kind": "failure", "classname": "tests.a", "name": "bad", "message": "assert 1 == 2"},
+            {"kind": "error", "classname": "", "name": "boom", "message": "KeyError: x"},
+            {"kind": "error", "classname": "tests.b", "name": "both", "message": "teardown"},
+        ]}
+
+
+def test_parse_junit_lists_at_most_fifty():
+    data = junit("".join(f'<testcase name="t{i}"><failure message="m"/></testcase>' for i in range(60)))
+    r = verifications.parse_junit(data)
+    assert r["failed"] == 60 and len(r["failures"]) == verifications.MAX_LISTED == 50 and r["more"] == 10
+    assert [f["name"] for f in r["failures"]] == [f"t{i}" for i in range(50)]
+
+
+def test_parse_junit_truncates_long_messages_and_names():
+    data = junit(f'<testcase name="{"n" * 500}"><failure message="{"m" * 1000}"/></testcase>')
+    f = verifications.parse_junit(data)["failures"][0]
+    assert f["message"] == "m" * verifications.MAX_MESSAGE + "…" and len(f["name"]) == 200
+
+
+def test_parse_junit_unreadable():
+    laughs = (b'<?xml version="1.0"?><!DOCTYPE lolz [<!ENTITY lol "lol">'
+              b'<!ENTITY lol2 "&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;">]><testsuite>&lol2;</testsuite>')
+    for bad in (b"", b"<testsuite><testcase>", b"not xml", laughs, b"<!entity x>", b"<html><testcase/></html>",
+                b"x" * (verifications.REPORT_MAX_BYTES + 1)):
+        assert verifications.parse_junit(bad) == {"unreadable": True}, bad[:40]
+
+
+def test_tests_endpoint_includes_kept_reports(sandbox):
+    one = write_job(sandbox.repo, "001-one", 7, "First thing")
+    write_gate(one / "round-1", "checks", "FAIL", 1, 3, 1_700_000_000)
+    (one / "round-1" / "checks-report.xml").write_bytes(junit(
+        '<testcase classname="t" name="&lt;b&gt;x&lt;/b&gt;"><failure message="boom"/></testcase><testcase name="ok"/>'))
+    write_gate(one / "round-1", "merge-checks", "FAIL", 1, 3, 1_700_000_100)
+    (one / "round-1" / "merge-checks-report.xml").write_bytes(b"<testsuite><oops")
+    write_gate(one / "round-2", "checks", "PASS", 0, 3, 1_700_000_200)
+
+    history = get_tests(sandbox.factory())["history"]
+
+    assert [(e["md"], e["report"]) for e in history] == [
+        ("round-2/checks.md", None),
+        ("round-1/merge-checks.md", {"unreadable": True}),
+        ("round-1/checks.md", {"unreadable": False, "total": 2, "failed": 1, "errored": 0, "skipped": 0, "more": 0,
+                               "failures": [{"kind": "failure", "classname": "t", "name": "<b>x</b>",
+                                             "message": "boom"}]}),
+    ]
