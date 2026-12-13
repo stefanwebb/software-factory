@@ -160,6 +160,9 @@ class Config:
         out["wait_for"] = ci.get("wait_for", [])
         if not isinstance(out["wait_for"], list) or not all(isinstance(n, str) and n for n in out["wait_for"]):
             raise ConfigError(f"[ci] wait_for must be a list of check names, got {out['wait_for']!r}")
+        out["reruns"] = ci.get("reruns", 1)
+        if isinstance(out["reruns"], bool) or not isinstance(out["reruns"], int) or out["reruns"] < 0:
+            raise ConfigError(f"[ci] reruns must be a whole number, 0 or more, got {out['reruns']!r}")
         return out
 
     @property
