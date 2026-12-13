@@ -769,26 +769,144 @@ async def test_intake_wait_for_work_that_is_not_unmerged_decides_again_then_asks
     assert stuck["stage"] == "approved", stuck.get("error")
 
 
+def head(sandbox, ref: str = "HEAD") -> str:
+    return sh(sandbox.repo, "git", "rev-parse", ref).strip()
+
+
+def origin_main(sandbox) -> str:
+    return sh(sandbox.origin, "git", "rev-parse", "main").strip()
+
+
 async def test_intake_is_told_what_the_base_has_that_its_checkout_lacks(sandbox):
-    scratch = sandbox.repo.parent / "elsewhere"
-    sh(sandbox.repo.parent, "git", "clone", "-q", str(sandbox.origin), str(scratch))
-    (scratch / "landed.txt").write_text("merged on GitHub\n")
-    sh(scratch, "git", "add", "landed.txt")
-    sh(scratch, "git", "-c", "user.name=Other", "-c", "user.email=other@example.com", "-c", "commit.gpgsign=false",
-       "commit", "-q", "-m", "Add the groundwork (#99)")
-    sh(scratch, "git", "push", "-q", "origin", "HEAD:main")
-    sandbox.add_issue(75, "Read with a stale checkout")
+    # A clean checkout is brought up to date before intake reads it, so there is nothing to tell.
+    new = sandbox.push_from_elsewhere("landed.txt", "merged on GitHub\n", "Add the groundwork (#99)")
+    sandbox.add_issue(75, "Read with a clean checkout")
     sandbox.scenario(intake=[{"decision": "REJECT"}])
     f = sandbox.factory()
     await f.run_issue(75)
     await settle(f)
-    prompt = intake_prompts(sandbox)[0]
-    assert "Your working directory is 1 commit behind origin/main" in prompt
-    assert prompt.count("Add the groundwork (#99)") == 1 and not (sandbox.repo / "landed.txt").exists()
+    assert "behind origin/main" not in intake_prompts(sandbox)[0]
+    assert head(sandbox) == new and (sandbox.repo / "landed.txt").read_text() == "merged on GitHub\n"
 
-    # Up to date, it is told nothing.
-    sh(sandbox.repo, "git", "pull", "-q", "--ff-only", "origin", "main")
-    sandbox.add_issue(76, "Read with a current checkout")
+    # A checkout the factory can't update (a change of the operator's is in the way): intake gets the list.
+    sandbox.push_from_elsewhere("landed.txt", "changed again\n", "Change the groundwork (#100)")
+    (sandbox.repo / "landed.txt").write_text("the operator's edit\n")
+    notes, _ = f.bus.subscribe(lambda e: e["type"] == "notice")
+    await f.refresh_issues()
+    said = notices(notes)
+    assert len(said) == 1 and "landed.txt" in said[0] and "1 commit behind" in said[0]
+    await f.refresh_issues()
+    assert notices(notes) == []  # said once
+    assert head(sandbox) == new and (sandbox.repo / "landed.txt").read_text() == "the operator's edit\n"
+    sandbox.add_issue(76, "Read with a stale checkout")
     await f.run_issue(76)
     await settle(f)
-    assert "behind origin/main" not in intake_prompts(sandbox)[1]
+    prompt = intake_prompts(sandbox)[1]
+    assert "Your working directory is 1 commit behind origin/main" in prompt
+    assert prompt.count("Change the groundwork (#100)") == 1 and "Add the groundwork" not in prompt
+    assert notices(notes) == []
+
+
+async def test_a_refresh_fast_forwards_the_checkout_and_leaves_its_files_alone(sandbox):
+    f = sandbox.factory()
+    sandbox.push_from_elsewhere("first.txt", "1\n")
+    await f.refresh_issues()
+    assert head(sandbox) == origin_main(sandbox) and (sandbox.repo / "first.txt").read_text() == "1\n"
+
+    # Uncommitted and untracked files the incoming commit doesn't touch stay as they are.
+    (sandbox.repo / "README.md").write_text("my edit\n")
+    (sandbox.repo / "notes.txt").write_text("scratch\n")
+    sandbox.push_from_elsewhere("second.txt", "2\n")
+    notes, _ = f.bus.subscribe(lambda e: e["type"] == "notice")
+    await f.refresh_issues()
+    assert head(sandbox) == origin_main(sandbox) and (sandbox.repo / "second.txt").exists()
+    assert (sandbox.repo / "README.md").read_text() == "my edit\n"
+    assert (sandbox.repo / "notes.txt").read_text() == "scratch\n"
+    assert notices(notes) == []
+
+
+async def test_a_refresh_leaves_local_commits_and_another_branch_alone(sandbox):
+    f = sandbox.factory()
+    notes, _ = f.bus.subscribe(lambda e: e["type"] == "notice")
+    (sandbox.repo / "mine.txt").write_text("local\n")
+    sh(sandbox.repo, "git", "add", "mine.txt")
+    sh(sandbox.repo, "git", "commit", "-q", "-m", "local work")
+    local = head(sandbox)
+    sandbox.push_from_elsewhere("theirs.txt", "remote\n")
+    await f.refresh_issues()
+    await f.refresh_issues()
+    assert head(sandbox, "main") == local and not (sandbox.repo / "theirs.txt").exists()
+    said = notices(notes)
+    assert len(said) == 1 and "commits that origin/main lacks" in said[0] and "1 commit behind" in said[0]
+
+    # On another branch: main's ref is brought up to date; HEAD, its branch and the files are not touched.
+    sh(sandbox.repo, "git", "reset", "-q", "--hard", "HEAD~1")
+    sh(sandbox.repo, "git", "switch", "-q", "-c", "other")
+    (sandbox.repo / "README.md").write_text("on other\n")
+    before = head(sandbox)
+    sandbox.push_from_elsewhere("more.txt", "more\n")
+    await f.refresh_issues()
+    assert sh(sandbox.repo, "git", "branch", "--show-current").strip() == "other" and head(sandbox) == before
+    assert (sandbox.repo / "README.md").read_text() == "on other\n" and not (sandbox.repo / "more.txt").exists()
+    assert head(sandbox, "refs/heads/main") == origin_main(sandbox)
+    assert notices(notes) == []
+
+
+async def test_an_unreachable_origin_is_no_error(sandbox):
+    url = sh(sandbox.repo, "git", "remote", "get-url", "origin").strip()
+    sandbox.push_from_elsewhere("theirs.txt", "remote\n")
+    before = head(sandbox)
+    sh(sandbox.repo, "git", "remote", "set-url", "origin", str(sandbox.repo.parent / "missing.git"))
+    try:
+        f = sandbox.factory()
+        notes, _ = f.bus.subscribe(lambda e: e["type"] == "notice")
+        await f.refresh_issues()
+        sandbox.add_issue(77, "Offline")
+        sandbox.scenario(intake=[{"decision": "REJECT"}])
+        job = await f.run_issue(77)
+        await settle(f)
+        assert job["stage"] == "rejected" and not job.get("error")
+        assert notices(notes) == [] and head(sandbox) == before
+    finally:
+        sh(sandbox.repo, "git", "remote", "set-url", "origin", url)
+
+
+async def test_sync_checkout_off_only_fetches(sandbox):
+    f = sandbox.factory(sync_checkout=False)
+    before = head(sandbox)
+    sandbox.push_from_elsewhere("landed.txt", "x\n", "Add the groundwork (#99)")
+    await f.refresh_issues()
+    assert head(sandbox) == before
+    sandbox.add_issue(78, "Read with the setting off")
+    sandbox.scenario(intake=[{"decision": "REJECT"}])
+    await f.run_issue(78)
+    await settle(f)
+    assert head(sandbox) == before and not (sandbox.repo / "landed.txt").exists()
+    prompt = intake_prompts(sandbox)[0]
+    assert "Your working directory is 1 commit behind origin/main" in prompt and "Add the groundwork (#99)" in prompt
+
+
+async def test_an_update_to_the_factory_s_own_code_asks_for_a_restart_once(sandbox):
+    f = sandbox.factory()
+    f.package_dir = sandbox.repo / "pkg"
+    notes, _ = f.bus.subscribe(lambda e: e["type"] == "notice")
+    sandbox.push_from_elsewhere("pkg/mod.py", "x = 1\n")
+    await f.refresh_issues()
+    said = notices(notes)
+    assert len(said) == 1 and "Restart" in said[0]
+    sandbox.push_from_elsewhere("other.txt", "o\n")
+    await f.refresh_issues()
+    sandbox.push_from_elsewhere("pkg/mod.py", "x = 2\n")
+    await f.refresh_issues()
+    assert notices(notes) == [] and head(sandbox) == origin_main(sandbox)
+
+
+async def test_a_refresh_during_intake_updates_the_checkout_after_it(sandbox):
+    f = sandbox.factory()
+    before = head(sandbox)
+    async with f._intake_checkout():  # an intake run is reading the checkout
+        sandbox.push_from_elsewhere("theirs.txt", "remote\n")
+        await asyncio.wait_for(f.refresh_issues(), 30)
+        assert head(sandbox) == before and f._checkout_pending
+    await settle(f)  # the pending update runs once the intake run is over
+    assert head(sandbox) == origin_main(sandbox) and (sandbox.repo / "theirs.txt").exists()

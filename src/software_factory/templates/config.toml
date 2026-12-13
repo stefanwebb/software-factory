@@ -12,6 +12,13 @@ max_rounds = 3
 # The branch every job starts from and its PR targets.
 base_branch = "main"
 
+# When true, the factory brings this checkout's local base branch up to
+# origin's after a merge, on each queue refresh and before each intake run, by
+# fast-forward only. It never commits, resets, stashes or switches branch here:
+# if local commits or uncommitted files are in the way, it says so once and
+# leaves the checkout alone. False: it only fetches, before intake.
+sync_checkout = true
+
 # How `gh pr merge` merges: "merge", "squash" or "rebase".
 merge_method = "squash"
 

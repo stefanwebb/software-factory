@@ -32,6 +32,21 @@ async def test_auto_merge_merges_and_cleans_up(sandbox):
     assert merge[3] == "--squash" and f"COMMIT: {merge[merge.index('--match-head-commit') + 1]}\n" in ci
     assert not any(c["role"] == "merger" for c in sandbox.calls())
     assert f.merge_queue == [] and f.merge_holder is None
+    # The main checkout was brought up to the merged base.
+    merged = sh(sandbox.origin, "git", "rev-parse", "main").strip()
+    assert sh(sandbox.repo, "git", "rev-parse", "main").strip() == merged
+    assert (sandbox.repo / "feature.txt").read_text() == sh(sandbox.origin, "git", "show", "main:feature.txt")
+
+
+async def test_a_merge_leaves_the_checkout_alone_with_sync_checkout_off(sandbox):
+    sandbox.add_issue(15, "Merged, checkout not synced")
+    f = sandbox.factory(auto_merge=True, sync_checkout=False)
+    before = sh(sandbox.repo, "git", "rev-parse", "main").strip()
+    job = await f.run_issue(15)
+    await settle(f)
+    assert job["stage"] == "merged", job.get("error")
+    assert sh(sandbox.repo, "git", "rev-parse", "main").strip() == before != sh(sandbox.origin, "git", "rev-parse", "main").strip()
+    assert not (sandbox.repo / "feature.txt").exists()
 
 
 async def test_ui_merge_merges_an_approved_job(sandbox):

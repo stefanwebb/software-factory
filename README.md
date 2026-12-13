@@ -133,6 +133,7 @@ the next refresh, and the factory replies on the PR once it's pushed.
 | `concurrency` | 2 | jobs running at once |
 | `max_rounds` | 3 | build → review rounds before a human is asked |
 | `base_branch` | detected | branch jobs start from and PRs target |
+| `sync_checkout` | `true` | fast-forward your checkout's base branch to origin's after a merge, on refresh and before intake (never anything else) |
 | `merge_method` | `squash` | how the merge step merges |
 | `auto_merge` | `false` | send APPROVEd PRs to the merge step without waiting for you |
 | `protected_paths` | config, agents, MCP servers | files no job may modify or delete |

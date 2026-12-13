@@ -436,11 +436,32 @@ ever restart it.
 
 Intake could not have made this decision before, because it has only Read,
 Grep and Glob in the main checkout: it saw neither other jobs nor what had
-merged since the checkout was last pulled. So its prompt now carries two
-lists, both as quoted data: the store's unfinished jobs (issue, title, stage,
-PR, branch) and, after a `git fetch`, up to 20 subjects of the commits on
-`origin/<base>` that the checkout lacks. A replay gets no commit list: it
-judges the commit the original started from.
+merged on `origin/<base>`. So its prompt now carries the store's unfinished
+jobs (issue, title, stage, PR, branch) as quoted data.
+
+For what has merged, the orchestrator keeps the main checkout itself up to
+date (`sync_checkout`, on by default). The factory merges into
+`origin/<base>`, but the operator's checkout used to stay where it was last
+pulled, so intake judged issues against old files, and a server that runs
+from the checkout didn't see merged code on disk. After a merge, at the end
+of each queue refresh and before each intake run, `gitops.update_checkout`
+fetches and fast-forwards the local `<base>`: `merge --ff-only` when it is
+checked out, `fetch origin <base>:<base>` when another branch is. That is
+all it does there: no merge commit, rebase, reset, stash, branch switch or
+push, because the checkout is the operator's. Uncommitted and untracked
+files stay as they are. When the operator's own commits or files are in the
+way, or a merge or rebase is in progress, it leaves the checkout alone and
+says once per reason what to fix. One update runs at a time, and none starts
+while an intake run reads the checkout: a refresh or merge that arrives then
+is remembered and runs when the last intake run ends. When an update changes
+the factory's own package, it says once that the server should be restarted;
+it never restarts itself.
+
+The fast-forward can't always happen, so after it, intake's prompt also
+lists up to 20 subjects of the commits on `origin/<base>` that the checkout
+still lacks, as quoted data. With the default setting and a clean checkout
+that list is empty. A replay never touches the checkout and gets no commit
+list: it judges the commit the original started from.
 
 What can go wrong, and what bounds it. Intake's prompt names the other jobs
 only by title, stage, PR and branch, so it can wait for the wrong thing, and

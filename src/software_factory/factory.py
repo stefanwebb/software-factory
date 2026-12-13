@@ -106,6 +106,12 @@ class Factory:
         self.lock = asyncio.Lock()
         self.filing = asyncio.Lock()  # one follow-up filed at a time, so none is filed twice
         self._background: set[asyncio.Task] = set()
+        self._checkout_lock = asyncio.Lock()  # one update of the main checkout at a time
+        self._intakes = 0  # intake runs reading the main checkout; no update starts while there are any
+        self._checkout_pending = False  # a trigger came during an intake run: update when the last one ends
+        self._checkout_blocked: str | None = None  # what the last "couldn't update the checkout" notice was about
+        self._restart_said = False
+        self.package_dir = Path(__file__).resolve().parent  # the code this server runs
         self.claude_bin = os.environ.get("FACTORY_CLAUDE") or config["claude"]["binary"]
         self.sandbox = Sandbox(config)
         self.gh.secrets = self.sandbox.secrets
@@ -253,6 +259,7 @@ class Factory:
         self.dependencies = {"edges": [{"issue": a, "requires": n} for a, n in sorted(edges)], "cycles": found}
         self.issues_at = now()
         self._publish_issues()
+        await self.sync_checkout()
 
     def _entry(self, number: int, title: str, url: str, author: str | None, job: dict | None) -> dict:
         """One issue of the queue. An issue whose job is on hold counts as queued again: `held` names that job."""
@@ -781,14 +788,99 @@ class Factory:
         except Exception as e:  # noqa: BLE001 - a stale PR description shouldn't stop the job
             self.notice(f"{job['id']}: couldn't update PR #{job['pr']}: {e}")
 
+    # ---- the main checkout ----------------------------------------------------
+
+    async def sync_checkout(self) -> None:
+        """After a merge and a queue refresh: fast-forward the main checkout's base branch, unless an update is
+        already running, or intake is reading the checkout (then it runs when the last intake run ends)."""
+        try:
+            if not self.config.sync_checkout or self._checkout_lock.locked():
+                return
+        except Exception as e:  # noqa: BLE001 - a bad setting is the config check's to report
+            log.warning("%s: not updating the checkout: %s", self.name, e)
+            return
+        if self._intakes:
+            self._checkout_pending = True
+            return
+        async with self._checkout_lock:
+            await self._update_checkout()
+
+    @contextlib.asynccontextmanager
+    async def _intake_checkout(self):
+        """Around an intake run: bring the checkout up to date first (only fetch when the setting is off, or
+        another intake run is reading it), and hold off updates until the run ends."""
+        async with self._checkout_lock:
+            try:
+                sync = self.config.sync_checkout
+            except Exception:  # noqa: BLE001 - a bad setting is the config check's to report
+                sync = False
+            if sync and not self._intakes:
+                await self._update_checkout()
+            else:
+                await self._fetch_base_quietly()
+            self._intakes += 1
+        try:
+            yield
+        finally:
+            self._intakes -= 1
+            if not self._intakes and self._checkout_pending:
+                self._checkout_pending = False
+                task = asyncio.get_running_loop().create_task(self.sync_checkout())
+                self._background.add(task)
+                task.add_done_callback(self._background.discard)
+
+    async def _fetch_base_quietly(self) -> None:
+        try:
+            await gitops.git(self.paths.repo, "fetch", "origin", self.config.base)
+        except Exception:  # noqa: BLE001 - offline, or no such ref: intake judges from what is here
+            pass
+
+    async def _update_checkout(self) -> None:
+        """Fast-forward the main checkout's base branch, and say once what the operator must fix if they must."""
+        base = self.config.base
+        try:
+            res = await gitops.update_checkout(self.paths.repo, base)
+        except Exception as e:  # noqa: BLE001 - the checkout is the operator's; nothing may fail over it
+            log.warning("%s: couldn't update the checkout's %s: %s", self.name, base, e)
+            return
+        if res.outcome in ("updated", "current"):
+            self._checkout_blocked = None
+        if res.outcome == "updated":
+            log.info("%s: fast-forwarded %s %s..%s (%d commit%s)", self.name, base, res.old[:7], res.new[:7],
+                     res.count, "" if res.count == 1 else "s")
+            package = self.package_dir.resolve()
+            if not self._restart_said and any((self.paths.repo / p).resolve().is_relative_to(package)
+                                              for p in res.changed):
+                self._restart_said = True
+                self.notice(f"{self.name}: the checkout now has newer factory code than this server is running. "
+                            "Restart it (`factory serve`) to run the new code.", level="info")
+        elif res.outcome in ("local-commits", "files-in-way"):
+            key = res.outcome + ("\0" + "\0".join(sorted(res.files)) if res.files else "")
+            if key == self._checkout_blocked:
+                return
+            self._checkout_blocked = key
+            behind = f"{res.behind} commit{'' if res.behind == 1 else 's'} behind origin/{base}"
+            if res.outcome == "local-commits":
+                self.notice(f"{self.name}: couldn't update the checkout: its {base} has commits that origin/{base} "
+                            f"lacks, and it is {behind}. Pull or rebase {base} yourself.")
+            else:
+                self.notice(f"{self.name}: couldn't update the checkout: its {base} is {behind}, and these "
+                            f"uncommitted or untracked files are in the way: {', '.join(res.files)}. Commit, "
+                            "stash or move those files.")
+        elif res.outcome == "failed":
+            log.info("%s: didn't update the checkout's %s: %s", self.name, base, res.detail)
+        else:
+            log.debug("%s: checkout's %s not updated: %s", self.name, base, res.outcome)
+
     # ---- the steps ------------------------------------------------------------
 
     async def _intake(self, job: dict) -> None:
         task = "Task: decide whether the factory should build this issue, and at what scope."
         if note := job.get("intake_note"):
             task += "\n" + note
-        out = await self._agent(job, "intake", "intake", self.config.model("intake"),
-                                await self._intake_context(job) + task, cwd=self.paths.repo)
+        async with self._intake_checkout():
+            out = await self._agent(job, "intake", "intake", self.config.model("intake"),
+                                    await self._intake_context(job) + task, cwd=self.paths.repo)
         job["intake_note"] = None  # said once; a run that failed and is resumed says it again
         (self.job_dir(job) / "intake.md").write_text(roles.intake_md(out))
         job["intake"] = {k: out[k] for k in ("decision", "risk", "surfaces", "rescoped")}
@@ -832,7 +924,6 @@ class Factory:
     async def _base_news(self, job: dict) -> str:
         """Commits on the base that the main checkout, which intake reads, doesn't have yet (a replay has none)."""
         try:
-            await gitops.git(self.paths.repo, "fetch", "origin", job["base"])
             out = await gitops.git(self.paths.repo, "log", "--format=%h %s", f"HEAD..origin/{job['base']}")
         except Exception:  # noqa: BLE001 - offline, or no such ref: intake judges from what is here
             return ""
@@ -1576,6 +1667,7 @@ class Factory:
                 move(other, "merging")
                 self.note(other, f"#{job['issue']} is merged; merging PR #{other['pr']}")
                 self._start(other)
+        await self.sync_checkout()
 
     async def _mark_closed(self, job: dict) -> None:
         """The PR was closed on GitHub without merging: the job ends as rejected."""

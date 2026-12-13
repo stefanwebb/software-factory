@@ -52,6 +52,8 @@ def test_replay_reaches_verdict_without_github_or_push(sandbox, replay_env, caps
     original_dir = sandbox.repo / "factory" / "jobs" / job["id"]
     before_files = folder_bytes(original_dir)
     before_branch = sh(sandbox.repo, "git", "rev-parse", job["branch"])
+    sandbox.push_from_elsewhere("later.txt", "merged since\n")  # a replay never moves the checkout to it
+    before_checkout = sh(sandbox.repo, "git", "rev-parse", "HEAD", "refs/heads/main")
     before_remote = sh(sandbox.repo, "git", "ls-remote", str(sandbox.origin))
     before_pr = sandbox.gh()["prs"][str(job["pr"])]
     gh_calls = len(sandbox.gh_calls())
@@ -96,6 +98,8 @@ def test_replay_reaches_verdict_without_github_or_push(sandbox, replay_env, caps
     assert folder_bytes(original_dir) == before_files
     assert sh(sandbox.repo, "git", "rev-parse", job["branch"]) == before_branch
     assert sandbox.gh()["prs"][str(job["pr"])] == before_pr
+    assert sh(sandbox.repo, "git", "rev-parse", "HEAD", "refs/heads/main") == before_checkout
+    assert not (sandbox.repo / "later.txt").exists()
     assert_cleaned_up(sandbox, replay)
 
 

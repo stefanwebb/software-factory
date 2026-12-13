@@ -399,6 +399,86 @@ def test_extra_args_may_not_set_setting_sources():
     assert check_claude_extra_args(["--effort", "low"]) == ["--effort", "low"]
 
 
+def test_sync_checkout_setting_is_a_boolean(sandbox):
+    cfg = sandbox.factory().config
+    assert cfg.sync_checkout is True
+    cfg.data["sync_checkout"] = False
+    assert cfg.sync_checkout is False
+    for bad in ("yes", 1, None):
+        cfg.data["sync_checkout"] = bad
+        with pytest.raises(ConfigError, match="sync_checkout must be true or false"):
+            cfg.sync_checkout
+
+
+async def test_update_checkout_fast_forwards_only(sandbox):
+    from software_factory.gitops import update_checkout
+    repo = sandbox.repo
+    git = lambda *a: subprocess.run(["git", *a], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()  # noqa: E731
+    old = git("rev-parse", "main")
+
+    # current
+    res = await update_checkout(repo, "main")
+    assert res.outcome == "current"
+
+    # updated: the fields say what moved
+    sandbox.push_from_elsewhere("a.txt", "a\n")
+    new = sandbox.push_from_elsewhere("sub/b.txt", "b\n")
+    res = await update_checkout(repo, "main")
+    assert (res.outcome, res.old, res.new, res.count) == ("updated", old, new, 2)
+    assert sorted(res.changed) == ["a.txt", "sub/b.txt"]
+    assert git("rev-parse", "HEAD") == new and (repo / "sub" / "b.txt").read_text() == "b\n"
+
+    # files-in-way: a modified tracked file and an untracked file that the incoming commit both changes
+    sandbox.push_from_elsewhere("a.txt", "a2\n")
+    sandbox.push_from_elsewhere("c.txt", "c\n")
+    (repo / "a.txt").write_text("mine\n")
+    (repo / "c.txt").write_text("mine too\n")
+    res = await update_checkout(repo, "main")
+    assert res.outcome == "files-in-way" and res.behind == 2
+    assert set(res.files) == {"a.txt", "c.txt"}
+    assert git("rev-parse", "HEAD") == new and (repo / "a.txt").read_text() == "mine\n"
+    git("checkout", "--", "a.txt")
+    (repo / "c.txt").unlink()
+
+    # busy: a merge in progress or a locked index
+    for marker in ("MERGE_HEAD", "index.lock"):
+        (repo / ".git" / marker).write_text(new + "\n")
+        assert (await update_checkout(repo, "main")).outcome == "busy"
+        (repo / ".git" / marker).unlink()
+    assert git("rev-parse", "HEAD") == new
+
+    # another branch checked out: the ref moves, HEAD and the tree don't
+    git("switch", "-q", "-c", "other")
+    (repo / "README.md").write_text("edited\n")
+    res = await update_checkout(repo, "main")
+    origin_main = git("rev-parse", "origin/main")
+    assert res.outcome == "updated" and git("rev-parse", "main") == origin_main
+    assert git("branch", "--show-current") == "other" and git("rev-parse", "HEAD") == new
+    assert (repo / "README.md").read_text() == "edited\n" and not (repo / "c.txt").exists()
+    git("checkout", "--", "README.md")
+    git("switch", "-q", "main")
+
+    # local-commits: main has a commit origin lacks
+    sandbox.push_from_elsewhere("d.txt", "d\n")
+    (repo / "mine.txt").write_text("local\n")
+    git("add", "mine.txt")
+    git("commit", "-q", "-m", "local work")
+    local = git("rev-parse", "HEAD")
+    res = await update_checkout(repo, "main")
+    assert res.outcome == "local-commits" and res.behind == 1 and git("rev-parse", "main") == local
+
+    # offline: origin can't be reached
+    url = git("remote", "get-url", "origin")
+    git("remote", "set-url", "origin", str(repo.parent / "missing.git"))
+    assert (await update_checkout(repo, "main")).outcome == "offline"
+    git("remote", "set-url", "origin", url)
+
+    # no-branch: nothing is created
+    git("branch", "-m", "main", "other2")
+    assert (await update_checkout(repo, "main")).outcome == "no-branch"
+    assert git("branch", "--list", "main") == ""
+
+
 async def test_extra_args_setting_sources_stops_the_job_before_claude_runs(sandbox):
     sandbox.add_issue(1, "Bad extra_args")
     f = sandbox.factory()
