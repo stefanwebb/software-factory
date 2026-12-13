@@ -388,6 +388,17 @@ def test_settings_refuse_to_overwrite_a_broken_file(sandbox, machine_home):
     assert config.read_bytes() == before
 
 
+def test_settings_page_refuses_an_empty_port_before_sending():
+    js = STATIC.joinpath("app.js").read_text()
+    body = js[js.index("function saveSettings("):]
+    body = body[:min(i for i in (body.find("\nfunction ", 1), body.find("\n// ----")) if i != -1)]
+    # An empty or non-numeric port is refused on the page, before the change check and the host confirmation.
+    message = "Enter a port number from 1 to 65535."
+    assert message in body
+    assert body.index(message) < body.index("Nothing changed.") and body.index(message) < body.index("window.confirm(")
+    assert '$("set-port").focus()' in body
+
+
 def test_settings_and_repos_are_written_only_from_this_machine(sandbox, machine_home):
     config, listed = machine_home / "config.toml", machine_home / "repos.json"
     app = create_app(sandbox.factory())

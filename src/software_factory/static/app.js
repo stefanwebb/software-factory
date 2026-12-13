@@ -1613,6 +1613,11 @@ function saveSettings(button) {
   const host = $("set-host").value.trim();
   const port = $("set-port").value.trim();
   const native = $("set-native").checked;
+  if (!port) {  // a number input reads "" when empty and when it holds text that isn't a number
+    toast("Enter a port number from 1 to 65535.");
+    $("set-port").focus();
+    return;
+  }
   if (host !== String(server.host.value)) changes.host = host;
   if (port !== String(server.port.value)) changes.port = Number(port);  // the server refuses anything but 1–65535
   if (native !== !!notify.native.value) changes.native = native;
