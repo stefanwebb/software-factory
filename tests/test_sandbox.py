@@ -107,10 +107,13 @@ def test_no_browser_when_its_python_would_open_the_home_folder(sandbox, tmp_path
     f.sandbox.loopback, f.sandbox.browser_setting = ["builder"], str(FAKE_BIN / "gh")  # any program will do
     assert f.sandbox.browser("builder") == (FAKE_BIN / "gh").resolve()
     cfg = sandbox.repo / "factory" / "config.toml"
-    cfg.write_text(cfg.read_text().replace("[sandbox]\n", f'[sandbox]\nloopback = ["builder"]\n'
-                                                          f'browser = "{FAKE_BIN / "gh"}"\n'))
+    plain = cfg.read_text()
     monkeypatch.setenv("FACTORY_SRT", "/nonexistent/srt")  # keep the sandbox self-test out of this
-    cli.main(["doctor", "--repo", str(sandbox.repo)])
+    code = cli.main(["doctor", "--repo", str(sandbox.repo)])  # the exit code without loopback roles
+    capsys.readouterr()
+    cfg.write_text(plain.replace("[sandbox]\n", f'[sandbox]\nloopback = ["builder"]\n'
+                                                f'browser = "{FAKE_BIN / "gh"}"\n'))
+    assert cli.main(["doctor", "--repo", str(sandbox.repo)]) == code
     assert f"note  headless browser for those roles: {(FAKE_BIN / 'gh').resolve()}" in capsys.readouterr().out
 
     # A Python installed into the home folder, a folder directly in it, or above it: the roles get no browser.
@@ -125,10 +128,98 @@ def test_no_browser_when_its_python_would_open_the_home_folder(sandbox, tmp_path
                              git_dirs=(sandbox.repo / ".git", sandbox.repo / ".git"))
     assert str(tmp_path.resolve()) not in launch.profile["filesystem"]["allowRead"]
     assert not (tmp_path / "job" / "sandbox" / "browser").exists()
-    cli.main(["doctor", "--repo", str(sandbox.repo)])
+    assert cli.main(["doctor", "--repo", str(sandbox.repo)]) == code  # a warning, not a failed check
     out = capsys.readouterr().out
-    assert "note  no headless browser for those roles: the factory's Python is in" in out
-    assert "they get the ports only" in out
+    assert ("warn  The [sandbox] loopback roles (builder) have no headless browser: the factory's Python is in "
+            in out)
+    assert "Run the factory from a Python that isn't your home folder" in out
+    assert "note  headless browser" not in out
+
+    # No browser at all: missing, with its own fix.
+    cfg.write_text(plain.replace("[sandbox]\n", f'[sandbox]\nloopback = ["builder"]\n'
+                                                f'browser = "{tmp_path / "missing"}"\n'))
+    assert cli.main(["doctor", "--repo", str(sandbox.repo)]) == code
+    out = capsys.readouterr().out
+    assert ("warn  The [sandbox] loopback roles (builder) have no headless browser: none was found on this machine. "
+            "Set [sandbox] browser to a Chromium-family binary, or run `npx playwright install chromium`.") in out
+
+
+def test_browser_status_says_why_the_loopback_roles_have_none(sandbox, tmp_path, monkeypatch):
+    from software_factory import sandbox as sandbox_mod
+    monkeypatch.setattr(sandbox_mod, "PLAYWRIGHT_CACHES", (str(tmp_path / "cache"),))  # an empty Playwright cache
+    base = sandbox.factory().config.data["sandbox"]
+    roles = ["builder", "reviewer-ux"]
+
+    def box(**settings) -> Sandbox:
+        return sandbox.factory(sandbox={**base, "loopback": roles, **settings}).sandbox
+
+    # A usable browser: available, and the loopback roles get it.
+    chrome = box(browser=str(FAKE_BIN / "gh"))  # any program will do
+    status = chrome.browser_status()
+    assert status.state == "available" and not status.warning and status.binary == (FAKE_BIN / "gh").resolve()
+    assert status.message == f"headless browser for those roles: {status.binary}" and status.prompt_line == ""
+    assert all(chrome.browser(role) == status.binary for role in roles) and chrome.browser("reviewer-code") is None
+    assert status.to_dict()["binary"] == str(status.binary)
+
+    # No browser at all: missing, with both fixes.
+    status = box(browser=str(tmp_path / "missing")).browser_status()
+    assert (status.state, status.roles, status.binary) == ("missing", roles, None)
+    assert status.reason == "none was found on this machine"
+    assert status.message == ("The [sandbox] loopback roles (builder, reviewer-ux) have no headless browser: none was "
+                              "found on this machine. Set [sandbox] browser to a Chromium-family binary, or run "
+                              "`npx playwright install chromium`.")
+    assert box().browser_status().state == "missing"  # nothing set, and nothing in Playwright's cache
+    assert box().browser("builder") is None
+
+    # A browser, but the factory's Python is in a folder directly in the home folder: withheld.
+    home = tmp_path / "home"
+    python = home / ".local" / "bin" / "python3"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(sys, "executable", str(python))
+    monkeypatch.setattr(sys, "base_prefix", str(home / ".local"))
+    withheld = box(browser=str(FAKE_BIN / "gh"))
+    status = withheld.browser_status()
+    assert (status.state, status.binary) == ("withheld", None)
+    assert status.reason == sandbox_mod.python_reads()[1] and "would open too much of your home folder" in status.reason
+    assert status.message.startswith("The [sandbox] loopback roles (builder, reviewer-ux) have no headless browser: "
+                                      f"{status.reason}. Run the factory from a Python that isn't your home folder")
+    assert status.prompt_line.startswith(f"Headless browser: none, because {status.reason}. The operator has been told.")
+    assert all(withheld.browser(role) is None for role in roles)
+    assert box(browser=str(tmp_path / "missing")).browser_status().state == "missing"  # missing wins over withheld
+    assert status.to_dict() == {"state": "withheld", "roles": roles, "binary": None, "reason": status.reason,
+                                "remedy": status.remedy, "message": status.message}
+
+    # Nothing to say: the sandbox off, or no role in loopback.
+    assert box(enabled=False).browser_status() is None
+    assert box(loopback=[]).browser_status() is None
+
+
+async def test_loopback_roles_without_a_browser_are_told_why_once(sandbox, tmp_path, monkeypatch):
+    from software_factory import sandbox as sandbox_mod
+    monkeypatch.setattr(sandbox_mod, "PLAYWRIGHT_CACHES", (str(tmp_path / "cache"),))
+    sandbox.add_issue(1, "Add a settings page")
+    sandbox.scenario(intake=[{"risk": "medium", "surfaces": ["ui"]}])  # the UX and UI reviewers run too
+    listed = ("builder", "reviewer-ux", "reviewer-ui")
+    f = sandbox.factory()
+    f.sandbox.loopback, f.sandbox.browser_setting = list(listed), str(tmp_path / "missing")
+    job = await f.run_issue(1)
+    await settle(f)
+    job = f.store.get(job["id"])
+    assert job["stage"] == "approved", job.get("error")
+
+    script = f.sandbox.browser_command(f.job_dir(job))
+    calls = sandbox.calls()
+    assert set(listed) <= {c["role"] for c in calls}
+    for call in calls:
+        told = "Headless browser: none, because none was found on this machine." in call["prompt"]
+        assert told == (call["role"] in listed), call["role"]
+        assert "run goto" not in call["prompt"] and "--screenshot" not in call["prompt"]
+        assert not any(str(script) in rule for rule in call["allowed"])
+        assert "Headless browser: `" not in call["prompt"]
+    assert not script.exists()
+    lines = [a["text"] for a in job["activity"] if "ran without a headless browser" in a["text"]]
+    assert lines == ["builder ran without a headless browser: none was found on this machine"]
+    assert job["browser_warned"] is True
 
 
 def test_find_browser_prefers_the_setting_then_playwrights_newest_shell(tmp_path, monkeypatch):

@@ -15,7 +15,9 @@ anything listening on this machine's loopback (a dev server, an editor's local
 bridge); see docs/security/sandbox.mdx for what that opens. Such a role also
 gets a headless browser when one is installed (`[sandbox] browser`): Chromium
 as a single process, so it starts inside the sandbox and reaches only what the
-agent does. `[sandbox] unix_sockets` lists socket paths every role may use.
+agent does. When those roles get none, `Sandbox.browser_status()` says why, and
+`factory serve`, `factory doctor`, the page and the agents' prompts report it.
+`[sandbox] unix_sockets` lists socket paths every role may use.
 
 Everything outside your home folder (system files, Homebrew, /usr) stays
 readable; that is how the sandbox runtime works. The orchestrator itself, which
@@ -67,6 +69,10 @@ kill "$watchdog" 2>/dev/null
 exit $code
 """
 PLAYWRIGHT_CACHES = ("~/Library/Caches/ms-playwright", "~/.cache/ms-playwright")
+MISSING_REASON = "none was found on this machine"
+MISSING_REMEDY = "Set [sandbox] browser to a Chromium-family binary, or run `npx playwright install chromium`."
+WITHHELD_REMEDY = ("Run the factory from a Python that isn't your home folder, a folder above it or a folder directly in "
+                   "it (such as ~/.local).")
 KEEP_ENV = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ")
 
 
@@ -119,6 +125,39 @@ class Launch:
         # quoted string. It also forces TMPDIR=/tmp/claude, so set ours inside.
         script = f"export TMPDIR={shlex.quote(str(self.tmp))}; exec {shlex.join(cmd)}"
         return [self.binary, "--settings", str(self.settings), "-c", script]
+
+
+@dataclass
+class BrowserStatus:
+    """Whether the roles in `[sandbox] loopback` get a headless browser: "available", "missing" or "withheld"."""
+    state: str
+    roles: list[str]
+    binary: Path | None = None
+    reason: str = ""
+    remedy: str = ""
+
+    @property
+    def warning(self) -> bool:
+        return self.state != "available"
+
+    @property
+    def message(self) -> str:
+        if not self.warning:
+            return f"headless browser for those roles: {self.binary}"
+        return (f"The [sandbox] loopback roles ({', '.join(self.roles)}) have no headless browser: {self.reason}. "
+                f"{self.remedy}")
+
+    @property
+    def prompt_line(self) -> str:
+        """The line a loopback role's prompt gets in place of the browser commands; "" when there is a browser."""
+        if not self.warning:
+            return ""
+        return (f"Headless browser: none, because {self.reason}. The operator has been told. Say in your report that "
+                "the page wasn't loaded and why, and don't look for, install or start another browser.")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"state": self.state, "roles": list(self.roles), "binary": str(self.binary) if self.binary else None,
+                "reason": self.reason, "remedy": self.remedy, "message": self.message}
 
 
 def find_browser(configured: str = "") -> Path | None:
@@ -205,9 +244,24 @@ class Sandbox:
     def browser(self, role: str) -> Path | None:
         """The headless browser binary this role's sandbox gets: only a role that may use local ports has one, and
         only when the factory's Python can be made readable for `browser run` without opening the home folder."""
-        if not (self.enabled and self.local_ports(role)) or not python_reads()[0]:
+        if not (self.enabled and self.local_ports(role)):
             return None
-        return find_browser(self.browser_setting)
+        status = self.browser_status()
+        return status.binary if status and not status.warning else None
+
+    def browser_status(self) -> BrowserStatus | None:
+        """Whether the roles in `[sandbox] loopback` get a headless browser, and why not; None when the sandbox is off
+        or no role is in `loopback`. No browser at all is "missing"; one that `browser run` can't be given the
+        factory's Python for is "withheld"."""
+        if not (self.enabled and self.loopback):
+            return None
+        browser = find_browser(self.browser_setting)
+        if not browser:
+            return BrowserStatus("missing", self.loopback, reason=MISSING_REASON, remedy=MISSING_REMEDY)
+        folders, unsafe = python_reads()
+        if not folders:
+            return BrowserStatus("withheld", self.loopback, reason=unsafe, remedy=WITHHELD_REMEDY)
+        return BrowserStatus("available", self.loopback, binary=browser)
 
     @staticmethod
     def browser_command(job_dir: Path) -> Path:

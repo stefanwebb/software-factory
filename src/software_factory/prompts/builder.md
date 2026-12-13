@@ -71,7 +71,7 @@ you a headless browser, check a UI change in a real page: start the app on
 your port the way the repo guidance says, load the changed pages, read the
 rendered DOM and look at a screenshot. When you have no browser, or the repo
 guidance gives no safe way to run the app, say in `validation` that the page
-wasn't loaded.
+wasn't loaded, and why (with the reason your prompt gives, when it gives one).
 
 ## Commit
 
