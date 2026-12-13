@@ -4,7 +4,8 @@ It runs `tailscale serve <port>` in the foreground as a child of the server and 
 stops. A port that something already serves is left alone. Sharing counts as started only once
 `tailscale serve status --json` lists the port (at the top level or under a `Foreground` session); what the child
 prints is only shown to the operator, never parsed. Until then the share is pending, and a watcher thread reports
-a later success, or the child exiting. Only `status --json`, `serve status --json`
+a later success, or the child exiting. Funnel is checked before the child starts, and again on the answer that
+first lists the port: if it's on then, the child is stopped and the page isn't shared. Only `status --json`, `serve status --json`
 and `serve <port>` are ever run: never `funnel`, never `--bg`. $FACTORY_TAILSCALE names the command.
 """
 
@@ -30,10 +31,15 @@ SHARE_WAIT = 3  # seconds `start()` waits for the port to be served before retur
 POLL = 0.5  # seconds between checks of the child and of `serve status --json`
 STOP_WAIT = 5  # seconds to wait after SIGTERM before killing it
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+FUNNEL_ON = "this machine has Tailscale Funnel turned on (public internet); turn it off to share"
 
 
 class Unavailable(Exception):
     """The tailnet can't be shared; the message is the one-line reason."""
+
+
+class Funnel(Unavailable):
+    """Funnel is on in the `serve status --json` answer that lists the port."""
 
 
 def find() -> str | None:
@@ -146,12 +152,17 @@ def _serve_status(binary: str) -> dict | None:
 
 
 def _serving(binary: str, port: int) -> bool:
-    """Whether `serve status --json` lists `port` now; a failing or unreadable answer counts as not yet."""
+    """Whether `serve status --json` lists `port` now; a failing or unreadable answer counts as not yet.
+    Raises Funnel when the answer that lists it has Funnel turned on."""
     try:
         status = _serve_status(binary)
     except Unavailable:
         return False
-    return status is not None and port in served_ports(status)
+    if status is None or port not in served_ports(status):
+        return False
+    if funnel_on(status):
+        raise Funnel(FUNNEL_ON)
+    return True
 
 
 def is_served(binary: str, port: int) -> bool:
@@ -161,7 +172,7 @@ def is_served(binary: str, port: int) -> bool:
     if status is None:
         return False
     if funnel_on(status):
-        raise Unavailable("this machine has Tailscale Funnel turned on (public internet); turn it off to share")
+        raise Unavailable(FUNNEL_ON)
     return port in served_ports(status)
 
 
@@ -204,7 +215,12 @@ class Share:
                 share.stop()
                 raise Unavailable(f"tailscale serve stopped at once: {reason}")
             waited = time.monotonic() - began
-            if waited >= EARLY_EXIT and _serving(binary, port):
+            try:
+                serving = waited >= EARLY_EXIT and _serving(binary, port)
+            except Funnel:
+                share.stop()
+                raise Unavailable(FUNNEL_ON) from None
+            if serving:
                 share.shared = True
                 return share
             if waited >= SHARE_WAIT:
@@ -225,8 +241,10 @@ class Share:
         lines = self.output_lines()
         return lines[-1] if lines else f"exit status {code}"
 
-    def watch(self, on_shared: Callable[[], None], on_ended: Callable[[str], None]) -> None:
-        """Report, from a daemon thread, when the port gets served and when the child exits on its own."""
+    def watch(self, on_shared: Callable[[], None], on_ended: Callable[[str], None],
+              on_refused: Callable[[str], None]) -> None:
+        """Report, from a daemon thread, when the port gets served and when the child exits on its own. If Funnel
+        is on once the port is served, it stops the child and reports that instead."""
         if not self.proc:
             return
 
@@ -237,7 +255,16 @@ class Share:
                     if not self._stopping.is_set():
                         on_ended(reason)
                     return
-                if not self.shared and _serving(self.binary, self.port) and not self._stopping.is_set():
+                if self.shared:
+                    continue
+                try:
+                    serving = _serving(self.binary, self.port)
+                except Funnel as e:
+                    if not self._stopping.is_set():
+                        self.stop()
+                        on_refused(str(e))
+                    return
+                if serving and not self._stopping.is_set():
                     self.shared = True
                     on_shared()
 

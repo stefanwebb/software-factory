@@ -94,6 +94,7 @@ class Factory:
         self.drain_failed: set[str] = set()
         self.merge_queue: list[str] = []  # jobs at the merge step, in order of arrival; one merges at a time
         self.merge_holder: str | None = None  # the job whose turn it is
+        self.merge_phase: str | None = None  # what the holder is doing: sync, checks, fix-conflict or fix-checks
         self._merge_changed = asyncio.Event()  # set (and replaced) whenever the queue or a job's stage changes
         self.lock = asyncio.Lock()
         self._background: set[asyncio.Task] = set()
@@ -123,6 +124,8 @@ class Factory:
         queue = self.config.labels["queue"]
         return {**job, "active": job["id"] in self.tasks, "totals": costs.totals(job),
                 "merge_position": self._merge_position(job["id"]),
+                "merge_phase": self.merge_phase if job["id"] == self.merge_holder else None,
+                "merge_waits_for": self._merge_waits_for(job),
                 "follow_ups": [{**f, "file_url": followups.issue_link(job, f, queue)}
                                for f in job.get("follow_ups") or []]}
 
@@ -972,6 +975,19 @@ class Factory:
             return 0
         return [j for j in self.merge_queue if j != self.merge_holder].index(job_id) + 1
 
+    def _merge_waits_for(self, job: dict) -> int | None:
+        """The issue whose job must merge before this waiting one; None when nothing holds it back."""
+        if job["id"] not in self.merge_queue or job["id"] == self.merge_holder:
+            return None
+        blocker = self._merge_blocker(job)
+        return blocker["issue"] if blocker else None
+
+    def _merge_phase_is(self, job: dict, phase: str) -> None:
+        """Note what the merging job is doing now, for the page (in memory only)."""
+        if self.merge_phase != phase:
+            self.merge_phase = phase
+            self.save(job)
+
     def _depends_on(self, job: dict, issue: int, seen: set[int]) -> bool:
         """Whether `job`'s issue depends on `issue`, directly or through other jobs' issues."""
         for n in job.get("requires") or []:
@@ -1009,11 +1025,13 @@ class Factory:
         try:
             if await self._merge_turn(job):
                 self.merge_holder = job["id"]
+                self.merge_phase = "sync"
                 self.save(job)
                 await self._merge_now(job)
         finally:
             if self.merge_holder == job["id"]:
                 self.merge_holder = None
+                self.merge_phase = None
             if job["id"] in self.merge_queue:
                 self.merge_queue.remove(job["id"])
             self._merge_wake()
@@ -1057,6 +1075,7 @@ class Factory:
         fixes = moved = 0
         reruns: dict[str, int] = {}  # head commit -> how many times its failed checks were re-run
         while True:
+            self._merge_phase_is(job, "sync")
             if (await self.gh.pr(job["pr"]))["state"] == "MERGED":
                 await self._mark_merged(job, "the PR was already merged")
                 return
@@ -1074,6 +1093,7 @@ class Factory:
                 await self._push(job)
                 head = await gitops.head(worktree)
                 if self.config.ci["required"]:
+                    self._merge_phase_is(job, "checks")
                     checks = await self._ci(job, head, new=head != before, rerun=self._rerun_slot(reruns, head))
                     while checks["verdict"] == "FAIL" and checks["rerun"]:
                         reruns[head] = reruns.get(head, 0) + 1
@@ -1131,6 +1151,7 @@ class Factory:
                 await self._to_needs_human(job)
                 return
             fixes += 1
+            self._merge_phase_is(job, "fix-conflict" if problem["kind"] == "conflict" else "fix-checks")
             if not await self._merger(job, problem, fixes):
                 return
 

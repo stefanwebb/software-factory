@@ -104,7 +104,8 @@ factory token                                     save the agents' login token (
 
 You approve by merging. Press **Merge PR** on an approved job and the factory
 puts it in the merge queue: one PR at a time, it merges the latest base into
-the branch, waits for the PR's checks and merges. A merger agent fixes a
+the branch, waits for the PR's checks and merges. The board's **Merging**
+column shows what is merging now and what waits behind it. A merger agent fixes a
 conflict or a failing check, and what it can't fix comes back to you. Or merge
 the PR on GitHub yourself: the factory notices on the next queue refresh and
 marks the job merged; closing the PR without merging rejects the job. You can also give feedback on the PR itself: comments,
