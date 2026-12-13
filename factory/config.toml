@@ -191,3 +191,9 @@ step = 10
 binary = "claude"
 # Extra arguments for every `claude -p` call.
 extra_args = []
+
+# Auto-refresh. `issues_interval`: while it is on, look for new issues with
+# the queue label every 7 seconds (one GitHub call), between the full checks.
+# The full check's own interval stays at its default.
+[watch]
+issues_interval = 7
