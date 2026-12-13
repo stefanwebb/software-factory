@@ -257,17 +257,18 @@ def test_page_keeps_every_view_and_call_inside_a_repository():
     js = STATIC.joinpath("app.js").read_text()
     # Calls about jobs, issues, follow-ups and the queue go through repoPath(); only the machine's routes are spelled out.
     assert set(re.findall(r'[`"](/api/[a-z/]*)', js)) == {"/api/repos/", "/api/repos/sync", "/api/events"}
-    # The dependency graph and the feedback view are views of one repository, like its board and its jobs;
+    # The dependency graph, usage and feedback are views of one repository, like its board and its jobs;
     # the old denials address still matches, and opens the feedback view.
-    assert r"(?:\/(job)\/([^/]+)|\/(graph|feedback|denials))?$/" in js
+    assert "`^#/r/([^/]+)(?:/(job)/([^/]+)|/(${NAMED_VIEWS}))?$`" in js
+    assert 'graph: { label: "Graph", rest: "/graph"' in js and 'usage: { label: "Usage", rest: "/usage"' in js
+    assert 'feedback: { label: "Feedback", rest: "/feedback"' in js and '"denials"].join("|")' in js
     assert "S.deps = r ? r.deps : NO_DEPS;" in js
-    assert not re.search(r'[`"]#/(job|graph|feedback|denials)', js)
-    # The repository tabs and the Board | Graph | Feedback tabs share the bar under the top bar.
+    assert not re.search(r'[`"]#/(job|graph|usage|feedback|denials)', js)
+    # The repository tabs and the Board | Graph | Usage | Feedback tabs share the bar under the top bar.
     index = STATIC.joinpath("index.html").read_text()
     bar = index[index.index('<div class="subbar"'):]
     bar = bar[:bar.index("</div>")]
-    assert 'id="repos"' in bar and 'data-view="board"' in bar and 'data-view="graph"' in bar
-    assert 'data-view="feedback"' in bar
+    assert 'id="repos"' in bar and all(f'data-view="{v}"' in bar for v in ("board", "graph", "usage", "feedback"))
 
 
 def test_page_script_registers_the_worker_and_notifies():

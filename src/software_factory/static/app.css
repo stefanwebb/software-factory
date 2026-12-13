@@ -155,19 +155,28 @@ textarea {
 .conn.live { color: var(--ok); }
 .conn.live::after { content: "live"; }
 
-/* ---- the views: board, graph, feedback, job, blank ---- */
-.kanban, .graph, .layout, .feedback, .blank { flex: 1; min-height: 0; }
+/* ---- the views: board, graph, usage, feedback, job, blank ---- */
+.kanban, .graph, .layout, .usage-view, .feedback, .blank { flex: 1; min-height: 0; }
 body[data-view="board"] .layout, body[data-view="job"] .kanban { display: none; }
 body:not([data-view="feedback"]) .feedback, body[data-view="feedback"] .kanban, body[data-view="feedback"] .layout { display: none; }
 body:not([data-view="graph"]) .graph, body[data-view="graph"] .kanban, body[data-view="graph"] .layout { display: none; }
+body:not([data-view="usage"]) .usage-view, body[data-view="usage"] .kanban, body[data-view="usage"] .layout { display: none; }
 body:not([data-view="blank"]) .blank, body[data-view="blank"] .kanban, body[data-view="blank"] .layout { display: none; }
 body[data-view="job"] .view-toggle, body[data-view="blank"] .view-toggle { display: none; }
 body:not([data-view="board"]) .done-toggle { display: none; }
 .done-toggle { flex: none; }
 .done-toggle[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
-/* tabs: room for more views, so no fixed width and no shared pill */
-.view-toggle { flex: none; display: flex; gap: 4px; }
-.view-toggle a { padding: 4px 10px; border-bottom: 2px solid transparent; color: var(--muted); font-weight: 550; text-decoration: none; }
+/* the front views as tabs: they fill the bar's height, so the current one's underline sits on its bottom edge */
+.view-toggle { flex: none; align-self: stretch; display: flex; gap: 2px; margin: -6px 0; }
+.view-toggle a {
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  font-weight: 550;
+  text-decoration: none;
+}
 .view-toggle a:hover { color: var(--text); }
 .view-toggle a[aria-current="page"] { color: var(--text); border-bottom-color: var(--accent); }
 .top-actions a.ghost {
@@ -190,6 +199,36 @@ table.denials-table td { vertical-align: top; }
 table.denials-table td.example, table.denials-table td.suggestion { white-space: normal; }
 table.denials-table td.example code { word-break: break-all; }
 table.denials-table td.example .fine { margin: 4px 0 0; }
+
+/* ---- usage ---- */
+.usage-view { display: flex; flex-direction: column; overflow: hidden; }
+.usage-view h2 { font-size: 16px; }
+.usage-view .fine { margin: 12px 0 4px; max-width: 760px; }
+.usage-view .kpis { margin-top: 14px; }
+.periods { display: flex; gap: 6px; margin-top: 10px; }
+.periods button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+.usage-block { margin-top: 22px; }
+.usage-block h3 { font-size: 13px; margin-bottom: 6px; }
+.usage-block .pill { margin-left: 4px; }
+table.usage-jobs td.title { white-space: normal; min-width: 200px; }
+table.usage-jobs th { padding: 0; }
+table.usage-jobs th button.sort {
+  width: 100%;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  text-align: inherit;
+}
+table.usage-jobs th button.sort:hover { color: var(--text); }
+.share { display: inline-flex; align-items: center; gap: 8px; }
+.share-bar { display: inline-block; width: 80px; height: 6px; border-radius: 3px; background: var(--panel-2); border: 1px solid var(--border); overflow: hidden; }
+.share-bar > span { display: block; height: 100%; background: var(--accent); }
+.share-pct { min-width: 3ch; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
 
 /* ---- kanban board ---- */
 .kanban {

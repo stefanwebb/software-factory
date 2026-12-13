@@ -136,6 +136,10 @@ class Factory:
         return {"mode": mode, "patterns": denials.aggregate(self.store.jobs.values(), mode,
                                                             denials.rules(self.config), self.sandbox.secrets())}
 
+    def usage(self, period: str) -> dict:
+        """Tokens, cost and time across every job's runs, by step, model, round and job (`costs.usage`)."""
+        return costs.usage(self.store.jobs.values(), period)
+
     def save(self, job: dict) -> None:
         self.store.save(job)
         self.bus.publish({"type": "job", "job": self.public(job)})
