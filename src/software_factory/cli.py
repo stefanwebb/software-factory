@@ -482,6 +482,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         check("[claude] extra_args", True, " ".join(extra) or "none")
     except ConfigError as e:
         check("[claude] extra_args", False, str(e))
+    try:
+        check("sync_checkout", True, "fast-forwards the checkout's base branch" if config.sync_checkout
+              else "off: intake only fetches")
+    except ConfigError as e:
+        check("sync_checkout", False, str(e))
     claude = _out([config["claude"]["binary"], "--version"], repo)
     check("claude CLI", claude is not None, claude or "not found")
     check("gh authenticated", _out(["gh", "auth", "status"], repo) is not None)
