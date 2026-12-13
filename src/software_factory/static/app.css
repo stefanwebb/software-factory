@@ -419,6 +419,10 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
 .handled-item .spacer { flex: 1; }
 .card .line1 { display: flex; align-items: center; gap: 8px; min-height: 22px; }
 .card .id, .card .by, .card .pr { color: var(--muted); font: 12px var(--mono); }
+.card .by { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }  /* long logins shrink first */
+.card .line1 > button { flex: none; }
+/* a Queue card's top line also holds the drag handle and Move up/down: tighter, so it fits a 250px column */
+.card .line1.reorder { gap: 4px; }
 .card .pr:hover { color: var(--accent); }
 .card .spacer { flex: 1; }
 .card .title {

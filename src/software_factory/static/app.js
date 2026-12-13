@@ -462,7 +462,7 @@ function issueCard(issue, { reorder = false, index = 0, count = 0 } = {}) {
   const blocked = issue.blocked_by || [];
   const n = issue.number;
   return h("div", { class: issue.blocked ? "card issue blocked" : "card issue", dataset: { n } },
-    h("div", { class: "line1" },
+    h("div", { class: reorder ? "line1 reorder" : "line1" },
       reorder ? h("button", { type: "button", class: "small ghost drag-handle", "aria-label": `Drag #${n} to reorder`,
         title: "Drag to reorder", dataset: { focus: `drag-${n}` }, onpointerdown: (e) => dragQueue(e, n) }, "⠿") : null,
       h("span", { class: "id" }, `#${n}`),
