@@ -126,6 +126,7 @@ class Factory:
         self.claude_bin = os.environ.get("FACTORY_CLAUDE") or config["claude"]["binary"]
         self.sandbox = Sandbox(config)
         self.gh.secrets = self.sandbox.secrets
+        self.browser_status = self.sandbox.browser_status()  # for the page's banner; prompts work it out per run
 
     # ---- state and events ---------------------------------------------------
 
@@ -172,7 +173,12 @@ class Factory:
             "queue_order": self.queue_order,
             "auto": self.auto_state(),
             "total_usd": round(sum(costs.totals(j)["cost_usd"] for j in jobs), 4),
+            "browser": self.browser_status.to_dict() if self.browser_status else None,
         }
+
+    def refresh_browser_status(self) -> None:
+        """Work out again whether the loopback roles get a headless browser (`snapshot()`'s "browser")."""
+        self.browser_status = self.sandbox.browser_status()
 
     def denials(self) -> dict:
         """Every job's refused tool calls, grouped by kind and pattern."""
@@ -718,7 +724,10 @@ class Factory:
                             if self.sandbox.local_ports(role) else
                             "You can't bind or connect to local ports, so no dev server or browser. ")
                          + "A refused action is the sandbox, not a bug to work around.")
-            if self.sandbox.browser(role):
+            status = self.sandbox.browser_status() if self.sandbox.local_ports(role) else None
+            if status and status.warning:
+                lines.append(status.prompt_line)
+            elif status:
                 browser = self.sandbox.browser_command(self.job_dir(job))
                 lines.append(f"Headless browser: `{browser} --timeout=8000 --window-size=1280,900 "
                              "--screenshot=$TMPDIR/page.png <url>` saves a picture of a page that you can open with "
@@ -805,6 +814,10 @@ class Factory:
         run["permission_mode"] = spec.permission_mode
         if self.sandbox.browser(role):
             spec.allowed.append(f"Bash({self.sandbox.browser_command(self.job_dir(job))} *)")
+        elif (self.sandbox.enabled and self.sandbox.local_ports(role) and not job.get("browser_warned")
+              and (status := self.sandbox.browser_status()) and status.warning):
+            job["browser_warned"] = True
+            self.note(job, f"{role} ran without a headless browser: {status.reason}")
         session = session or str(uuid.uuid4())
         run["session_id"], run["resumed"] = session, resume
         previous = next((r.get("cumulative") for r in reversed(job["runs"][:-1])

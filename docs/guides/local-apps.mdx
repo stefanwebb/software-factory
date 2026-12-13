@@ -144,7 +144,13 @@ factory's own Python and no extra packages.
   browser commands in their prompt. The same happens when the factory's own
   Python is installed straight into your home folder or a folder directly in
   it, such as `~/.local`: `run` needs to read that Python inside the
-  sandbox, and that would open too much. `factory doctor` says which.
+  sandbox, and that would open too much. Either way you are told why and
+  how to fix it: `factory serve` prints a `warning:` line for the
+  repository, `factory doctor` marks it `warn`, the repository's board
+  shows a yellow banner, and each listed role's prompt says it has no
+  browser and why, so its report says the page wasn't loaded and why. The
+  job's activity log gets one line the first time a listed role runs
+  without one.
 - **The sandbox must be on.** With `[sandbox] enabled = false` the factory
   writes no browser script.
 

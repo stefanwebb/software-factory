@@ -22,6 +22,10 @@ its views are #/r/repo, #/r/repo/graph, #/r/repo/pipeline, #/r/repo/usage,
 
 --issues-interval SECONDS sets the demo repository's [watch] issues_interval,
 so the Auto-refresh stat shows both intervals once Auto-refresh is turned on.
+
+--no-browser puts the builder and the UX and UI reviewers in the demo
+repository's [sandbox] loopback, with a [sandbox] browser that doesn't exist,
+so the board shows the warning that those roles have no headless browser.
 """
 
 from __future__ import annotations
@@ -40,6 +44,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import uvicorn  # noqa: E402
 
 from conftest import FAKE_BIN, build_sandbox, settle  # noqa: E402
+from software_factory.config import load  # noqa: E402
 from software_factory.server import create_app  # noqa: E402
 
 FOLLOW_UP = {"title": "Log how long each step took", "body": "Add it to costs.py, so slow steps show on the job."}
@@ -121,6 +126,8 @@ def main() -> int:
     parser.add_argument("--empty", action="store_true", help="serve the scratch repository with no jobs or issues")
     parser.add_argument("--issues-interval", type=int, default=0, metavar="SECONDS",
                         help="[watch] issues_interval for the served repository (default 0: no quick checks)")
+    parser.add_argument("--no-browser", action="store_true",
+                        help="give the served repository [sandbox] loopback roles but no headless browser")
     args = parser.parse_args()
 
     folder = (args.dir or Path(tempfile.mkdtemp(prefix="factory-demo-"))).resolve()
@@ -134,6 +141,9 @@ def main() -> int:
                       FAKE_NOTIFY_LOG=str(folder / "notifications.jsonl"))
     sandbox = build_sandbox(folder, os.environ.__setitem__)
     served = {"watch": {"interval": 0, "issues_interval": args.issues_interval}} if args.issues_interval else {}
+    if args.no_browser:
+        served["sandbox"] = {**load(sandbox.repo).data.get("sandbox", {}),
+                             "loopback": ["builder", "reviewer-ux", "reviewer-ui"], "browser": str(folder / "no-browser")}
     factory = sandbox.factory(**served)
     if not args.empty:
         asyncio.run(populate(sandbox, factory))

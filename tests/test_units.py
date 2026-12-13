@@ -959,6 +959,75 @@ def test_app_js_merging_column():
     assert out["needs"][2] == "Approved: PR #7 is ready to merge" and out["needs"][6] is None
 
 
+def test_app_js_base_pill():
+    import shutil
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    run = "https://github.com/o/r/actions/runs/1"
+    tests = {"name": "CI / tests", "url": run}
+    cases = [
+        None,
+        {"branch": "main", "verdict": "PASS", "failed": []},
+        {"branch": "main", "verdict": "NONE", "failed": []},
+        {"branch": "main", "verdict": "PENDING", "failed": []},
+        {"branch": "main", "verdict": "FAIL", "failed": [tests]},
+        {"branch": "main", "verdict": "FAIL", "failed": [tests, {"name": "lint", "url": None}, {"name": "e2e"}]},
+        {"branch": "main", "verdict": "PENDING", "failed": [tests]},
+        {"branch": "main", "verdict": "FAIL", "failed": [tests, {"name": "lint"}], "stale": True},
+        {"branch": "main", "verdict": "PENDING", "failed": [tests], "stale": True},
+        {"branch": "main", "verdict": "FAIL", "failed": [], "stale": True},
+        {"branch": "main", "verdict": "FAIL", "failed": [{"name": "x", "url": "javascript:alert(1)"}]},
+        {"branch": "main", "verdict": "FAIL", "failed": [{"name": "x", "url": None}]},
+        {"branch": "main", "verdict": "FAIL", "failed": [{"name": "x", "url": ""}]},
+        {"branch": "develop", "verdict": "FAIL", "failed": [{"name": "build", "url": "HTTP://ci.example/1"}]},
+    ]
+    script = (_app_js_declarations("basePill")
+              + f"console.log(JSON.stringify({json.dumps(cases)}.map(basePill)));")
+    out = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    assert out[:4] == [None, None, None, None]
+    assert out[4] == {"tone": "bad", "text": "main failing: CI / tests", "short": "main failing",
+                      "label": "main's checks are failing: CI / tests", "url": run}
+    assert out[5] == {"tone": "bad", "text": "main failing: CI / tests +2", "short": "main failing",
+                      "label": "main's checks are failing: CI / tests, lint, e2e", "url": run}
+    assert out[6] == {"tone": "bad", "text": "main failing: CI / tests · running", "short": "main failing",
+                      "label": "main's checks are failing: CI / tests (others still running)", "url": run}
+    assert out[7] == {"tone": "stale", "text": "main: CI / tests +1 failed · stale", "short": "main · stale",
+                      "label": "main's checks couldn't be read just now; at the last read these failed: CI / tests, lint",
+                      "url": run}
+    assert out[8]["tone"] == "stale" and out[8]["text"] == "main: CI / tests failed · stale"  # stale wins over running
+    assert out[9] is None
+    assert [p["url"] for p in out[10:13]] == [None, None, None]
+    assert out[13] == {"tone": "bad", "text": "develop failing: build", "short": "develop failing",
+                       "label": "develop's checks are failing: build", "url": "HTTP://ci.example/1"}
+
+
+def test_top_bar_shows_base_checks():
+    from importlib import resources
+    static = resources.files("software_factory").joinpath("static")
+    html = static.joinpath("index.html").read_text()
+    js = static.joinpath("app.js").read_text()
+    css = static.joinpath("app.css").read_text()
+    topbar = html[html.index('<header class="topbar">'):html.index("</header>")]
+    assert '<div class="base-checks" id="base-checks"></div>' in topbar
+    assert topbar.index('id="base-checks"') < topbar.index('id="stats"')  # its own slot, not inside the stats
+    start = js.index("\nfunction onEvent(")
+    assert 'evt.type === "base_checks"' in js[start:js.index("\n}\n", start)]
+    start = js.index("\nfunction renderStats(")
+    assert "renderBaseChecks();" in js[start:js.index("if (!st)", start)]  # also when no state has loaded
+    start = js.index("\nfunction renderBaseChecks(")
+    assert "innerHTML" not in js[start:js.index("\n}\n", start)]
+
+    def block(query):
+        start = css.index(f"@media {query} {{")
+        return css[start:css.index("\n}\n", start)]
+    assert "base-checks" not in block("(max-width: 1100px)") and "base-pill" not in block("(max-width: 1100px)")
+    phone = block("(max-width: 600px)")
+    assert ".base-pill .long { display: none; }" in phone and ".base-pill .short { display: inline; }" in phone
+    assert re.search(r"a\.base-pill \{ min-height: 44px; \}", phone)
+    assert re.search(r"^\.base-pill \.short \{ display: none; \}", css, re.M)
+
+
 def test_app_js_board_has_a_merging_column():
     from importlib import resources
     static = resources.files("software_factory").joinpath("static")
@@ -973,6 +1042,11 @@ def test_app_js_board_has_a_merging_column():
     start = js.index("function jobCard(")
     assert "merge queue:" not in js[start:js.index("\n}\n", start)]
     assert "innerHTML" not in js
+    assert "one PR merges at a time" not in js
+    start = js.index("const captions = st ? {")
+    captions = js[start:js.index("} : {};", start)]
+    assert "merging:" not in captions
+    assert all(key in captions for key in ("queue:", "running:", "done:"))
     start = css.index("\n.kanban {")
     assert "repeat(6, minmax(250px, 1fr))" in css[start:css.index("}", start)]
     start = css.index(".kanban.no-done {")
@@ -1558,6 +1632,105 @@ def test_pipeline_layout(sandbox):
     assert lines["merging"] == ["merge method: squash", "one PR at a time, base merged in",
                                 "waits for the PR's checks (10s)", "merger: haiku, up to 2 fixes"]
     assert lines["approve"][-1] == "escalate_paths on"
+
+
+def _pipeline_js(node, script: str):
+    from importlib import resources
+    with resources.as_file(resources.files("software_factory").joinpath("static/pipeline.js")) as path:
+        script = f"const P = require({json.dumps(str(path))});" + script
+        return json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+
+
+def test_pipeline_wrap():
+    import shutil
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    token = "x" * 30 + "y" * 10
+    cases = [["model: claude-sonnet-4-5-20250929 → opus", 28], ["model: haiku", 28],
+             ["model: haiku → opus → sonnet", 28], ["medium, high: claude-opus-4-1-20250805", 25], [token, 28]]
+    out = _pipeline_js(node, f"console.log(JSON.stringify({json.dumps(cases)}.map(([t, n]) => P.pipelineWrap(t, n))));")
+    # a space, then before the arrow: the second row's budget is 26
+    assert out[0] == ["model:", "claude-sonnet-4-5-20250929", "→ opus"]
+    assert out[1] == ["model: haiku"]
+    assert out[2] == ["model: haiku → opus → sonnet"]  # exactly 28 characters
+    # after the comma, then at a space, then a hard break of the 24-character id at the continuation budget, 23
+    assert out[3] == ["medium,", "high:", "claude-opus-4-1-2025080", "5"]
+    # one token longer than the budget: cut at the budget, nothing lost
+    assert len(out[4][0]) == 28 and all(len(r) <= 26 for r in out[4][1:]) and "".join(out[4]) == token
+    for rows, (text, n) in zip(out, cases):
+        assert all(len(r) <= (n if i == 0 else n - 2) and r == r.strip() and r for i, r in enumerate(rows)), rows
+
+
+def test_pipeline_rows_and_box_height(sandbox):
+    import shutil
+
+    from software_factory import pipeline
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    long = "claude-sonnet-4-5-20250929"
+    rows_of = ("const rows = (w) => Object.fromEntries(d.steps.map((s) => [s.id, P.pipelineRows(s, w)]));"
+               "console.log(JSON.stringify({layout: P.pipelineLayout(d.steps, d.groups, d.edges),"
+               "lines: Object.fromEntries(d.steps.map((s) => [s.id, P.pipelineLines(s)])),"
+               "wide: rows(230), narrow: rows(210),"
+               "dflt: Object.fromEntries(d.steps.map((s) => [s.id, P.pipelineRows(s)]))}));")
+
+    # the default config, short aliases: one row per line, none continued, but for the merging box's fixed lines that
+    # were already longer than its 28 characters
+    data = pipeline.describe(sandbox.factory(routing=PIPELINE_ROUTING, surface_reviewers={"ui": {"ui": "haiku"}}).config)
+    out = _pipeline_js(node, f"const d = {json.dumps(data)};" + rows_of)
+    for s in data["steps"]:
+        if s["id"] == "merging":
+            continue
+        assert [r["text"] for r in out["dflt"][s["id"]]] == out["lines"][s["id"]], s["id"]
+        assert not any(r["cont"] for r in out["dflt"][s["id"]]), s["id"]
+    assert [r["text"] for r in out["dflt"]["merging"]] == [
+        "merge method: squash", "one PR at a time,", "base merged in", "waits for the PR's checks", "(10s)",
+        "merger: haiku, up to 2 fixes"]
+
+    # a dated model with a fallback on spec and on the code reviewer
+    cfg = sandbox.factory(routing={**PIPELINE_ROUTING, "low": {"code": long}}, surface_reviewers={"ui": {"ui": "haiku"}},
+                          fallback_models={"spec-writer": "opus", "reviewer-code": "opus"}).config
+    cfg.data["models"] = {**cfg.data["models"], "spec-writer": long}
+    data = pipeline.describe(cfg)
+    out = _pipeline_js(node, f"const d = {json.dumps(data)};" + rows_of)
+    layout, units, members = out["layout"], out["layout"]["units"], out["layout"]["members"]
+    # spec, a top-level box at 230px: 28 characters, the arrow on a row of its own
+    spec = out["wide"]["spec"]
+    assert [r["text"] for r in spec] == ["model:", long, "→ opus"]
+    assert all(r["title"] == f"model: {long} → opus" for r in spec)
+    assert [r["cont"] for r in spec] == [False, True, True]
+    assert units["spec"]["h"] == 30 + len(spec) * 18 + 26
+    # the code reviewer, a member box at 210px: 25 characters, so the dated id itself is cut
+    code = out["narrow"]["reviewer-code"]
+    assert [r["text"] for r in code][:3] == ["low:", long[:23], long[23:]]
+    assert [r["text"] for r in out["wide"]["reviewer-code"]][:2] == ["low:", long]  # at 230px it fits on a row
+    for rows, n in ((code, 25), (out["wide"]["reviewer-code"], 28), (spec, 28)):
+        assert all(len(r["text"]) <= (n - 2 if r["cont"] else n) for r in rows), rows
+    assert members["reviewer-code"]["w"] == 210 and members["reviewer-code"]["h"] == 30 + len(code) * 18 + 26
+    # the layout still holds: no overlaps, members inside the frame, everything on the canvas
+    boxes = [(k, v) for k, v in units.items() if k != "review"] + list(members.items())
+    for i, (k1, p) in enumerate(boxes):
+        for k2, q in boxes[i + 1:]:
+            apart = (p["x"] + p["w"] <= q["x"] or q["x"] + q["w"] <= p["x"]
+                     or p["y"] + p["h"] <= q["y"] or q["y"] + q["h"] <= p["y"])
+            assert apart, (k1, k2)
+        assert p["x"] + p["w"] <= layout["width"] and p["y"] + p["h"] <= layout["height"]
+    frame = units["review"]
+    for k, m in members.items():
+        assert frame["x"] <= m["x"] and m["x"] + m["w"] <= frame["x"] + frame["w"], k
+        assert frame["y"] <= m["y"] and m["y"] + m["h"] <= frame["y"] + frame["h"], k
+
+
+def test_app_pipeline_box_renders_wrapped_rows():
+    from importlib import resources
+    static = resources.files("software_factory").joinpath("static")
+    js = static.joinpath("app.js").read_text()
+    body = js[js.index("function pipelineBox("):]
+    body = body[:body.index("\n}\n")]
+    assert "pipelineRows(step, pos.w)" in body and "title: r.title" in body and '"pnode-line cont"' in body
+    assert ".pnode-line.cont { padding-left: 2ch; }" in static.joinpath("app.css").read_text()
 
 
 def test_pipeline_edge_name(sandbox):
@@ -2303,6 +2476,7 @@ def test_demo_server_script_explains_itself():
     script = Path(__file__).parent.parent / "scripts" / "demo_server.py"
     res = subprocess.run([sys.executable, str(script), "--help"], capture_output=True, text=True, timeout=60)
     assert res.returncode == 0 and "--port" in res.stdout and "--empty" in res.stdout
+    assert "--no-browser" in res.stdout
 
 
 def test_intake_may_wait_or_assume_and_asks_only_as_a_last_resort(sandbox):

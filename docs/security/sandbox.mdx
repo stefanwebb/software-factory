@@ -142,8 +142,10 @@ What a role in `loopback` gets:
   Only roles with a browser get that read access. If either folder is your
   home folder, one above it, or a folder directly in it (a Python built with
   `--prefix=$HOME/.local`, say), reading it would open far more than Python,
-  so those roles get no browser and `factory doctor` says why. Without a
-  browser the role gets the ports only.
+  so those roles get no browser. Without a browser the role gets the ports
+  only, and you are told why: `factory serve` prints a warning,
+  `factory doctor` marks it `warn`, the repository's board shows a banner,
+  and the agents' prompts say there is no browser and why.
   [Browser checks and local apps](/guides/local-apps) shows how agents use it.
 
 The script starts Chromium as **one process** (`--headless --no-sandbox

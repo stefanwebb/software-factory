@@ -108,6 +108,13 @@ textarea {
 .brand:hover { text-decoration: none; }
 .logo { width: 34px; height: 34px; flex: none; }  /* the drawing brings its own tile and colours */
 .brand h1 { font-size: 15.5px; letter-spacing: -.01em; }
+/* the base branch's own failing checks: a pill by the logo, shown at every width (.stats isn't) */
+.base-checks { display: flex; min-width: 0; }
+.base-checks:empty { display: none; }
+.base-pill { font-size: 12px; padding: 3px 10px; max-width: 100%; overflow: hidden; }
+.base-pill .long, .base-pill .short { overflow: hidden; text-overflow: ellipsis; }
+.base-pill .short { display: none; }
+a.base-pill:hover { text-decoration: underline; }
 .stats { display: flex; gap: 6px; margin-left: auto; }
 .stat { display: flex; flex-direction: column; padding: 4px 12px; border-radius: 8px; min-width: 76px; }
 .stat b { font-size: 15px; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
@@ -173,6 +180,8 @@ button.icon.busy svg { opacity: .5; }
 .tailnet.pending { background: var(--warn-bg); color: var(--warn); }  /* waiting on the operator, not a failure */
 .tailnet .said { margin: 2px 0 2px 12px; font: 12.5px var(--mono); }
 .tailnet a { color: inherit; text-decoration: underline; }
+.browser-warning { background: var(--warn-bg); color: var(--warn); overflow-wrap: anywhere; }  /* per repository */
+body[data-view="settings"] .browser-warning, body[data-view="blank"] .browser-warning { display: none; }
 .down code, .blank code { font: 12.5px var(--mono); padding: 1px 5px; border-radius: 5px; background: color-mix(in srgb, currentColor 12%, transparent); }
 
 /* no repositories yet, or one that couldn't be loaded */
@@ -411,7 +420,7 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
 .pipeline-canvas svg { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
 .pgroup { position: absolute; border: 1px dashed var(--border); border-radius: 12px; background: var(--panel-2); }
 .pgroup-title { padding: 5px 10px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
-/* heights are fixed: PIPE_HEAD_H, PIPE_LINE_H and PIPE_CONTROLS_H in pipeline.js size each box to fit its lines */
+/* heights are fixed: PIPE_HEAD_H, PIPE_LINE_H and PIPE_CONTROLS_H in pipeline.js size each box to fit its wrapped rows */
 .pnode {
   --tone: var(--info);
   position: absolute;
@@ -431,6 +440,7 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
 .pnode.off { opacity: .5; border-style: dashed; border-left-style: solid; --tone: var(--border); }
 .pnode-title { flex: none; height: 30px; line-height: 30px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
 .pnode-line { flex: none; height: 18px; line-height: 18px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font-size: 12px; font-family: var(--mono); }
+.pnode-line.cont { padding-left: 2ch; }
 .pnode-controls { flex: none; height: 26px; margin-top: auto; }
 .pedge .line { fill: none; stroke: var(--muted); stroke-width: 1.5px; pointer-events: stroke; }
 .pedge.loop .line { stroke-dasharray: 5 4; }
@@ -779,6 +789,11 @@ table.usage tfoot td { font-weight: 650; border-bottom: none; }
     border: 0;
   }
   .top-actions { flex: none; flex-wrap: nowrap; gap: 4px; }
+  /* the base pill shortened to "main failing", shrinking before the icons do; its tooltip still lists the checks */
+  .base-checks { flex: 0 1 auto; }
+  .base-pill .long { display: none; }
+  .base-pill .short { display: inline; }
+  a.base-pill { min-height: 44px; }
   .conn { margin: 0; padding: 0 4px; }
   .conn::after, .conn.live::after { content: none; }
 
