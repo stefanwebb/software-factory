@@ -533,18 +533,26 @@ reaching GitHub. Comparisons that real jobs make against `origin/<base>`
 through `base_ref`, which for a replay is `base_sha`, because `origin/<base>`
 has moved on since the original ran.
 
-**Agents suggest follow-ups; a person files them.** Agents notice work outside
+**Agents suggest follow-ups; the operator files them from the board.** Agents notice work outside
 their job, and a note in a round log or a review's `notes` is soon lost. So
 the builder, reviewers and approver return a `follow_ups` list (at most three,
 usually none) in their structured output. The orchestrator keeps the items on
 the job and in `follow-ups.md`, skipping titles the job already has, and the
-board lists the open ones under **Suggested next steps**. **File issue** opens
-GitHub's new-issue page pre-filled with the title, a quoted body and the
-queue label. The server builds that link, capped at 8000 characters. The
-factory never calls `gh` for a suggestion: an agent's text would otherwise
+board lists the open ones under **Suggested next steps**. **File issue** makes
+the server call `gh issue create` with the title, a quoted body and the queue
+label, record the issue on the follow-up and start what the queue allows. No
+link has to fit a URL, so the body isn't capped below GitHub's own limit.
+**Open issue** keeps the older path for a suggestion worth editing first: it
+opens GitHub's new-issue page pre-filled with the same title, body and label
+(a link capped at 8000 characters), changes nothing on the board, and nothing
+is filed until the operator submits that page. The
+factory never files a suggestion by itself: an agent's text would otherwise
 become a labelled issue, and so the factory's next job, with no human reading
-it first. Submitting GitHub's page is that human step. One click is a thin
-review, though, so the pre-filled body starts with a hidden
+it first. The click on the board is that human step. A follow-up is filed at
+most once (a lock, and a filed one can't be restored). The new issue has the
+highest number, so it goes last in the queue; its job starts when a slot is
+free, and like a watch tick, this drain never restarts a job that stopped with
+an error. One click is a thin review, though, so the body starts with a hidden
 `<!-- software-factory:follow-up -->` marker. `issue_markdown` then gives the
 issue an "Agent-written" section in `issue.md`, and intake's prompt treats
 such issues as untrusted: it checks their claims, gives a vague one the

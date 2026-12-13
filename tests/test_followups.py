@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi.testclient import TestClient
 
@@ -12,8 +14,9 @@ from conftest import FAKE_BIN, identify, settle, sh
 from software_factory import config as config_mod
 from software_factory.factory import Factory
 from software_factory.followups import BEGIN as EXISTING_BEGIN, END as EXISTING_END
-from software_factory.github import FOLLOW_UP_NOTE as GH_NOTE, GitHub
+from software_factory.github import FOLLOW_UP_MARKER, FOLLOW_UP_NOTE as GH_NOTE, GitHub
 from software_factory.server import create_app
+from software_factory.store import Refused
 
 
 # ---- suggested follow-ups --------------------------------------------------------
@@ -211,7 +214,9 @@ async def test_follow_ups_persist_and_old_jobs_load(sandbox):
     md = (f.job_dir(job) / "follow-ups.md").read_text()
     assert "### Add retries" in md and "### Cache the token" in md and "follow-ups.md" in f.files(job)
     assert f"open · builder · round 1 · run {job['follow_ups'][0]['run']}" in md
-    assert "file_url" not in path.read_text()
+    keys = {"id", "title", "body", "role", "run", "round", "at", "status"}
+    assert set(json.loads(path.read_text())["follow_ups"][0]) == keys
+    assert set(f.public(job)["follow_ups"][0]) == keys | {"new_issue_url"}  # computed, never stored
     assert sandbox.factory().store.get(job["id"])["follow_ups"] == job["follow_ups"]
 
     old = json.loads(path.read_text())
@@ -222,68 +227,245 @@ async def test_follow_ups_persist_and_old_jobs_load(sandbox):
     assert g.snapshot()["jobs"][0]["follow_ups"] == []
 
 
-async def test_follow_up_status_api_and_no_gh(sandbox):
-    sandbox.add_issue(63, "Feature with a suggestion to file")
-    sandbox.scenario(builder=[follow_up("Add retries")])
-    f = sandbox.factory()
-    job = await f.run_issue(63)
+# ---- filing a follow-up as a queued issue ------------------------------------------
+
+
+async def suggested(sandbox, *titles: str, body: str = "Do it in src/x.py, because y.", intake=({"decision": "REJECT"},),
+                    **overrides) -> tuple[Factory, dict]:
+    """A factory whose job for issue #60 ended approved with one open follow-up per title. `intake` gives the
+    intake outputs of the jobs started after it, in order (the last one repeats)."""
+    sandbox.add_issue(60, "Feature with suggestions")
+    sandbox.scenario(builder=[{"follow_ups": [{"title": t, "body": body} for t in titles]}, {}],
+                     intake=[{}, *intake])
+    f = sandbox.factory(**overrides)
+    job = await f.run_issue(60)
     await settle(f)
+    assert job["stage"] == "approved" and len(job["follow_ups"]) == len(titles), job.get("error")
+    return f, job
+
+
+def creates(sandbox) -> list[list[str]]:
+    return [c for c in sandbox.gh_calls() if c[:2] == ["issue", "create"]]
+
+
+def filing(job: dict, fid: str) -> str:
+    return f"/api/repos/repo/jobs/{job['id']}/follow-ups/{fid}/file"
+
+
+async def test_file_issue_creates_a_queued_issue_and_starts_its_job(sandbox):
+    text = "\n".join(f"Step {n}: make src/x.py retry " + "x" * 50 for n in range(150))
+    assert len(text) > 8000
+    _, job = await suggested(sandbox, "Add retries", body=text)
+    fid = job["follow_ups"][0]["id"]
+    g = sandbox.factory()
+    drains = []
+
+    async def run_queue() -> None:
+        drains.append(1)
+    g.run_queue = run_queue
+
+    with TestClient(create_app(g), base_url="http://localhost:8765") as client:
+        res = client.post(filing(job, fid), json={})
+        assert res.status_code == 200, res.text
+        await settle(g)
+
+    [create] = creates(sandbox)
+    assert create[create.index("--label") + 1] == "factory" and create[create.index("--title") + 1] == "Add retries"
+    item = res.json()["follow_ups"][0]
+    n, url = item["issue"], item["issue_url"]
+    assert item["status"] == "filed" and url == f"https://github.com/acme/demo/issues/{n}"
+    issue = sandbox.gh()["issues"][str(n)]
+    assert issue["body"].startswith(FOLLOW_UP_MARKER + "\n") and "runcated" not in issue["body"]
+    assert all(f"> {line}" in issue["body"] for line in text.splitlines())
+
+    filed = g.store.by_issue(n)
+    assert filed and any(r["agent"] == "intake" for r in filed["runs"]) and drains == []
+    assert "## Agent-written: from a suggested follow-up" in (g.job_dir(filed) / "issue.md").read_text()
+
+    source = g.store.get(job["id"])
+    on_disk = (g.job_dir(source) / "job.json").read_text()
+    public = g.public(source)
+    for f in (item, public["follow_ups"][0], json.loads(on_disk)["follow_ups"][0]):
+        assert (f["status"], f["issue"], f["issue_url"]) == ("filed", n, url)
+    assert f"issue #{n} {url}" in (g.job_dir(source) / "follow-ups.md").read_text()
+    keys = {"id", "title", "body", "role", "run", "round", "at", "status", "issue", "issue_url", "filed_at"}
+    assert set(public["follow_ups"][0]) == keys | {"new_issue_url"} and set(json.loads(on_disk)["follow_ups"][0]) == keys
+    assert any(e["text"] == f"follow-up {fid} filed as issue #{n}" for e in source["activity"])
+    assert not g.filing_waits
+
+
+async def test_file_issue_uses_the_configured_queue_label(sandbox):
+    f, job = await suggested(sandbox, "Log the gate time", body="First line\nsecond line")
+    f.config.data["labels"]["queue"] = "build-me"
+    calls = len(sandbox.gh_calls())
+    q = parse_qs(urlsplit(f.public(job)["follow_ups"][0]["new_issue_url"]).query)  # Open issue's page
+    assert q["labels"] == ["build-me"] and q["title"] == ["Log the gate time"]
+    assert q["body"][0].startswith(FOLLOW_UP_MARKER) and "> First line\n> second line" in q["body"][0]
+    assert len(sandbox.gh_calls()) == calls and job["follow_ups"][0]["status"] == "open"
+    await f.file_follow_up(job["id"], job["follow_ups"][0]["id"])
+    await settle(f)
+
+    [create] = creates(sandbox)
+    assert create[create.index("--label") + 1] == "build-me"
+    n = job["follow_ups"][0]["issue"]
+    body = sandbox.gh()["issues"][str(n)]["body"]
+    assert "builder" in body and job["id"] in body and "https://github.com/acme/demo/issues/60" in body
+    assert job["pr_url"] and job["pr_url"] in body and f"#{job['pr']}" in body
+    assert "> First line\n> second line" in body and "Submitting" not in body
+
+    filed = f.store.by_issue(n)
+    assert filed and filed["stage"] == "rejected", filed and filed.get("error")
+    issue_md = (f.job_dir(filed) / "issue.md").read_text()
+    assert "## Agent-written: from a suggested follow-up" in issue_md and GH_NOTE in issue_md
+    assert "Agent-written" not in (f.job_dir(job) / "issue.md").read_text()
+
+
+async def test_filed_issue_goes_last_and_waits_for_a_free_slot(sandbox):
+    f, job = await suggested(sandbox, "Add retries", concurrency=1,
+                             intake=[{"_sleep": 4, "decision": "REJECT"}, {"decision": "REJECT"}])
+    for number, title in ((61, "Running"), (62, "Queued"), (63, "Queued first")):
+        sandbox.add_issue(number, title)
+    await f.refresh_issues()
+    f.set_queue_order([63, 62])
+    await f.run_issue(61)
+
+    await f.file_follow_up(job["id"], job["follow_ups"][0]["id"])
+    n = job["follow_ups"][0]["issue"]
+    assert [i["number"] for i in f.issues if i["job"] is None] == [63, 62, n]
+    assert f.issues[-1]["number"] == n and f.store.by_issue(n) is None
+    assert f.queue_order == [63, 62] and f.filing_waits == {n}
+
+    await settle(f, timeout=120)
+    started = [j["issue"] for j in sorted(f.store.jobs.values(), key=lambda j: j["number"])]
+    assert started == [60, 61, 63, 62, n]
+    assert not f.filing_waits and not f.draining
+
+
+async def test_filing_starts_the_issues_ahead_of_it_first(sandbox):
+    slow = {"_sleep": 2, "decision": "REJECT"}
+    f, job = await suggested(sandbox, "Add retries", intake=[slow, slow, {"decision": "REJECT"}])
+    sandbox.add_issue(62, "Queued")
+    sandbox.add_issue(63, "Queued too")
+
+    await f.file_follow_up(job["id"], job["follow_ups"][0]["id"])
+    n = job["follow_ups"][0]["issue"]
+    assert {i for i in (62, 63) if f.store.by_issue(i)} == {62, 63} and len(f.tasks) == 2
+    assert f.store.by_issue(n) is None and f.issues[-1]["number"] == n
+
+    await settle(f, timeout=120)
+    filed = f.store.by_issue(n)
+    assert filed and filed["number"] > max(f.store.by_issue(i)["number"] for i in (62, 63))
+
+
+async def test_filing_never_restarts_an_interrupted_job(sandbox):
+    f, job = await suggested(sandbox, "Add retries", intake=[{"_sleep": 3, "decision": "REJECT"},
+                                                              {"decision": "REJECT"}])
+    stuck = f.store.create({"number": 43, "title": "Interrupted", "url": "u"})
+    stuck["stage"] = "build"
+    f.store.save(stuck)
+    g = sandbox.factory()  # a restart: startup marks it interrupted
+    error = g.store.get(stuck["id"])["error"]
+    assert error.startswith("Interrupted")
+    sandbox.add_issue(61, "Running")
+    await g.run_issue(61)  # concurrency 2: the interrupted job holds the other slot
+
+    def untouched() -> None:
+        again = g.store.get(stuck["id"])
+        assert again["stage"] == "build" and again["error"] == error and again["runs"] == []
+        assert stuck["id"] not in g.tasks
+
+    await g.file_follow_up(job["id"], job["follow_ups"][0]["id"])
+    n = g.store.get(job["id"])["follow_ups"][0]["issue"]
+    untouched()
+    assert g.store.by_issue(n) is None and g.filing_waits == {n}
+
+    await settle(g, timeout=120)  # #61 finishing refills the slot
+    untouched()
+    assert g.store.by_issue(n) and not g.filing_waits
+
+
+async def test_a_follow_up_is_filed_once(sandbox):
+    _, job = await suggested(sandbox, "Add retries", "Cache the token")
+    first, second = (r["id"] for r in job["follow_ups"])
+    g = sandbox.factory()
+    with TestClient(create_app(g), base_url="http://localhost:8765") as client:
+        assert client.post(filing(job, first), json={}).status_code == 200
+        res = client.post(filing(job, first), json={})
+        assert res.status_code == 409 and "already filed" in res.json()["error"]
+        for url in (f"/api/repos/repo/jobs/999-nope/follow-ups/{first}/file", filing(job, "nope-1")):
+            assert client.post(url, json={}).status_code == 409, url
+        await settle(g)
+    assert len(creates(sandbox)) == 1
+
+    h = sandbox.factory()
+    results = await asyncio.gather(h.file_follow_up(job["id"], second), h.file_follow_up(job["id"], second),
+                                   return_exceptions=True)
+    assert sum(isinstance(r, Refused) for r in results) == 1, results
+    await settle(h)
+    assert len(creates(sandbox)) == 2
+    assert [r["status"] for r in h.store.get(job["id"])["follow_ups"]] == ["filed", "filed"]
+
+
+async def test_file_issue_refused_when_github_fails(sandbox):
+    _, job = await suggested(sandbox, "Add retries")
+    fid = job["follow_ups"][0]["id"]
+    state = sandbox.gh()
+    state["issue_create_fails"] = True
+    sandbox.gh_state.write_text(json.dumps(state))
+    g = sandbox.factory()
+    folder = g.job_dir(job)
+    before = (folder / "job.json").read_text(), (folder / "follow-ups.md").read_text()
+    with TestClient(create_app(g), base_url="http://localhost:8765") as client:
+        res = client.post(filing(job, fid), json={})
+        assert res.status_code == 409
+        assert res.json()["error"].startswith("Couldn't create the issue on GitHub: ")
+        assert "issue create failed" in res.json()["error"]
+    assert ((folder / "job.json").read_text(), (folder / "follow-ups.md").read_text()) == before
+    item = g.store.get(job["id"])["follow_ups"][0]
+    assert item["status"] == "open" and "issue" not in item
+    assert set(sandbox.gh()["issues"]) == {"60"} and list(g.store.jobs) == [job["id"]]
+    assert not g.filing_waits
+
+
+async def test_follow_up_status_api_and_no_gh(sandbox):
+    _, job = await suggested(sandbox, "Add retries")
     fid = job["follow_ups"][0]["id"]
     assert not any("Add retries" in json.dumps(c) for c in sandbox.gh_calls())
+    g = sandbox.factory()
     before = len(sandbox.gh_calls())
 
     def on_disk() -> tuple[str, str]:
-        status = json.loads((f.job_dir(job) / "job.json").read_text())["follow_ups"][0]["status"]
-        return status, (f.job_dir(job) / "follow-ups.md").read_text()
+        status = json.loads((g.job_dir(job) / "job.json").read_text())["follow_ups"][0]["status"]
+        return status, (g.job_dir(job) / "follow-ups.md").read_text()
 
-    with TestClient(create_app(f), base_url="http://localhost:8765") as client:
-        for status in ("filed", "dismissed", "open"):
-            res = client.post(f"/api/repos/repo/jobs/{job['id']}/follow-ups/{fid}", json={"status": status})
+    url = f"/api/repos/repo/jobs/{job['id']}/follow-ups/{fid}"
+    with TestClient(create_app(g), base_url="http://localhost:8765") as client:
+        for status in ("dismissed", "open"):
+            res = client.post(url, json={"status": status})
             assert res.status_code == 200, res.text
             assert res.json()["follow_ups"][0]["status"] == status
-            assert f.store.get(job["id"])["follow_ups"][0]["status"] == status
+            assert g.store.get(job["id"])["follow_ups"][0]["status"] == status
             disk, md = on_disk()
             assert disk == status and f"{status} · builder" in md
-        client.post(f"/api/repos/repo/jobs/{job['id']}/follow-ups/{fid}", json={"status": "dismissed"})
-        for url, status in ((f"/api/repos/repo/jobs/999-nope/follow-ups/{fid}", "filed"),
-                            (f"/api/repos/repo/jobs/{job['id']}/follow-ups/nope-1", "filed"),
-                            (f"/api/repos/repo/jobs/{job['id']}/follow-ups/{fid}", "bogus")):
-            res = client.post(url, json={"status": status})
-            assert res.status_code == 409, url
-            assert f.store.get(job["id"])["follow_ups"][0]["status"] == "dismissed"
+        res = client.post(url, json={"status": "filed"})
+        assert res.status_code == 409 and "File issue" in res.json()["error"]
+        client.post(url, json={"status": "dismissed"})
+        for bad, status in ((f"/api/repos/repo/jobs/999-nope/follow-ups/{fid}", "dismissed"),
+                            (f"/api/repos/repo/jobs/{job['id']}/follow-ups/nope-1", "dismissed"),
+                            (url, "filed"), (url, "bogus")):
+            res = client.post(bad, json={"status": status})
+            assert res.status_code == 409, bad
+            assert g.store.get(job["id"])["follow_ups"][0]["status"] == "dismissed"
             assert on_disk()[0] == "dismissed"
-        assert client.post(f"/api/repos/repo/jobs/{job['id']}/follow-ups/{fid}", content="x",
-                           headers={"content-type": "text/plain"}).status_code == 415
+        assert client.post(url, content="x", headers={"content-type": "text/plain"}).status_code == 415
+        assert len(sandbox.gh_calls()) == before
+
+        assert client.post(url, json={"status": "open"}).status_code == 200
+        assert client.post(f"{url}/file", json={}).status_code == 200
+        await settle(g)
+        before = len(sandbox.gh_calls())
+        for status in ("open", "dismissed"):
+            res = client.post(url, json={"status": status})
+            assert res.status_code == 409 and "was filed as issue" in res.json()["error"]
+            assert on_disk()[0] == "filed"
     assert len(sandbox.gh_calls()) == before
-
-
-async def test_follow_up_link_uses_configured_queue_label(sandbox):
-    from urllib.parse import parse_qs, urlsplit
-    sandbox.add_issue(64, "Feature with a linked suggestion")
-    sandbox.scenario(reviewer=[follow_up("Log the gate time", "First line\nsecond line")])
-    f = sandbox.factory()
-    job = await f.run_issue(64)
-    await settle(f)
-
-    url = f.public(job)["follow_ups"][0]["file_url"]
-    assert url.startswith("https://github.com/acme/demo/issues/new?")
-    q = parse_qs(urlsplit(url).query)
-    assert q["labels"] == ["factory"] and q["title"] == ["Log the gate time"]
-    body = q["body"][0]
-    assert "reviewer-code" in body and job["id"] in body and "https://github.com/acme/demo/issues/64" in body
-    assert job["pr_url"] and job["pr_url"] in body and f"#{job['pr']}" in body
-    assert "> First line\n> second line" in body and "runcated" not in body
-
-    f.config.data["labels"]["queue"] = "build-me"
-    q = parse_qs(urlsplit(f.public(job)["follow_ups"][0]["file_url"]).query)
-    assert q["labels"] == ["build-me"] and "`build-me`" in q["body"][0]
-
-    # The filed issue reaches intake marked as agent-written.
-    sandbox.add_issue(65, "Log the gate time", labels=("build-me",), body=body)
-    sandbox.scenario(intake=[{"decision": "REJECT"}])
-    filed = await f.run_issue(65)
-    await settle(f)
-    issue_md = (f.job_dir(filed) / "issue.md").read_text()
-    assert "## Agent-written: from a suggested follow-up" in issue_md and GH_NOTE in issue_md
-    original = (f.job_dir(job) / "issue.md").read_text()
-    assert "Agent-written" not in original

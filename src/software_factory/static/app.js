@@ -678,35 +678,43 @@ function keptDetails(key, attrs, ...children) {
 const setFollowUp = (job, f, status) =>
   api("POST", repoPath(`/jobs/${encodeURIComponent(job.id)}/follow-ups/${encodeURIComponent(f.id)}`), { status });
 
+const fileFollowUp = (job, f) =>
+  api("POST", repoPath(`/jobs/${encodeURIComponent(job.id)}/follow-ups/${encodeURIComponent(f.id)}/file`));
+
 const jobLink = (job) => h("a", { class: "source", href: here(`/job/${encodeURIComponent(job.id)}`), title: job.title },
   `#${job.issue} · ${job.title}`);
 
-// One open follow-up an agent suggested: file it as a pre-filled GitHub issue, or dismiss it.
+// One open follow-up an agent suggested: file it as a queued GitHub issue, open GitHub's pre-filled new-issue
+// page to edit before submitting (the card stays until it's filed or dismissed), or dismiss it.
 function suggestionCard({ job, f }) {
-  const fileIssue = (e) => {
-    const button = e.currentTarget;
-    window.open(f.file_url, "_blank", "noopener");  // inside the click, so popup blockers allow it
-    act(button, () => setFollowUp(job, f, "filed"));
-  };
   return h("div", { class: "card suggestion" },
     h("div", { class: "title", title: f.title }, f.title),
     h("div", { class: "meta" }, h("span", { class: "pill" }, f.role), jobLink(job)),
     keptDetails(`${job.id}/${f.id}`, { class: "body" }, h("summary", {}, "Details"), h("div", { class: "text" }, f.body)),
     h("div", { class: "actions" },
-      h("button", { class: "small primary", onclick: fileIssue }, "File issue"),
+      h("button", { class: "small primary", onclick: (e) => act(e.currentTarget, () => fileFollowUp(job, f)) },
+        "File issue"),
+      h("button", { class: "small", title: "Open GitHub's new-issue page, pre-filled, to edit before submitting",
+        onclick: () => window.open(f.new_issue_url, "_blank", "noopener") }, "Open issue"),
       h("button", { class: "small", onclick: (e) => act(e.currentTarget, () => setFollowUp(job, f, "dismissed")) },
         "Dismiss")));
 }
 
-// Filed and dismissed suggestions, each with Restore; shown only when there are any.
+// The issue a follow-up was filed as: a link when its URL is GitHub's (https), otherwise plain text.
+const filedIssue = (f) => (String(f.issue_url || "").startsWith("https://")
+  ? h("a", { href: f.issue_url, target: "_blank", rel: "noopener" }, `#${f.issue}`)
+  : h("span", {}, `#${f.issue}`));
+
+// Filed and dismissed suggestions: a link to the filed issue, or Restore; shown only when there are any.
 function handledSuggestions(items) {
   if (!items.length) return null;
   return keptDetails("handled", { class: "handled" }, h("summary", {}, `Filed and dismissed (${items.length})`),
     items.map(({ job, f }) => h("div", { class: "handled-item" },
       h("div", { class: "title", title: f.title }, f.title),
       h("div", { class: "meta" }, h("span", { class: "pill" }, f.status), jobLink(job), h("span", { class: "spacer" }),
-        h("button", { class: "small", onclick: (e) => act(e.currentTarget, () => setFollowUp(job, f, "open")) },
-          "Restore")))));
+        f.issue ? filedIssue(f)
+          : h("button", { class: "small", onclick: (e) => act(e.currentTarget, () => setFollowUp(job, f, "open")) },
+            "Restore")))));
 }
 
 // `opts` goes to the Queue column's cards: only the board passes { reorder: true }.

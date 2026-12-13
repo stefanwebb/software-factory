@@ -100,6 +100,8 @@ class Factory:
         self.merge_phase: str | None = None  # what the holder is doing: sync, checks, fix-conflict or fix-checks
         self._merge_changed = asyncio.Event()  # set (and replaced) whenever the queue or a job's stage changes
         self.lock = asyncio.Lock()
+        self.filing = asyncio.Lock()  # one follow-up filed at a time, so none is filed twice
+        self.filing_waits: set[int] = set()  # issues filed from follow-ups that don't have a job yet
         self._background: set[asyncio.Task] = set()
         self.claude_bin = os.environ.get("FACTORY_CLAUDE") or config["claude"]["binary"]
         self.sandbox = Sandbox(config)
@@ -129,7 +131,7 @@ class Factory:
                 "merge_position": self._merge_position(job["id"]),
                 "merge_phase": self.merge_phase if job["id"] == self.merge_holder else None,
                 "merge_waits_for": self._merge_waits_for(job),
-                "follow_ups": [{**f, "file_url": followups.issue_link(job, f, queue)}
+                "follow_ups": [{**f, "new_issue_url": followups.issue_link(job, f, queue)}
                                for f in job.get("follow_ups") or []]}
 
     def snapshot(self) -> dict:
@@ -340,13 +342,14 @@ class Factory:
         self._set_draining(True)
         await self._fill(by=by, acted=True)
 
-    async def _fill(self, watch: bool = False, *, by: str | None = None, acted: bool = False) -> None:
-        """Start what the queue allows. A watch tick (`watch`) never restarts a job that stopped with an
-        error, and leaves `draining` alone if the queue can't be read: retrying on a timer would spend
-        money on a broken job forever, so only a human's Resume or Run queue does that.
+    async def _fill(self, watch: bool = False, *, by: str | None = None, acted: bool = False) -> bool:
+        """Start what the queue allows; False when the queue couldn't be read. With `watch` (a watch tick, or
+        the drain after filing a follow-up) it never restarts a job that stopped with an error, and leaves
+        `draining` alone if the queue can't be read: retrying on a timer would spend money on a broken job
+        forever, so only a human's Resume or Run queue does that.
 
-        With `acted` (a human's Run queue, never a watch tick or a refill), each job this call starts gets a
-        `run` entry by `by`."""
+        With `acted` (a human's Run queue, never a watch tick, a refill or the drain after filing a
+        follow-up), each job this call starts gets a `run` entry by `by`."""
         acted = acted and not watch
         async with self.lock:
             try:
@@ -356,7 +359,7 @@ class Factory:
                 if not watch:
                     self._set_draining(False)
                 self.notice(f"Couldn't read the queue: {e}")
-                return
+                return False
             for job in self.store.running():
                 if (job["id"] not in self.tasks and job["id"] not in self.drain_failed
                         and not (watch and job.get("error"))):
@@ -397,7 +400,10 @@ class Factory:
                         free -= 1
             if not self.tasks:
                 self._set_draining(False)
+            queued = {i["number"] for i in self.issues}
+            self.filing_waits = {n for n in self.filing_waits if n in queued and self.store.by_issue(n) is None}
             self.bus.publish({"type": "state", "state": self.snapshot()})
+            return True
 
     def slots_used(self) -> int:
         """Jobs holding a concurrency slot: every running job except those waiting for their turn to merge."""
@@ -514,8 +520,8 @@ class Factory:
             if job.get("error"):
                 self.drain_failed.add(job_id)
             self.save(job)
-        if self.draining:
-            refill = asyncio.get_running_loop().create_task(self._fill())
+        if self.draining or self.filing_waits:
+            refill = asyncio.get_running_loop().create_task(self._fill(watch=not self.draining))
             self._background.add(refill)
             refill.add_done_callback(self._background.discard)
 
@@ -1756,11 +1762,41 @@ class Factory:
         return job
 
     def set_follow_up(self, job_id: str, fid: str, status: str) -> dict:
-        """Mark a suggested follow-up open, filed or dismissed; allowed at any stage. Nothing goes to GitHub."""
+        """Dismiss or restore a suggested follow-up; allowed at any stage. Nothing goes to GitHub, and a
+        follow-up filed as an issue can't change (`followups.set_status`)."""
         job = self.store.get(job_id)
         followups.set_status(job, fid, status)
         self._write_follow_ups(job)
         self.save(job)
+        return job
+
+    async def file_follow_up(self, job_id: str, fid: str) -> dict:
+        """File an open follow-up as an issue labelled for the queue, then start what the queue allows; the
+        issue's job starts when a slot is free (`filing_waits`). Allowed at any stage of the source job."""
+        async with self.filing:
+            job = self.store.get(job_id)
+            item = followups.get(job, fid)
+            if item.get("issue"):
+                raise Refused(f"follow-up {fid} was already filed as issue #{item['issue']}")
+            if item["status"] != "open":
+                raise Refused(f"follow-up {fid} is {item['status']}, not open; restore it first")
+            try:
+                created = await self.gh.create_issue(item["title"][:followups.MAX_TITLE],
+                                                     followups.issue_body(job, item), self.config.labels["queue"])
+            except Exception as e:  # noqa: BLE001 - shown to the operator; nothing was recorded
+                raise Refused(f"Couldn't create the issue on GitHub: {e}") from e
+            number = created["number"]
+            item.update(status="filed", issue=number, issue_url=created["url"], filed_at=now())
+            self._write_follow_ups(job)
+            self.note(job, f"follow-up {fid} filed as issue #{number}")
+        self.filing_waits.add(number)
+        try:
+            read = await self._fill(watch=True)
+        except Exception as e:  # noqa: BLE001 - the issue is filed; Run queue or a refill can still start it
+            self.notice(f"Issue #{number} was filed but its job couldn't start: {e}")
+            return job
+        if read and not any(i["number"] == number for i in self.issues):
+            self.notice(f"Issue #{number} was filed but isn't in the queue yet; Refresh queue or Run queue picks it up.")
         return job
 
     async def shutdown(self) -> None:

@@ -47,7 +47,7 @@ built by the factory itself. Read `DESIGN.md` for how it works and why.
 - `machine.py`: what belongs to the machine, not a repo: the list of repositories and the server's settings
 - `hub.py`: one `Factory` per listed repository, on one event bus; `notify.py`: desktop notifications
 - `deps.py`: `Depends on #N` declarations between queued issues, cycles, start order
-- `followups.py`: agents' suggested follow-ups: recording, de-duplication, `follow-ups.md`, the new-issue link
+- `followups.py`: agents' suggested follow-ups: recording, de-duplication, `follow-ups.md`, the filed issue's body and the new-issue link
 - `gitops.py`, `github.py`, `costs.py`, `server.py`, `cli.py`, `verifications.py` (the Tests view's data)
 - `.github/workflows/ci.yml`: this repo's checks. A job can't change it (`protected_paths`)
 - `scripts/demo_server.py`: the web UI on throwaway data, for looking at a UI change

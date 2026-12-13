@@ -70,6 +70,10 @@ class RecordingGitHub(GitHub):
     async def create_label(self, name: str, color: str, description: str) -> None:
         record(self.skipped, "create_label", name=name, color=color, description=description)
 
+    async def create_issue(self, title: str, body: str, label: str) -> dict:
+        record(self.skipped, "create_issue", title=title, body=body, label=label)
+        return {"number": 0, "url": "replay://issue/0"}
+
     async def find_pr(self, branch: str) -> dict | None:
         pr = next((p for p in self.prs.values() if p["head"] == branch), None)
         return {"number": pr["number"], "url": pr["url"]} if pr else None

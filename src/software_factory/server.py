@@ -24,7 +24,8 @@ Everything about one repository is under /api/repos/{repo}:
     POST …/queue/refresh | …/queue/run | …/issues/{n}/run
     POST …/queue/order                        {"order": [n, …]}: save the Queue column's order; [] resets it
     POST …/jobs/{id}/{feedback|answer|reject|merge|cancel|resume}
-    POST …/jobs/{id}/follow-ups/{fid}         set a suggested follow-up open, filed or dismissed
+    POST …/jobs/{id}/follow-ups/{fid}         {"status": "open" | "dismissed"}: restore or dismiss a suggested follow-up
+    POST …/jobs/{id}/follow-ups/{fid}/file    file a suggested follow-up as a queued GitHub issue
 
 /manifest.webmanifest and /sw.js let a browser install the page as an app; the
 service worker's only job is to show static/offline.html when the server isn't running.
@@ -433,6 +434,10 @@ def create_app(target: Hub | Factory) -> FastAPI:
     @one.post("/jobs/{job_id}/follow-ups/{follow_up_id}")
     async def follow_up(job_id: str, follow_up_id: str, body: FollowUpStatus, factory: Factory = Depends(repository)):
         return factory.public(factory.set_follow_up(job_id, follow_up_id, body.status))
+
+    @one.post("/jobs/{job_id}/follow-ups/{follow_up_id}/file")
+    async def file_follow_up(job_id: str, follow_up_id: str, factory: Factory = Depends(repository)):
+        return factory.public(await factory.file_follow_up(job_id, follow_up_id))
 
     app.include_router(one)
     return app
