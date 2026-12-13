@@ -514,6 +514,7 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
 .cta.info { background: var(--info-bg); color: var(--info); }
 .cta.warn { background: var(--warn-bg); color: var(--warn); }
 .cta.bad { background: var(--bad-bg); color: var(--bad); }
+.cta a { color: inherit; text-decoration: underline; }
 .cta .why {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -603,6 +604,7 @@ button.pill { margin: 0; border: none; text-align: inherit; }
 .banner { margin-top: 12px; padding: 9px 12px; border-radius: 8px; background: var(--bad-bg); color: var(--bad); font-size: 13px; white-space: pre-wrap; max-height: 26vh; max-height: 26dvh; overflow-y: auto; }
 /* questions and decisions run to paragraphs: plain text with a coloured edge reads better than tinted text */
 .banner.info { background: var(--panel-2); color: var(--text); border-left: 3px solid var(--warn); border-radius: 4px 8px 8px 4px; }
+.banner a { color: inherit; text-decoration: underline; }
 
 .tabs { display: flex; gap: 2px; padding: 0 22px; background: var(--panel); border-bottom: 1px solid var(--border); }
 .tab { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 9px 12px; color: var(--muted); }
