@@ -39,7 +39,7 @@ away; `factory remove` takes it off.
 ```mermaid title="The page"
 flowchart LR
     subgraph top["Top bar"]
-        stats["Slots · waiting · tokens · spend"]
+        stats["Tokens · spend"]
         bell["Notifications (bell)"]
         auto["Auto-refresh (toggle)"]
     end
@@ -109,10 +109,11 @@ Back button all return there. The logo always goes to the board.
 
 ### Top bar
 
-- **Stats**: slots in use against `concurrency`, jobs waiting on you (highlighted when there are any; jobs in
-  **Merging**, set-aside ones included, don't count), and total tokens and API-equivalent spend. While
-  **Auto-refresh** is on, a further stat shows the interval and the local time of the last successful queue check
-  (`every 60s · checked 14:02:31`, or `waiting for first check`). A failed check shows as a notice instead.
+- **Stats**: total tokens and API-equivalent spend. While **Auto-refresh** is on, a further stat shows the interval
+  and the local time of the last successful queue check (`every 60s · checked 14:02:31`, or `waiting for first check`).
+  A failed check shows as a notice instead. Slots in use are on the **Running** column's caption, and the jobs waiting
+  on you (jobs in **Merging**, set-aside ones included, don't count) are in the **Waiting on you** column, the app's
+  badge and the [notifications](#notifications).
 - **Notifications** (bell icon): turns [desktop notifications](#notifications) on or off. It shows a plain bell when
   they are on and a struck-through bell when they are off; when the browser blocks them it is greyed out with a dashed border.
 - **Settings** (gear icon): opens the machine's [Settings](#settings) (`#/settings`): its repositories and its server settings.
@@ -575,8 +576,7 @@ is another port. Notification permission follows the same rule.
 The page works on a phone, held upright or turned sideways. Nothing about what it shows or does changes; the
 layout does:
 
-- The top bar keeps to one row: the logo, the two stats that matter most (**slots** and **waiting**), the
-  connection dot, and the icon buttons.
+- The top bar keeps to one row: the logo, the connection dot, and the icon buttons.
 - The repositories take one row and the views the next. Each row scrolls sideways and keeps the current one in sight.
 - The board shows one column at a time, with the edge of the next one showing: swipe sideways to move between them.
 - The job view leaves out the list of other jobs and keeps only the back link. Its runs sit in a strip above a
