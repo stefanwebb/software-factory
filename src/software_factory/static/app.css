@@ -79,8 +79,10 @@ textarea {
 /* ---- top bar ---- */
 .topbar {
   display: flex;
+  flex: none;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 16px;
+  gap: 8px 16px;
   padding: 10px 20px;
   background: var(--panel);
   border-bottom: 1px solid var(--border);
@@ -95,7 +97,7 @@ textarea {
 .stat span { color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; white-space: nowrap; }
 .stat.attention { background: var(--warn-bg); }
 .stat.attention b, .stat.attention span { color: var(--warn); }
-.top-actions { display: flex; align-items: center; gap: 8px; }
+.top-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
 
 /* under the top bar: which repository is showing, and which view of it */
 .subbar { display: flex; align-items: center; gap: 16px; padding: 6px 20px; background: var(--panel); border-bottom: 1px solid var(--border); }
@@ -149,7 +151,7 @@ textarea {
 .blank h2 { font-size: 18px; color: var(--text); margin-bottom: 8px; }
 .blank p { margin: 0 0 10px; }
 .blank .why { color: var(--bad); white-space: pre-wrap; }
-.conn { display: inline-flex; align-items: center; gap: 6px; color: var(--bad); font-size: 12px; margin-right: 4px; }
+.conn { display: inline-flex; align-items: center; gap: 6px; color: var(--bad); font-size: 12px; margin-right: 4px; white-space: nowrap; }
 .conn i { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
 .conn::after { content: "offline"; }
 .conn.live { color: var(--ok); }
@@ -188,6 +190,7 @@ body:not([data-view="board"]) .done-toggle { display: none; }
   border-radius: 8px;
   padding: 6px 13px;
   text-decoration: none;
+  white-space: nowrap;
 }
 .top-actions a.ghost:hover { border-color: var(--accent); }
 
@@ -575,6 +578,7 @@ table.usage tfoot td { font-weight: 650; border-bottom: none; }
   .runs { width: 200px; }
   .stats { display: none; }
   .bell span, #install { display: none; }
+  .top-actions { margin-left: auto; }  /* push the actions right now that .stats is hidden */
 }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
