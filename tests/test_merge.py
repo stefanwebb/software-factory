@@ -386,10 +386,11 @@ async def test_jobs_merge_one_at_a_time_in_order_of_arrival(sandbox):
     assert first["stage"] == second["stage"] == "approved", (first.get("error"), second.get("error"))
 
     sandbox.set_ci(ci_pending=5)
+    events, unsubscribe = f.bus.subscribe(lambda e: e["type"] == "job" and e["job"]["id"] == second["id"])
     await f.merge(first["id"])
     await f.merge(second["id"])
     for _ in range(400):
-        if f.merge_holder == first["id"] and second["id"] in f.merge_queue:
+        if f.merge_holder == first["id"] and second["id"] in f.merge_queue and f.merge_phase == "checks":
             break
         await asyncio.sleep(0.01)
     # The one waiting for its turn holds no slot, so the queue can start other work meanwhile.
@@ -397,7 +398,21 @@ async def test_jobs_merge_one_at_a_time_in_order_of_arrival(sandbox):
     assert f.slots_used() == 1
     assert f.public(first)["merge_position"] == 0 and f.public(second)["merge_position"] == 1
     assert f.snapshot()["merge_queue"] == [first["id"], second["id"]]
+    # The page says what the merging job is doing; the one behind it waits for its turn, not for another issue.
+    assert f.public(first)["merge_phase"] == "checks"
+    assert f.public(second)["merge_phase"] is None and f.public(second)["merge_waits_for"] is None
     await settle(f)
+    unsubscribe()
+    phases = []
+    while not events.empty():
+        phase = events.get_nowait()["job"]["merge_phase"]
+        if phase and (not phases or phases[-1] != phase):
+            phases.append(phase)
+    # Its turn began with a conflict: the merger fixed it, then the checks ran.
+    assert phases[:3] == ["sync", "fix-conflict", "sync"] and "checks" in phases[3:], phases
+    for job in (first, second):
+        assert f.public(job)["merge_phase"] is None and f.public(job)["merge_waits_for"] is None
+    assert "merge_phase" not in json.loads((f.job_dir(first) / "job.json").read_text())
 
     assert first["stage"] == second["stage"] == "merged", (first.get("error"), second.get("error"))
     assert merges(sandbox) == [str(first["pr"]), str(second["pr"])]
@@ -421,6 +436,7 @@ async def test_dependent_job_merges_after_the_job_it_depends_on(sandbox):
     # In the queue, the prerequisite goes first whatever the order of arrival.
     f.merge_queue = [after["id"], before["id"]]
     assert f._merge_next() == before["id"]
+    assert f.public(after)["merge_waits_for"] == 46 and f.public(before)["merge_waits_for"] is None
     f.merge_queue = []
 
     # Merging the dependent first sets it aside: its prerequisite is waiting for a human, not on its way.
