@@ -45,7 +45,7 @@ curl -s http://localhost:8765/api/repos/my-app/jobs/001-add-a-power-operation | 
 | `GET` | `/api/repos/{repo}/denials` | Every job's refused tool calls, grouped: `{"mode", "patterns": [...]}` (below) |
 | `GET` | `/api/repos/{repo}/pipeline` | The pipeline as the repository's loaded config sets it up: `{"steps", "groups", "edges", "settings"}` (below) |
 | `GET` | `/api/repos/{repo}/usage?period=all\|7d\|30d` | Tokens, API-equivalent cost and time across every job's runs, by step, model, round and job ([below](#usage)) |
-| `GET` | `/api/repos/{repo}/tests` | The checks, path rules, reviewers and merge behaviour, and every gate run: `{"checks", "paths", "reviewers", "merge", "history", "summary"}` (below) |
+| `GET` | `/api/repos/{repo}/tests` | The checks, path rules, reviewers and merge behaviour, every gate run and each reviewer's verdicts: `{"checks", "paths", "reviewers", "merge", "history", "summary", "reviews"}` (below) |
 
 `GET /api/repos/{repo}/denials` returns the configured permission `mode` and one entry per
 `(kind, pattern)`, most frequent first. It reads `job.json` files only and
@@ -147,7 +147,8 @@ loaded and changes nothing.
     {"job": "004-add-x", "issue": 12, "title": "Add x", "round": 2, "kind": "build", "verdict": "PASS",
      "exit": 0, "seconds": 41, "at": "2026-12-01T10:02:11Z", "md": "round-2/checks.md", "log": "round-2/checks.log"}
   ],
-  "summary": {"runs": 1, "passed": 1, "failed": 0, "pass_rate": 1.0, "median_seconds": 41, "most_failed": []}
+  "summary": {"runs": 1, "passed": 1, "failed": 0, "pass_rate": 1.0, "median_seconds": 41, "most_failed": []},
+  "reviews": [{"reviewer": "code", "reviews": 3, "passed": 2, "changes": 1, "invalid": 0}]
 }
 ```
 
@@ -163,6 +164,10 @@ loaded and changes nothing.
   `GET …/jobs/{id}/files/{path}`.
 - `summary.pass_rate` counts only runs with a known verdict (`null` when there are none); `most_failed`
   lists up to five jobs with failed runs, most failures first.
+- `reviews` has one entry per reviewer with at least one `round-N/review-<reviewer>.md` in any job, sorted by
+  reviewer name. Each file counts once in `reviews`: in `passed` or `changes` when its first line is
+  `VERDICT: PASS` or `VERDICT: CHANGES`, otherwise (empty, another line, an unknown verdict) in `invalid`.
+  Files that can't be read are skipped; with no reviews the list is `[]`.
 
 ### Usage
 
