@@ -486,6 +486,19 @@ def test_app_js_rail_collapsible():
     assert "rail-collapsed" in css[start:css.index("\n}\n", start)]
 
 
+def test_top_bar_wraps_on_narrow_screens():
+    from importlib import resources
+    css = resources.files("software_factory").joinpath("static").joinpath("app.css").read_text()
+    start = css.index(".topbar {")
+    assert "flex-wrap: wrap" in css[start:css.index("}", start)]
+    start = css.index(".top-actions {")
+    assert "flex-wrap: wrap" in css[start:css.index("}", start)]
+    start = css.index("@media (max-width: 900px)")
+    media = css[start:css.index("\n}\n", start)]
+    start = media.index(".top-actions {")
+    assert "margin-left: auto" in media[start:media.index("}", start)]
+
+
 def test_server_serves_graph_js_before_app_js(sandbox):
     app = create_app(sandbox.factory())
     with TestClient(app, base_url="http://localhost:8765") as client:
