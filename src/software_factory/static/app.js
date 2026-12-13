@@ -860,6 +860,13 @@ function graphNode(node, pos) {
     blocked.length ? h("div", { class: "blockers" }, blocked.map((b) => blockerChip(b, number))) : null);
 }
 
+// app.css's touch layout (a phone, upright or sideways), where a graph node's top line and chips are 44px tall
+const TOUCH = "(max-width: 600px), (max-width: 900px) and (max-height: 500px)";
+const TOUCH_LINE_EXTRA = 20;  // the top line: 44px instead of 24
+const TOUCH_CHIP_H = 48;  // a 44px chip and the 4px gap above it, instead of GRAPH_CHIP_H
+// turning a phone can cross into or out of it: lay the graph out again for the new sizes
+matchMedia(TOUCH).addEventListener("change", () => { if (S.view === "graph") renderGraph(); });
+
 // The front page's other view: issues in columns by dependency depth, arrows from prerequisite to dependent.
 function renderGraph() {
   const root = $("graph");
@@ -869,9 +876,13 @@ function renderGraph() {
   const focusKey = focused ? focused.getAttribute("data-focus") : null;
   const nodes = graphNodes();
   const edges = S.deps.edges;
-  // blocker chips stack one per line, so a node is as tall as its chips need and every chip shows in full
+  // blocker chips stack one per line, so a node is as tall as its chips need and every chip shows in full; on a
+  // phone its top line and each chip are a 44px tap target (app.css), so the node grows to match
+  const touch = matchMedia(TOUCH).matches;
+  const nodeH = GRAPH_NODE_H + (touch ? TOUCH_LINE_EXTRA : 0);
+  const chipH = touch ? TOUCH_CHIP_H : GRAPH_CHIP_H;
   const heights = {};
-  for (const [n, { issue }] of nodes) heights[n] = GRAPH_NODE_H + ((issue && issue.blocked_by) || []).length * GRAPH_CHIP_H;
+  for (const [n, { issue }] of nodes) heights[n] = nodeH + ((issue && issue.blocked_by) || []).length * chipH;
   // with a saved queue order, queued issues keep the Queue column's order within each column and the strip
   const rank = S.queueOrder.length ? Object.fromEntries(grouped().queue.map((i, k) => [i.number, k])) : undefined;
   const layout = graphLayout([...nodes.keys()], edges, heights, rank);

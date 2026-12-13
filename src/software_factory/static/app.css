@@ -707,6 +707,12 @@ table.usage tfoot td { font-weight: 650; border-bottom: none; }
   .card .drag-handle, .card .move { padding: 0; }
   .board .back { display: inline-flex; align-items: center; }
   .card .blockers button.pill { min-height: 44px; padding: 0 12px; }
+  /* a Queue card's top line is full of 44px buttons: the author gets a row of its own below them */
+  .card .line1.reorder { flex-wrap: wrap; row-gap: 0; }
+  .card .line1.reorder .by { order: 1; flex-basis: 100%; }
+  /* renderGraph sizes a node for these (TOUCH_LINE_EXTRA, TOUCH_CHIP_H) */
+  .gnode .line1 { height: 44px; }
+  .gnode .blockers .pill { height: 44px; line-height: 44px; padding: 0 12px; }
   input, textarea, select, .settings input[type="text"], .settings input[type="number"] { font-size: 16px; }
   .settings input[type="text"], .settings input[type="number"] { min-height: 44px; }
   .graph .edge .hit, .pedge .hit { stroke-width: 24px; }

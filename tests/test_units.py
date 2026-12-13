@@ -1254,6 +1254,28 @@ def test_phone_css_keeps_desktop_rules_first():
     assert ".table-wrap { overflow-x: auto; max-width: 100%; }" in css[:desktop]
 
 
+def test_phone_graph_nodes_fit_their_44px_chips():
+    from importlib import resources
+    static = resources.files("software_factory").joinpath("static")
+    js = static.joinpath("app.js").read_text()
+    css = static.joinpath("app.css").read_text()
+    touch = "(max-width: 600px), (max-width: 900px) and (max-height: 500px)"
+    # app.js tests the same media query as app.css's touch block
+    assert f'const TOUCH = "{touch}";' in js and f"@media {touch} {{" in css
+    block = css[css.index(f"@media {touch} {{"):]
+    block = block[:block.index("\n}\n")]
+    assert ".gnode .line1 { height: 44px; }" in block
+    assert ".gnode .blockers .pill { height: 44px;" in block
+    # 24px top line + 20, and a 44px chip + its 4px gap: the node grows by what the CSS adds
+    assert "const TOUCH_LINE_EXTRA = 20;" in js and "const TOUCH_CHIP_H = 48;" in js
+    graph = js[js.index("function renderGraph("):]
+    graph = graph[:graph.index("\n}\n")]
+    assert "matchMedia(TOUCH).matches" in graph and "* chipH" in graph
+    assert 'matchMedia(TOUCH).addEventListener("change"' in js
+    # a Queue card's author gets its own row rather than being squeezed by the 44px buttons
+    assert ".card .line1.reorder .by { order: 1; flex-basis: 100%; }" in block
+
+
 def test_phone_hover_text_is_reachable_by_a_tap():
     from importlib import resources
     js = resources.files("software_factory").joinpath("static", "app.js").read_text()
