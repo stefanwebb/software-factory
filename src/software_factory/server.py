@@ -37,6 +37,11 @@ its peer address: they decide where the server listens and which folders agents 
 and `--host` lets a remote client send any Host it likes. While the page is shared on the
 tailnet, or `factory serve --tailnet` has a `tailscale serve` that hasn't started sharing yet, they refuse
 everything, because Tailscale's proxy makes every request look local.
+
+While the page is shared, the `Tailscale-User-Login` header that `tailscale serve` adds says who is acting
+(`actor`): if config.toml's `[server] tailnet_users` lists logins, any other login is refused on every path,
+and each job records which login ran, answered, sent feedback on, rejected, merged, cancelled or resumed it.
+A request without the header (this computer, or a tagged device) is let through and recorded as no one.
 """
 
 from __future__ import annotations
@@ -46,6 +51,7 @@ import ipaddress
 import json
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from email.header import decode_header, make_header
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -65,6 +71,7 @@ from .store import Refused
 LOOPBACK = {"localhost", "127.0.0.1", "::1"}
 UNCACHED = ("/", "/sw.js", "/manifest.webmanifest")
 PAGE_PING = 5  # seconds between keep-alives on the page's stream: how soon a closed page stops counting
+MAX_LOGIN = 256  # characters of a Tailscale login kept
 
 
 class Text(BaseModel):
@@ -87,6 +94,20 @@ class NotLocal(Exception):
 def _host(request: Request) -> str:
     """The Host header's name, without its port or IPv6 brackets."""
     return (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]")
+
+
+def actor(request: Request) -> str | None:
+    """The Tailscale login acting, from the `Tailscale-User-Login` header `tailscale serve` adds; None for no
+    known user (this computer, or a tagged device). The header is trusted only while the page is shared on the
+    tailnet: otherwise anything could send it. The login is untrusted text, kept as data only."""
+    if not getattr(request.app.state, "tailnet_host", None):
+        return None
+    raw = request.headers.get("tailscale-user-login") or ""
+    try:
+        login = str(make_header(decode_header(raw))) if "=?" in raw else raw
+    except Exception:  # noqa: BLE001 - a header that won't decode is kept as it came
+        login = raw
+    return login.strip()[:MAX_LOGIN] or None
 
 
 def _tailnet_locked(app: FastAPI) -> bool:
@@ -169,6 +190,7 @@ def create_app(target: Hub | Factory) -> FastAPI:
     app.state.hub = hub
     app.state.tailnet_host = None  # the machine's tailnet name while `factory serve --tailnet` shares the page
     app.state.tailnet_locked = False  # True once `factory serve --tailnet` has a share, pending or not (cli.py)
+    app.state.tailnet_users = ()  # config.toml's [server] tailnet_users: the logins allowed while shared (cli.py)
     app.state.flags = {"host": None, "port": None}  # `factory serve --host/--port`, when given (cli.py)
     app.mount("/static", StaticFiles(directory=str(static)), name="static")
 
@@ -181,6 +203,9 @@ def create_app(target: Hub | Factory) -> FastAPI:
             return PlainTextResponse("forbidden host", status_code=403)
         if "tailscale-funnel-request" in request.headers:  # Tailscale marks requests from the public internet
             return PlainTextResponse("not served over Tailscale Funnel", status_code=403)
+        users = getattr(app.state, "tailnet_users", ())
+        if users and tailnet_host and (login := actor(request)) is not None and login.casefold() not in users:
+            return PlainTextResponse("your Tailscale login isn't on this server's tailnet_users list", status_code=403)
         if request.method not in ("GET", "HEAD", "OPTIONS"):
             origin = request.headers.get("origin")
             if origin and urlsplit(origin).netloc != request.headers.get("host"):
@@ -363,8 +388,8 @@ def create_app(target: Hub | Factory) -> FastAPI:
         return factory.snapshot()
 
     @one.post("/queue/run")
-    async def run_queue(factory: Factory = Depends(repository)):
-        await factory.run_queue()
+    async def run_queue(request: Request, factory: Factory = Depends(repository)):
+        await factory.run_queue(by=actor(request))
         return factory.snapshot()
 
     @one.post("/queue/order")
@@ -373,32 +398,32 @@ def create_app(target: Hub | Factory) -> FastAPI:
         return factory.snapshot()
 
     @one.post("/issues/{number}/run")
-    async def run_issue(number: int, factory: Factory = Depends(repository)):
-        return factory.public(await factory.run_issue(number))
+    async def run_issue(request: Request, number: int, factory: Factory = Depends(repository)):
+        return factory.public(await factory.run_issue(number, by=actor(request)))
 
     @one.post("/jobs/{job_id}/feedback")
-    async def feedback(job_id: str, body: Text, factory: Factory = Depends(repository)):
-        return factory.public(await factory.feedback(job_id, body.text))
+    async def feedback(request: Request, job_id: str, body: Text, factory: Factory = Depends(repository)):
+        return factory.public(await factory.feedback(job_id, body.text, by=actor(request)))
 
     @one.post("/jobs/{job_id}/answer")
-    async def answer(job_id: str, body: Text, factory: Factory = Depends(repository)):
-        return factory.public(await factory.answer(job_id, body.text))
+    async def answer(request: Request, job_id: str, body: Text, factory: Factory = Depends(repository)):
+        return factory.public(await factory.answer(job_id, body.text, by=actor(request)))
 
     @one.post("/jobs/{job_id}/reject")
-    async def reject(job_id: str, body: Text, factory: Factory = Depends(repository)):
-        return factory.public(await factory.reject(job_id, body.text))
+    async def reject(request: Request, job_id: str, body: Text, factory: Factory = Depends(repository)):
+        return factory.public(await factory.reject(job_id, body.text, by=actor(request)))
 
     @one.post("/jobs/{job_id}/merge")
-    async def merge(job_id: str, factory: Factory = Depends(repository)):
-        return factory.public(await factory.merge(job_id))
+    async def merge(request: Request, job_id: str, factory: Factory = Depends(repository)):
+        return factory.public(await factory.merge(job_id, by=actor(request)))
 
     @one.post("/jobs/{job_id}/cancel")
-    async def cancel(job_id: str, factory: Factory = Depends(repository)):
-        return factory.public(await factory.cancel(job_id))
+    async def cancel(request: Request, job_id: str, factory: Factory = Depends(repository)):
+        return factory.public(await factory.cancel(job_id, by=actor(request)))
 
     @one.post("/jobs/{job_id}/resume")
-    async def resume(job_id: str, factory: Factory = Depends(repository)):
-        return factory.public(await factory.resume(job_id))
+    async def resume(request: Request, job_id: str, factory: Factory = Depends(repository)):
+        return factory.public(await factory.resume(job_id, by=actor(request)))
 
     @one.post("/jobs/{job_id}/follow-ups/{follow_up_id}")
     async def follow_up(job_id: str, follow_up_id: str, body: FollowUpStatus, factory: Factory = Depends(repository)):

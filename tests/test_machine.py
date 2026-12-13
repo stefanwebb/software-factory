@@ -474,6 +474,21 @@ def test_settings_writer_keeps_unknown_tables(machine_home):
     assert machine.settings()["notify"]["native"] is False
 
 
+def test_saving_settings_keeps_tailnet_users(sandbox, machine_home):
+    config = machine_home / "config.toml"
+    config.write_text('[server]\nport = 1\ntailnet_users = ["Alice@example.com", "bob@example.com"]\n')
+    app = create_app(sandbox.factory())
+    with TestClient(app, **LOCAL) as client:
+        assert "tailnet_users" not in client.get("/api/settings").json()["settings"]["server"]
+        assert client.post("/api/settings", json={"port": 9000}).status_code == 200
+        assert client.post("/api/settings", json={"native": False}).status_code == 200
+        r = client.post("/api/settings", json={"tailnet_users": ["mallory@example.com"]})
+        assert r.status_code == 409 and "tailnet_users" in r.json()["error"]  # not one of the page's settings
+    assert tomllib.loads(config.read_text())["server"] == {
+        "port": 9000, "tailnet_users": ["Alice@example.com", "bob@example.com"]}
+    assert machine.tailnet_users() == ("alice@example.com", "bob@example.com")
+
+
 def test_bad_settings_are_refused_and_nothing_is_written(sandbox, machine_home):
     config = machine_home / "config.toml"
     app = create_app(sandbox.factory())
