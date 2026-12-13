@@ -75,7 +75,8 @@ class FollowUpStatus(BaseModel):
     status: str = ""
 
 
-NOT_WHILE_SHARED = ("Settings can't be changed from the page while `factory serve --tailnet` shares it. Use "
+NOT_WHILE_SHARED = ("Settings can't be changed from the page while the server runs with `factory serve --tailnet`, "
+                    "shared on the tailnet yet or not. Use "
                     "`factory add` and `factory remove`, or edit config.toml in the machine's folder.")
 
 
