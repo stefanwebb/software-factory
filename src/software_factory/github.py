@@ -97,6 +97,11 @@ class GitHub:
         return await self._json("issue", "list", "--label", label, "--state", "open", "--limit", "200",
                                 "--json", "number,title,url,labels,author,updatedAt,body")
 
+    async def issue_titles(self, limit: int = 500) -> list[dict]:
+        """The repository's issues in every state, newest first: what follow-ups are checked against."""
+        return await self._json("issue", "list", "--state", "all", "--limit", str(limit),
+                                "--json", "number,title,state,stateReason,updatedAt")
+
     async def issue(self, number: int) -> dict:
         return await self._json("issue", "view", str(number), "--json",
                                 "number,title,body,author,labels,state,url,comments")

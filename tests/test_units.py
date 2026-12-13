@@ -646,6 +646,66 @@ def test_follow_up_link_truncates():
     assert "Pull request" not in short
 
 
+def test_follow_up_titles_normalised():
+    from software_factory.followups import normalise
+    assert normalise("  Add   RETRIES.\n") == "add retries"
+    assert normalise("Fix the bug?!") == "fix the bug"
+    assert normalise("Use (x)") == "use (x"
+    assert normalise("Add\tretries … ") == "add retries"
+    assert normalise(" ?! ") == ""
+
+
+def test_counted_issues_filter_and_order():
+    from software_factory.followups import counted_issues
+    issues = [{"number": 1, "state": "CLOSED", "stateReason": "COMPLETED", "updatedAt": "2026-03-01T00:00:00Z"},
+              {"number": 2, "state": "CLOSED", "stateReason": "NOT_PLANNED", "updatedAt": "2026-03-01T00:00:00Z"},
+              {"number": 3, "state": "OPEN", "stateReason": None, "updatedAt": "2026-01-01T00:00:00Z"},
+              {"number": 4, "state": "CLOSED", "stateReason": "DUPLICATE", "updatedAt": "2026-03-01T00:00:00Z"},
+              {"number": 5, "state": "OPEN", "stateReason": "REOPENED", "updatedAt": "2026-02-01T00:00:00Z"},
+              {"number": 6, "state": "CLOSED", "stateReason": "NOT_PLANNED", "updatedAt": "2026-04-01T00:00:00Z"},
+              {"number": 7, "state": "CLOSED", "stateReason": None, "updatedAt": "2026-04-01T00:00:00Z"}]
+    assert [i["number"] for i in counted_issues(issues)] == [5, 3, 6, 2]
+
+
+def test_follow_up_record_skips_known_work():
+    from software_factory import followups
+    other = {"id": "001-a", "follow_ups": [{"id": "02-builder-1", "title": "Add retries", "status": "dismissed"}]}
+    known = followups.known([other], [{"number": 9, "title": "Cache the token."}])
+    assert known == {"add retries": "job 001-a, suggestion 02-builder-1 (dismissed)", "cache the token": "issue #9"}
+    job = {"id": "002-b", "round": 1, "follow_ups": []}
+    added, skipped = followups.record(job, {"id": "03-builder"}, "builder",
+                                      [{"title": "Log it"}, {"title": "log IT!"}, {"title": "ADD retries"},
+                                       {"title": "Cache the token"}], known)
+    assert added == 1 and [r["title"] for r in job["follow_ups"]] == ["Log it"]
+    assert skipped == [("log IT!", "job 002-b, suggestion 03-builder-1 (open)"),
+                       ("ADD retries", "job 001-a, suggestion 02-builder-1 (dismissed)")]
+
+
+def test_existing_work_prompt_block():
+    from software_factory import followups
+    assert followups.prompt_block([], [], False) == "" and followups.prompt_block([{"id": "1"}], None, True) == ""
+
+    jobs = [{"id": f"{n:03d}-x", "follow_ups": [{"id": f"{n}-1", "title": f"Idea {n}", "status": "open",
+                                                  "at": f"2026-01-01T00:00:{n:02d}Z"}]} for n in range(55)]
+    jobs[0]["follow_ups"].append({"id": "0-2", "title": "idea 54.", "status": "filed", "at": "2025-01-01T00:00:00Z"})
+    issues = [{"number": n, "title": "z" * 300 if n == 1 else f'Say "hi"\nnow {n}', "state": "OPEN"}
+              for n in range(1, 60)] + [{"number": 99, "title": "Not wanted", "state": "CLOSED"}]
+    block = followups.prompt_block(jobs, issues, False)
+    lines = block.splitlines()
+    inside = lines[lines.index(followups.BEGIN) + 1:lines.index(followups.END)]
+    assert block.endswith(followups.END + "\n\n") and lines.index(followups.BEGIN) == 1
+    suggestions = [line for line in inside if line.startswith("- open:") or line.startswith("- filed:")]
+    assert len(suggestions) == 50 and suggestions[0] == '- open: "Idea 54"' and "(5 more not shown)" in inside
+    issue_lines = [line for line in inside if line.startswith("- #")]
+    assert len(issue_lines) == 50 and "(10 more not shown)" in inside
+    assert issue_lines[0] == f'- #1 open: "{"z" * 120}…"'
+    assert issue_lines[1] == '- #2 open: "Say \\"hi\\" now 2"'
+    assert '- #99 not planned: "Not wanted"' in followups.prompt_block([], issues[-1:], False)
+    assert "couldn't be read" not in block
+    assert "couldn't be read" in followups.prompt_block(jobs, None, True)
+    assert "- (none)" in followups.prompt_block(jobs, None, True)
+
+
 def test_issue_filed_from_a_follow_up_is_marked_agent_written_for_intake():
     from urllib.parse import parse_qs, urlsplit
 

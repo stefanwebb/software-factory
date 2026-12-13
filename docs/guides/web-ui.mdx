@@ -172,6 +172,12 @@ agent's text. Two buttons act on it:
 suggestions you handled, each with **Restore** to put it back. The factory
 never files a suggestion itself.
 
+Repeats don't make a card. A suggestion whose title matches one already made
+in this repository (in any job, open, filed or dismissed) or an issue that is
+open or closed as not planned is skipped, and the job's activity log says what
+it duplicated, for example `follow-up skipped (builder, run 03-builder): "Add
+retries" duplicates issue #90`.
+
 ### Graph
 
 The graph shows the queue as [dependencies](/concepts/pipeline#dependencies-between-issues):
