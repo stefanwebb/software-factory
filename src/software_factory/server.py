@@ -101,12 +101,17 @@ def _host(request: Request) -> str:
 def actor(request: Request) -> str | None:
     """The Tailscale login acting, from the `Tailscale-User-Login` header `tailscale serve` adds; None for no
     known user (this computer, or a tagged device). The header is trusted only while the page is shared on the
-    tailnet: otherwise anything could send it. The login is untrusted text, kept as data only."""
+    tailnet: otherwise anything could send it. The login is RFC 2047-decoded only when the whole value is encoded
+    words, so a partly encoded login is kept as it came. The login is untrusted text, kept as data only."""
     if not getattr(request.app.state, "tailnet_host", None):
         return None
-    raw = request.headers.get("tailscale-user-login") or ""
+    raw = (request.headers.get("tailscale-user-login") or "").strip()
+    login = raw
     try:
-        login = str(make_header(decode_header(raw))) if "=?" in raw else raw
+        if "=?" in raw:
+            parts = decode_header(raw)
+            if all(charset for _, charset in parts):  # wholly encoded; a plain part means keep it as it came
+                login = str(make_header(parts))
     except Exception:  # noqa: BLE001 - a header that won't decode is kept as it came
         login = raw
     return login.strip()[:MAX_LOGIN] or None
