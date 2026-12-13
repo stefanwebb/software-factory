@@ -2,6 +2,9 @@
 """A stand-in for the `gh` commands the factory uses, backed by $FAKE_GH_STATE (JSON).
 
 `pr merge` also fast-forwards the base branch on `origin` to the PR's pushed head.
+`issue list --state all` without `--label` lists every issue as {number, title, state, stateReason, updatedAt}:
+`stateReason` is the issue's `state_reason` (default null, or COMPLETED when closed) and `updatedAt` its
+`updated_at` (default 2026-01-01T00:00:00Z). With `issue_list_fails` set in the state, that call alone fails.
 """
 import fcntl, json, os, subprocess, sys
 from datetime import datetime, timezone
@@ -101,7 +104,15 @@ elif group == "repo":
 elif group == "label":
     pass
 elif group == "issue":
-    if cmd == "list":
+    if cmd == "list" and opt("--label") is None and opt("--state") == "all":
+        if state.get("issue_list_fails"):
+            print("fake gh: issue list failed", file=sys.stderr)
+            sys.exit(1)
+        out([{"number": i["number"], "title": i["title"], "state": i["state"],
+              "stateReason": i.get("state_reason", "COMPLETED" if i["state"] == "CLOSED" else None),
+              "updatedAt": i.get("updated_at", "2026-01-01T00:00:00Z")}
+             for i in sorted(state["issues"].values(), key=lambda i: -i["number"])][:int(opt("--limit", "30"))])
+    elif cmd == "list":
         label = opt("--label")
         out([{"number": i["number"], "title": i["title"], "url": i["url"], "author": i["author"], "body": i["body"],
               "updatedAt": "2026-01-01T00:00:00Z", "labels": [{"name": l} for l in i["labels"]]}
