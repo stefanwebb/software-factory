@@ -214,6 +214,97 @@ async def test_denials_are_classified_and_aggregated(sandbox, capsys):
     assert "suggest: Bash: git push" not in out
 
 
+def asked(job) -> list[tuple]:
+    return [(r["step"], r["stage"], r["cause"]) for r in job["requests"]]
+
+
+async def test_requests_count_each_step_that_asked(sandbox):
+    sandbox.add_issue(1, "Asks twice")
+    sandbox.add_issue(2, "Blocked builder")
+    sandbox.add_issue(3, "Never passes review")
+    sandbox.add_issue(4, "Approver escalates")
+    sandbox.add_issue(5, "Touches the lockfile")
+    sandbox.add_issue(6, "Just approved")
+    f = sandbox.factory()
+
+    sandbox.scenario(intake=[{"decision": "NEEDS-INFO", "questions": ["Which?"]},
+                             {"decision": "NEEDS-INFO", "questions": ["And?"]}])
+    one = await f.run_issue(1)
+    await settle(f)
+    assert one["stage"] == "needs-info"
+    assert asked(one) == [("intake", "needs-info", "needs-info")]
+    assert one["requests"][0]["round"] == 0 and one["requests"][0]["at"]
+    await f.answer(one["id"], "This one.")
+    await settle(f)
+    assert one["stage"] == "needs-info"
+    assert asked(one) == [("intake", "needs-info", "needs-info")] * 2
+
+    sandbox.scenario(builder=[{"status": "BLOCKED", "blocked": "No way.", "_action": "none"}])
+    two = await f.run_issue(2)
+    await settle(f)
+    assert two["stage"] == "needs-human", two.get("error")
+    assert asked(two) == [("build", "needs-human", "builder-blocked")]
+
+    changes = {"verdict": "CHANGES", "findings": [{"location": "feature.txt:1", "problem": "say more"}]}
+    sandbox.scenario(**{"reviewer-code": [changes] * 3})
+    three = await f.run_issue(3)
+    await settle(f)
+    assert three["stage"] == "needs-human", three.get("error")
+    assert asked(three) == [("review", "needs-human", "rounds-used-up")]
+    assert three["requests"][0]["round"] == 3
+
+    sandbox.scenario(approver=[{"decision": "ESCALATE", "for_human": "OK?"}])
+    four = await f.run_issue(4)
+    await settle(f)
+    assert asked(four) == [("approve", "needs-human", "approver-escalate")]
+
+    sandbox.scenario(builder=[{"_files": {"uv.lock": "lock\n"}}])
+    five = await f.run_issue(5)
+    await settle(f)
+    assert asked(five) == [("approve", "needs-human", "escalate-paths")]
+
+    sandbox.scenario()
+    six = await f.run_issue(6)
+    await settle(f)
+    assert six["stage"] == "approved" and six["requests"] == []
+    assert json.loads((f.job_dir(six) / "job.json").read_text())["requests"] == []
+
+    from software_factory.store import RUNNING, TRANSITIONS
+    expected = [s for s in RUNNING if TRANSITIONS[s] & {"needs-info", "needs-human"}]
+    with TestClient(create_app(f), base_url="http://localhost:8765") as client:
+        res = client.get("/api/repos/repo/requests")
+    assert res.status_code == 200
+    data = res.json()
+    assert [r["step"] for r in data["steps"]] == expected and "spec" not in expected
+    assert [r["label"] for r in data["steps"]] == ["Intake", "Builder", "Reviewers", "Approver", "Merging"]
+    by = {r["step"]: r for r in data["steps"]}
+    assert (by["intake"]["requests"], by["intake"]["jobs"]) == (2, 1)
+    assert by["intake"]["causes"] == [{"cause": "needs-info", "label": "intake asked the author", "count": 2}]
+    assert (by["build"]["requests"], by["review"]["requests"], by["merging"]["requests"]) == (1, 1, 0)
+    assert (by["approve"]["requests"], by["approve"]["jobs"]) == (2, 2)
+    assert {c["cause"] for c in by["approve"]["causes"]} == {"approver-escalate", "escalate-paths"}
+    assert data["total"] == 6 and data["jobs"] == 6 and data["left_out"] == 0
+
+
+async def test_requests_are_not_recorded_for_reject_or_cancel(sandbox):
+    sandbox.add_issue(11, "Mine crypto")
+    sandbox.scenario(intake=[{"decision": "REJECT", "why": "Not this project."}])
+    f = sandbox.factory()
+    job = await f.run_issue(11)
+    await settle(f)
+    assert job["stage"] == "rejected" and job["requests"] == []
+
+    sandbox.add_issue(13, "Slow build")
+    sandbox.scenario(builder=[{"_sleep": 30}])
+    job = await f.run_issue(13)
+    for _ in range(200):
+        if any(r["agent"] == "builder" and r["status"] == "running" for r in job["runs"]):
+            break
+        await asyncio.sleep(0.05)
+    await f.cancel(job["id"])
+    assert job["stage"] == "cancelled" and job["requests"] == []
+
+
 def test_status_denials_with_none_recorded(sandbox, capsys):
     assert cli.main(["status", "--denials", "--repo", str(sandbox.repo)]) == 0
     assert capsys.readouterr().out == "no denials recorded\n"

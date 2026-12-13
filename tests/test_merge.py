@@ -18,6 +18,7 @@ async def test_auto_merge_merges_and_cleans_up(sandbox):
     job = await f.run_issue(10)
     await settle(f)
     assert job["stage"] == "merged", job.get("error")
+    assert job["requests"] == []
     gh = sandbox.gh()
     pr = gh["prs"][str(job["pr"])]
     assert pr["state"] == "MERGED" and pr["merge_method"] == "--squash"
@@ -193,7 +194,7 @@ async def test_merger_leaving_a_dirty_tree_gets_one_more_turn(sandbox):
     assert len(list((f.job_dir(stuck) / "round-1").glob("ci-*.md"))) == 1
 
 
-async def test_pr_without_checks_needs_a_human_unless_checks_are_not_required(sandbox):
+async def test_pr_without_checks_needs_a_human_in_requests_unless_checks_are_not_required(sandbox):
     sandbox.add_issue(23, "A repo with no workflow")
     sandbox.set_ci("none")
     f = sandbox.factory(auto_merge=True)
@@ -204,6 +205,7 @@ async def test_pr_without_checks_needs_a_human_unless_checks_are_not_required(sa
     decision = (f.job_dir(job) / "decision.md").read_text()
     assert "has no checks" in decision and "[ci] required = false" in decision
     assert merges(sandbox) == [] and not any(c["role"] == "merger" for c in sandbox.calls())
+    assert [(r["step"], r["stage"], r["cause"]) for r in job["requests"]] == [("merging", "needs-human", "no-checks")]
 
     sandbox.add_issue(24, "Merged without looking")
     looks = len([c for c in sandbox.gh_calls() if "headRefOid,statusCheckRollup" in c])
@@ -212,6 +214,7 @@ async def test_pr_without_checks_needs_a_human_unless_checks_are_not_required(sa
     await settle(f)
     assert free["stage"] == "merged", free.get("error")
     assert free["ci"] is None and not any(r["step"] == "ci" for r in free["runs"])
+    assert free["requests"] == []
     assert len([c for c in sandbox.gh_calls() if "headRefOid,statusCheckRollup" in c]) == looks
 
 
