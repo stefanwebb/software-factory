@@ -29,7 +29,7 @@ flowchart TD
 | Role | Tools |
 |---|---|
 | intake | Read, Grep, Glob |
-| builder | Read, Grep, Glob, Edit, Write, Bash |
+| builder, merger | Read, Grep, Glob, Edit, Write, Bash |
 | everyone else | Read, Grep, Glob, Bash |
 
 Every role also gets `StructuredOutput`, which is how it answers, and any
@@ -54,8 +54,13 @@ however a command is spelled.
 |---|---|
 | Everyone | Read, Grep, Glob, plus `[permissions] extra_tools` |
 | Every role with Bash | `git diff`, `git log`, `git show`, `git status`, `git branch --show-current`, `git rev-parse` |
-| Builder | `Edit` and `Write` scoped to its worktree, `git add` / `commit` / `restore` / `rm` / `mv`, `bash factory/checks.sh`, plus `[permissions] builder_bash` |
+| Builder and merger | `Edit` and `Write` scoped to the job's worktree, `git add` / `commit` / `restore` / `rm` / `mv` / `merge`, plus `[permissions] builder_bash` |
 | Roles given MCP tools | those tools |
+| Roles in `[sandbox] loopback`, when a headless browser is installed | the job's browser script, `<job folder>/sandbox/browser` (see [Local ports](/security/sandbox#local-ports)) |
+
+The merger has the builder's rules, `builder_bash` included: it fixes a
+conflict or a failing check in the same worktree. Neither can push or call
+`gh`; the orchestrator checks the branch and pushes it.
 
 ## 4. The mode for everything else
 
@@ -70,15 +75,15 @@ however a command is spelled.
   <Tab title="dontAsk">
     A strict allowlist: anything not pre-approved is denied. More
     predictable, but agents spend turns on refusals. They try a shell one-liner,
-    get refused, and fall back to file tools. Add the commands your builder needs to
-    `builder_bash`.
+    get refused, and fall back to file tools. Add the commands your builder and
+    merger need to `builder_bash`.
   </Tab>
 </Tabs>
 
 ```toml factory/config.toml
 [permissions]
 mode = "auto"                                # or "dontAsk"
-builder_bash = ["uv sync *", "uv run *"]     # extra Bash patterns for the builder
+builder_bash = ["uv sync *", "uv run *"]     # extra Bash patterns for the builder and the merger
 extra_tools = ["Bash(make *)"]               # extra rules for every agent's existing tools
 deny = []                                    # extra rules denied for every agent
 ```

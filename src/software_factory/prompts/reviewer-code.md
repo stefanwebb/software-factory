@@ -13,9 +13,9 @@ Read only; don't change anything.
 3. From the second round on, your previous review in the job folder: check
    each earlier finding was handled.
 
-`factory/checks.sh` already passed on this commit (see `round-<N>/checks.md`).
-Don't re-run the full suite; run a command only to confirm a specific
-suspicion.
+The pull request's checks (lint and the full test suite) run on GitHub while
+you review, and nothing merges until they pass. Don't re-run the suite; run a
+command only to confirm a specific suspicion.
 
 ## Look for
 

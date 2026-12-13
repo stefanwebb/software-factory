@@ -14,7 +14,7 @@ from typing import Any
 
 from .config import Config
 
-RUNNING = ("intake", "spec", "build", "gate", "review", "approve", "merging")
+RUNNING = ("intake", "spec", "build", "review", "approve", "merging")
 WAITING = ("needs-info", "needs-human", "approved", "cancelled")
 TERMINAL = ("merged", "rejected")
 
@@ -22,11 +22,10 @@ TRANSITIONS: dict[str, set[str]] = {
     "intake": {"needs-info", "rejected", "spec"},
     "needs-info": {"intake", "rejected"},
     "spec": {"build", "rejected"},
-    "build": {"gate", "needs-human", "rejected"},
-    "gate": {"review", "build", "needs-human", "rejected"},
+    "build": {"review", "needs-human", "rejected"},
     "review": {"approve", "build", "needs-human", "rejected"},
     "approve": {"merging", "approved", "needs-human", "rejected"},
-    "merging": {"merged", "needs-human", "build", "rejected"},
+    "merging": {"merged", "needs-human", "build", "approved", "rejected"},
     "needs-human": {"build", "rejected"},
     "approved": {"build", "rejected", "merging"},
     "cancelled": {*RUNNING, "rejected"},
@@ -62,7 +61,7 @@ class Store:
         for d in sorted(self.root.iterdir()):
             f = d / "job.json"
             if f.exists():
-                self.jobs[d.name] = json.loads(f.read_text())
+                self.jobs[d.name] = upgrade(json.loads(f.read_text()))
 
     def save(self, job: dict) -> None:
         job["updated"] = now()
@@ -115,11 +114,12 @@ def blank_job(config: Config, job_id: str, number: int, issue_fields: dict, bran
         "round_limit": config.max_rounds,
         "intake": None,
         "reviewers": None,
-        "gate": None,
+        "ci": None,  # the PR's checks the last time the merge step looked: PASS, FAIL, NONE or TIMEOUT
         "reviews": {},
         "build_reason": None,
         "builder_session": None,
-        "conflict_round_used": False,
+        "merger_session": None,
+        "requires": [],  # issues this one declares it depends on; their jobs merge first (see deps.py)
         "label_at": None,  # when the queue label the job was built from was applied, and by whom
         "labelled_by": None,
         "body_edited_at": None,  # the issue body's latest edit at that point
@@ -130,6 +130,15 @@ def blank_job(config: Config, job_id: str, number: int, issue_fields: dict, bran
         "ended": None,
         "updated": now(),
     }
+
+
+def upgrade(job: dict) -> dict:
+    """A job written before the gate step was removed: what was waiting for the gate goes to review."""
+    if job.get("stage") == "gate":
+        job["stage"] = "review"
+    if job.get("resume_stage") == "gate":
+        job["resume_stage"] = "review"
+    return job
 
 
 def move(job: dict, stage: str) -> None:
@@ -153,7 +162,7 @@ def cancel(job: dict) -> None:
 
 def next_round(job: dict) -> None:
     job["round"] += 1
-    job["gate"] = None
+    job["ci"] = None
     job["reviews"] = {}
 
 

@@ -25,11 +25,8 @@ stateDiagram-v2
     needs_info --> rejected: you reject
 
     spec --> build
-    build --> gate: committed, pushed
+    build --> review: committed, pushed
     build --> needs_human: BLOCKED
-    gate --> review: PASS
-    gate --> build: FAIL (rounds left)
-    gate --> needs_human: FAIL (last round)
     review --> approve: all PASS
     review --> build: CHANGES (rounds left)
     review --> needs_human: CHANGES (last round)
@@ -43,13 +40,19 @@ stateDiagram-v2
     approved --> rejected: you reject
     needs_human --> build: your feedback
     needs_human --> rejected: you reject
-    merging --> merged: synced, gate PASS, merged
-    merging --> build: conflict (once)
-    merging --> needs_human: second conflict, gate FAIL or base moved during 3 gates
+    merging --> merged: base merged in, checks pass, merged
+    merging --> build: PR feedback not yet built
+    merging --> approved: the issue it depends on hasn't merged
+    merging --> needs_human: still conflicting or failing after the merger, or no checks
 
     merged --> [*]
     rejected --> [*]
 ```
+
+There is no stage for the repo's lint and tests. They run as the pull
+request's checks on GitHub, and the merge step waits for them (see
+[Writing checks](/guides/writing-checks)). Inside `merging`, the merger agent
+fixes a conflict or a failing check without the job changing stage.
 
 A few more moves aren't drawn, to keep the diagram readable:
 
@@ -68,9 +71,10 @@ A few more moves aren't drawn, to keep the diagram readable:
 
 <CardGroup cols={3}>
   <Card title="Running" icon="play">
-    `intake` `spec` `build` `gate` `review` `approve` `merging`
+    `intake` `spec` `build` `review` `approve` `merging`
 
-    The factory is working. Each running job holds one of the `concurrency` slots.
+    The factory is working. Each running job holds one of the `concurrency`
+    slots, except a `merging` job that is waiting for its turn to merge.
   </Card>
   <Card title="Waiting" icon="hourglass-half">
     `needs-info` `needs-human` `approved` `cancelled`
@@ -106,22 +110,38 @@ A few more moves aren't drawn, to keep the diagram readable:
     Assumptions, plus a PR title under 70 characters. Then round 1 starts.
   </Accordion>
   <Accordion title="build: implement and commit" icon="hammer">
-    The builder works in the job's worktree: it implements the spec, runs
-    `bash factory/checks.sh`, verifies each acceptance criterion and commits.
-    Then the orchestrator checks the branch is right, the tree is clean, there's
-    at least one commit, and no commit contains the agents' login token. It
-    pushes the branch and opens a draft PR (or updates the existing one).
+    Before the builder starts a round (the first one, one for reviewers'
+    changes, or one for your feedback), the orchestrator merges the latest
+    `origin/<base>` into the job branch. A clean merge adds a merge commit and
+    the builder has nothing to do about it. If it conflicts, the builder's
+    task names the conflicting files and it resolves them first; see
+    [Build rounds](/concepts/rounds#the-base-is-merged-in-first).
 
-    If the builder leaves problems (wrong branch, uncommitted work, no
-    commits), it gets exactly one *fix-up* turn. A builder that reports
+    The builder works in the job's worktree: it implements the spec, runs the
+    linter and the tests that cover what it changed (not the whole suite,
+    unless that is quick or the change is wide), verifies each acceptance
+    criterion and commits.
+
+    Then the orchestrator checks the branch before it pushes anything:
+
+    - the worktree is on the job branch, the tree is clean and there is at
+      least one commit on top of the base;
+    - the branch doesn't modify or delete a file under `protected_paths`, and
+      doesn't add, modify, delete or rename one under `forbidden_paths`;
+    - no commit contains the agents' login token.
+
+    If the builder leaves a problem of the first two kinds (wrong branch,
+    uncommitted work, no commits, a protected or forbidden path, or a base
+    conflict it was asked to resolve and didn't), it gets exactly one
+    *fix-up* turn. If the problem is still there after that, the job stops
+    with an error and nothing is pushed. A commit that contains the token
+    stops the job with an error straight away. A builder that reports
     `BLOCKED` sends the job to `needs-human`.
-  </Accordion>
-  <Accordion title="gate: does it pass your checks?" icon="traffic-light">
-    The orchestrator runs the **main checkout's** `factory/checks.sh` with the
-    job's worktree as the working directory, inside the sandbox. It also
-    fails any branch that modifies or deletes a file under `protected_paths`,
-    or adds, modifies, deletes or renames one under `forbidden_paths`.
-    The result goes to `round-<N>/checks.md` and `checks.log`.
+
+    When the branch is fine, the orchestrator pushes it and opens a draft PR
+    (or updates the existing one), and the reviewers start at once. The
+    push is also what starts the pull request's checks on GitHub; they run
+    while the reviewers work, and nothing waits for them until the merge step.
   </Accordion>
   <Accordion title="review: is it right?" icon="magnifying-glass">
     The reviewers run in parallel, read-only, in the worktree. The code
@@ -132,14 +152,22 @@ A few more moves aren't drawn, to keep the diagram readable:
   </Accordion>
   <Accordion title="approve: can this merge without a human?" icon="stamp">
     The approver reads everything: intake, spec, build log, feedback, every
-    round's gate and reviews, and the diff. It spot-checks at least one
+    round folder, and the diff. It spot-checks at least one
     acceptance criterion itself. It **ESCALATEs** anything touching money,
     auth or permissions, CI or deployment, data migrations, email,
     production data or new dependencies, or anything resting on a product
     decision. Otherwise it **APPROVEs**.
 
+    The approver doesn't wait for the pull request's checks and doesn't
+    require them: the merge step does that. It is also told not to escalate
+    only because a manual check wasn't run (a page not loaded in a browser,
+    say). It approves and puts the check in a
+    [follow-up](/reference/agent-outputs#follow-ups), unless a mistake there
+    would be costly or hard to undo.
+
     With `auto_merge = false` (the default), APPROVE marks the PR ready,
-    labels the issue `factory:approved` and leaves the merge to you.
+    labels the issue `factory:approved` and leaves the merge to you. With
+    `auto_merge = true`, APPROVE sends the job to `merging`.
 
     After the approver runs, the orchestrator checks the branch's changed
     files against `escalate_paths` (CI config, lockfiles, Dockerfiles and
@@ -150,24 +178,140 @@ A few more moves aren't drawn, to keep the diagram readable:
   </Accordion>
   <Accordion title="merging: land it safely" icon="code-merge">
     Reached by pressing **Merge** in the UI, or automatically with
-    `auto_merge = true`. The orchestrator merges the latest base branch into the
-    job branch. The first merge conflict sends the job back to `build` for one
-    `conflict` round, in which the builder merges `origin/<base>` and resolves
-    it; that round then goes through gate, review and approve as usual. A
-    second conflict sends the job to `needs-human`. Otherwise it runs the gate
-    again (`merge-checks.md`). If that passes, it fetches the base once more:
-    if the base moved while the gate ran, it syncs and gates again, up to 3
-    attempts in all, and then sends the job to `needs-human` (press Merge to
-    try again). If the base is unchanged, it pushes, marks the PR ready and
-    merges it with your `merge_method` and `--match-head-commit`, so GitHub
-    merges exactly the commit that was gated. Then it removes the labels,
-    deletes the remote branch and cleans up the worktree.
-
-    A small window remains between that last check and GitHub performing the
-    merge. Branch protection that requires branches to be up to date before
-    merging is what closes it fully.
+    `auto_merge = true`. Approved jobs merge one at a time per repository;
+    [The merge step](#the-merge-step) below describes the queue, the pull
+    request's checks and the merger agent. After the merge the orchestrator
+    removes the labels, deletes the remote branch and cleans up the worktree.
   </Accordion>
 </AccordionGroup>
+
+## The merge step
+
+Approved jobs merge **one at a time** per repository, so each one is checked
+against the base as the previous merge left it. A job enters the merge queue
+when it reaches `merging`: on APPROVE with `auto_merge = true`, or when you
+press **Merge** with `auto_merge = false`. Jobs waiting for their turn hold no
+`concurrency` slot, and their cards show `merge queue: N`.
+
+### Whose turn it is
+
+Jobs merge in the order they arrived, with one exception. A job whose issue
+declares `Depends on #N` or `Blocked by #N` (see
+[Dependencies between issues](#dependencies-between-issues)) waits until #N's
+job has merged, even if it arrived first. The queue doesn't normally start
+such an issue before #N is merged, so this matters for an issue you started
+with **Run**, which ignores dependencies.
+
+If #N's job isn't on its way to merging (it is waiting on a person in
+`needs-info`, `needs-human`, `approved` or `cancelled`, or it stopped with an
+error), the dependent job is set aside instead of holding its place: it goes
+to `approved`, its PR is marked ready, its issue is labelled
+`factory:approved`, and a `### Factory: waiting to merge` comment on the PR
+says which issue it waits for. When #N's job is merged, the dependent goes
+back to `merging` by itself. To merge it anyway, without waiting, press
+**Merge** on the dependent again: a job that was set aside then merges
+whatever its issue depends on. A prerequisite whose job was rejected holds
+nothing back, and neither do issues that depend on each other in a cycle.
+
+### What happens on a job's turn
+
+```mermaid title="One job's turn to merge"
+flowchart TD
+    turn(["the job's turn"]) --> fb{"PR feedback from you<br/>that no round has used?"}
+    fb -->|yes| round(["build: a feedback round"])
+    fb -->|no| sync["merge the latest base<br/>into the branch"]
+    sync -->|conflict| fix{"merger attempts<br/>left?"}
+    sync -->|clean| push["push"]
+    push --> ci{"the PR's checks<br/>on that commit"}
+    ci -->|FAIL| fix
+    ci -->|none, or not finished in time| human(["needs-human"])
+    ci -->|PASS| moved{"base moved while<br/>the checks ran?"}
+    moved -->|"yes (up to 3 syncs)"| sync
+    moved -->|no| merge(["mark ready, merge:<br/>merged"])
+    fix -->|yes| merger["merger agent fixes<br/>the branch, commits"]
+    fix -->|no| human
+    merger -->|BLOCKED| human
+    merger --> fb
+```
+
+<Steps>
+  <Step title="Feedback first">
+    If you wrote on the PR since the last round and no round has used it yet,
+    the job doesn't merge. It goes into a feedback build round instead (see
+    [Human in the loop](/guides/human-in-the-loop)).
+  </Step>
+  <Step title="Merge the latest base into the branch">
+    The orchestrator fetches `origin/<base>` and merges it into the job
+    branch. A conflict goes to the merger.
+  </Step>
+  <Step title="Push, and wait for the pull request's checks">
+    The orchestrator pushes the branch and waits for every check GitHub
+    reports on that exact head commit: GitHub Actions jobs and commit
+    statuses. It looks every `[ci] poll` seconds (15 by default) and writes
+    what it saw to `round-<N>/ci-<k>.md`. Skipped checks don't hold a merge
+    back. A failing check goes to the merger. If the checks haven't finished
+    after `[ci] timeout` seconds (1800), or no check has appeared after
+    `[ci] none_after` seconds (120), the job goes to `needs-human`. With
+    `[ci] required = false` the checks are never looked at.
+
+    Another app's check (a docs preview, a bot) can report and pass before
+    your workflow's own checks exist. So a pass counts only once every check
+    named in `[ci] wait_for` has reported; a named check that never reports
+    ends the wait as a timeout. With no names, a pass on a commit the merge
+    step has just pushed counts only after `[ci] settle` seconds (30).
+  </Step>
+  <Step title="Check the base again">
+    If the base moved while the checks ran, the orchestrator syncs and waits
+    for the checks again, up to 3 syncs in one merge step. After that the job
+    goes to `needs-human`: something outside the factory keeps landing
+    changes on the base.
+  </Step>
+  <Step title="Merge">
+    The orchestrator looks for PR feedback once more, marks the PR ready and
+    merges it with your `merge_method` and `--match-head-commit`, so GitHub
+    merges exactly the commit whose checks passed.
+  </Step>
+</Steps>
+
+A small window remains between that last look at the base and GitHub
+performing the merge. Branch protection that requires branches to be up to
+date before merging is what closes it fully.
+
+### The merger
+
+When the branch conflicts with the base, or the PR's checks fail, the
+orchestrator starts the **merger** agent in the job's worktree. It has the
+builder's tools and sandbox profile: it can edit, commit and run
+`git merge`, and it can't push or reach GitHub. It runs on the
+`[models] merger` model (`opus` by default).
+
+- For a conflict, its task lists the conflicting files. It runs
+  `git merge origin/<base>` and resolves them so that both the job's change
+  and the base's changes survive.
+- For failing checks, its task names `round-<N>/ci-<k>.md` (which checks
+  failed) and `round-<N>/ci-<k>-failed.log` (the failed GitHub Actions jobs'
+  output, the last 400 lines of each run). It finds the cause and fixes it.
+
+When the merger finishes, the orchestrator runs the same branch checks as
+after a build round (job branch, clean tree, path rules, token), pushes,
+waits for the checks again and merges. There is **no new review and no new
+approval**: the merger is told to make the smallest change that fixes the
+problem. What it did is written to `round-<N>/merge-fix-<k>.md` and posted on
+the PR as a `### Factory: merge fix <attempt>` comment.
+
+The merger gets at most `[merge] fix_attempts` attempts per merge step (2 by
+default; 0 turns it off). The job goes to `needs-human`, with the conflict or
+the failed checks in `decision.md`, when:
+
+- the attempts are used up and the problem remains, or the merger is off;
+- the merger reports `BLOCKED`: the failure isn't caused by this branch, or
+  the fix needs a decision from you;
+- the merger's work can't be pushed (a dirty tree, a protected or forbidden path) and one
+  fix-up turn didn't put it right.
+
+The merger keeps one session per job and is resumed if the job needs it
+again. Each run deals with one problem of one job; it isn't a session that
+runs across pull requests.
 
 ## Concurrency and the queue
 

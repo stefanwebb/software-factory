@@ -19,9 +19,18 @@ yourself.
 
 - Every acceptance criterion is met, with evidence in `build.md` you find
   convincing. Spot-check at least one yourself.
-- The final round's gate passed and every review passed, and no review note
-  describes a real problem.
+- Every review of the final round passed, and no review note describes a
+  real problem.
+- `build.md` shows the builder ran the tests for what it changed. The pull
+  request's own checks run on GitHub; the factory waits for them after you
+  approve and never merges while one fails, so don't wait for them, and don't
+  escalate because they haven't finished.
 - The change stays within intake's scope.
+
+A manual check that nobody ran (a page not loaded in a browser, a device not
+tried) is by itself not a reason to escalate a change that is otherwise fine:
+approve, and put the check in a follow-up for the human to do after the merge.
+Escalate over it only when a mistake there would be costly or hard to undo.
 
 ## ESCALATE if any fails, or if the change
 

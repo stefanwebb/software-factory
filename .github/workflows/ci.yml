@@ -1,0 +1,170 @@
+# This repository's checks. They run on every pull request, and the software
+# factory merges a job's PR only after every one of them has passed on the
+# commit it is about to merge (see [ci] in factory/config.toml).
+#
+# Every job below is its own check and they all run in parallel: lint, then
+# one job per group of tests (tests/conftest.py says which file is in which
+# group; `uv run pytest --group NAME` runs one locally). There is no type
+# check job: the project doesn't use a type checker.
+#
+# To switch a job off without a commit, list its id in the repository variable
+# CI_SKIP, comma-separated with no spaces:
+#     gh variable set CI_SKIP --body "tests-hostile,tests-server"
+# and `gh variable delete CI_SKIP` switches everything back on. A job that is
+# switched off shows as skipped, which doesn't hold a merge back.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 5 * * *"  # nightly, for the extended tests
+  workflow_dispatch:
+
+# A new push to a branch replaces the run that was checking the old one.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    if: ${{ !contains(format(',{0},', vars.CI_SKIP), ',lint,') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.14"
+      - run: uv sync --frozen --quiet
+      - run: uv run ruff check src tests --select F,E9
+
+  # Everything that isn't in another group: pure functions, config, the CLI, the sandbox profiles.
+  tests-units:
+    name: tests (units)
+    if: ${{ !contains(format(',{0},', vars.CI_SKIP), ',tests-units,') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.14"
+      - run: uv sync --frozen --quiet
+      - run: uv run pytest -q --group units
+
+  # End-to-end runs from intake to approval, the path rules, which issues are built.
+  tests-pipeline:
+    name: tests (pipeline)
+    if: ${{ !contains(format(',{0},', vars.CI_SKIP), ',tests-pipeline,') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.14"
+      - run: uv sync --frozen --quiet
+      - run: uv run pytest -q --group pipeline
+
+  # The merge step: PR checks, the merger agent, one job at a time, the base merged in.
+  tests-merge:
+    name: tests (merge)
+    if: ${{ !contains(format(',{0},', vars.CI_SKIP), ',tests-merge,') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.14"
+      - run: uv sync --frozen --quiet
+      - run: uv run pytest -q --group merge
+
+  # Replays, feedback written on a PR, PRs closed on GitHub.
+  tests-feedback:
+    name: tests (feedback)
+    if: ${{ !contains(format(',{0},', vars.CI_SKIP), ',tests-feedback,') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.14"
+      - run: uv sync --frozen --quiet
+      - run: uv run pytest -q --group feedback
+
+  # Watch mode, dependencies between issues, the operator's queue order.
+  tests-queue:
+    name: tests (queue)
+    if: ${{ !contains(format(',{0},', vars.CI_SKIP), ',tests-queue,') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.14"
+      - run: uv sync --frozen --quiet
+      - run: uv run pytest -q --group queue
+
+  # Follow-ups that agents suggest.
+  tests-followups:
+    name: tests (followups)
+    if: ${{ !contains(format(',{0},', vars.CI_SKIP), ',tests-followups,') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.14"
+      - run: uv sync --frozen --quiet
+      - run: uv run pytest -q --group followups
+
+  # The HTTP API, the machine's repositories and settings, notifications.
+  tests-server:
+    name: tests (server)
+    if: ${{ !contains(format(',{0},', vars.CI_SKIP), ',tests-server,') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.14"
+      - run: uv sync --frozen --quiet
+      - run: uv run pytest -q --group server
+
+  # Hostile issue text and agent output.
+  tests-hostile:
+    name: tests (hostile)
+    if: ${{ !contains(format(',{0},', vars.CI_SKIP), ',tests-hostile,') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.14"
+      - run: uv sync --frozen --quiet
+      - run: uv run pytest -q --group hostile
+
+  # Slower edge cases (the tests marked `extended`): on main, nightly and on request, not on pull requests.
+  tests-extended:
+    name: tests (extended)
+    if: ${{ github.event_name != 'pull_request' && !contains(format(',{0},', vars.CI_SKIP), ',tests-extended,') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.14"
+      - run: uv sync --frozen --quiet
+      - run: uv run pytest -q --group extended

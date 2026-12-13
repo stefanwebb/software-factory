@@ -9,17 +9,20 @@
 | Server | `hub.py`, `server.py`, `machine.py` | one per machine: every listed repository's orchestrator behind one API and one page |
 | Agents | `prompts/*.md` + `roles.py` | one headless `claude -p` per step; each returns a typed verdict |
 | Runner | `claude.py` | builds the command, streams stream-json to disk and the browser, extracts usage |
-| Gate | `gate.py` | runs the main checkout's `factory/checks.sh` in the worktree; protected and forbidden paths |
-| Sandbox | `sandbox.py` | per-run `srt` profiles for agents and the gate; clean environment |
+| Path rules | `pathrules.py` | protected and forbidden paths, checked before every push; escalate paths, checked at approve |
+| Checks | the pull request's checks on GitHub | the repo's lint and tests, as Actions workflows or commit statuses; the merge step waits for them |
+| Sandbox | `sandbox.py` | per-run `srt` profiles for agents; clean environment |
 | State | `factory/jobs/<job>/` in the target repo | `job.json`, every step's Markdown file, every run's raw log |
 | UI | `static/` | board, live console per run, files, usage, human actions; installable as an app; notifications |
 | Exit | the PR | one per issue; its description carries the usage table |
 
-Stages: `intake → spec → build → gate → review → approve → (merging) → merged`,
+Stages: `intake → spec → build → review → approve → merging → merged`,
 plus the waiting stages `needs-info`, `needs-human`, `approved`, `cancelled`
-and the terminal `rejected`. A merge conflict with the base sends `merging`
-back to `build` once, for the builder to resolve it. The legal moves are
-`TRANSITIONS` in `store.py`.
+and the terminal `rejected`. There is no gate stage: a job saved at `gate` by
+an older version loads as `review`. `merging` goes back to `build` only when
+the operator wrote feedback on the PR that no round has seen; a conflict or a
+failing check at the merge step is the merger agent's to fix, without another
+review. The legal moves are `TRANSITIONS` in `store.py`.
 
 ## Decisions
 
@@ -43,33 +46,39 @@ with the prompt on stdin.
 **Verdicts are structured output, files are written by Python.** Each role
 has a JSON schema (`roles.SCHEMAS`). The orchestrator reads the
 `structured_output` of the final `result` event and renders the step's file
-(`intake.md`, `review-code.md`, …) from it. So no agent but the builder
-writes anything, and nothing parses free text for a verdict. Note: an
+(`intake.md`, `review-code.md`, …) from it. So no agent but the builder and
+the merger writes anything, and nothing parses free text for a verdict. Note: an
 agent's `tools` list must include `StructuredOutput`, or `--json-schema`
 silently has no way to answer.
 
 **The builder is one session per job.** Its first round starts a session
-with a known `--session-id`; later rounds, gate failures, review changes and
-human feedback all `--resume` it, so it remembers what it did. If a session
-can't be resumed, a fresh builder starts and is told to read `git log`.
+with a known `--session-id`; later rounds (review changes, human feedback)
+all `--resume` it, so it remembers what it did. If a session can't be
+resumed, a fresh builder starts and is told to read `git log`. The merger
+has its own session per job, kept the same way (`merger_session`).
 
 **Agents never touch GitHub.** The builder commits; the orchestrator checks
-the branch is clean and ahead of the base, pushes it, and opens the draft PR.
-If the builder leaves uncommitted work, it gets one "fix-up" turn, and then
-the job stops with an error.
+the branch (the right branch, a clean tree, commits ahead of the base, no
+change under `protected_paths` or `forbidden_paths`, no commit holding the
+agents' token), pushes it, and opens the draft PR. If the builder leaves
+uncommitted work or touches a protected or forbidden path, it gets one
+"fix-up" turn, and then the job stops with an error; such a branch is never
+pushed. The merger's work goes through the same checks before its push: one
+fix-up turn, then `needs-human`.
 
 **Permissions never prompt.** A headless run can't answer a prompt, so every
 action is decided up front or by a classifier. Three layers:
 
 1. *Tool sets per role.* Intake, spec writer, reviewers and approver have no
-   Edit or Write tools; only the builder does.
+   Edit or Write tools; only the builder and the merger do.
 2. *Deny rules that always win.* `git push` and `gh` for every agent, plus
    `[permissions] deny`.
 3. *The mode for everything else.* `auto` (default) lets Claude Code's
    classifier approve or deny each action that isn't pre-approved; `dontAsk`
-   denies it. Pre-approved in both: read-only tools, and for the builder,
-   `Edit`/`Write` scoped to its worktree (`Edit(//abs/worktree/**)`), git
-   add/commit/restore/rm/mv/merge, `checks.sh` and `builder_bash`.
+   denies it. Pre-approved in both: read-only tools, and for the builder and
+   the merger, `Edit`/`Write` scoped to the job's worktree
+   (`Edit(//abs/worktree/**)`), git add/commit/restore/rm/mv/merge and
+   `builder_bash`.
 
 Denials are reported in `permission_denials` and shown on the run in the UI.
 When a run ends, `denials.py` gives each one a `kind` (`deny-rule` if a deny
@@ -84,18 +93,20 @@ classified on read; nothing rewrites `job.json` or the config. "Feedback" there 
 feedback to the operator about the setup, unlike the feedback an operator gives a job. Strict allowlists turned out to cost turns: agents tried shell one-liners,
 were refused, and fell back to file tools. Auto mode avoids that.
 
-**Agents and checks run in an OS sandbox.** Permission rules only match
-tool calls and command patterns, and the gate runs tests the builder wrote.
-So with `[sandbox] enabled` (the default) every agent and every gate run is
-wrapped in Anthropic's sandbox runtime: `srt --settings <run>.json -c '<cmd>'`
+**Agents run in an OS sandbox.** Permission rules only match tool calls and
+command patterns, and the builder and the merger run tests that a builder
+wrote. So with `[sandbox] enabled` (the default) every agent run is wrapped
+in Anthropic's sandbox runtime: `srt --settings <run>.json -c '<cmd>'`
 (Seatbelt on macOS, bubblewrap on Linux). `sandbox.py` writes a profile per
 run into `factory/jobs/<job>/sandbox/`:
 
 | Process | Reads in your home folder | Writes | Network |
 |---|---|---|---|
-| builder | the repo, toolchains (`read`), the claude binary | its worktree; the common git dir's `objects`, `refs`, `logs`, `packed-refs`; its worktree git dir; caches (`write`) | Anthropic API + `allowed_domains` |
+| builder, merger | the repo, toolchains (`read`), the claude binary | the job's worktree; the common git dir's `objects`, `refs`, `logs`, `packed-refs`; the worktree's git dir; caches (`write`) | Anthropic API + `allowed_domains` |
 | other agents | the same | nothing but their Claude config and `$TMPDIR` | Anthropic API + `allowed_domains` |
-| gate | the same | the worktree, caches, `$TMPDIR` | `allowed_domains` |
+
+The orchestrator no longer runs the repo's checks, so there is no profile for
+them: the full suite runs on GitHub's runners, not on this machine.
 
 Outside the home folder everything stays readable, as srt works. The main
 repo's `.git/hooks` and `.git/config` are never writable, so nothing an agent
@@ -122,6 +133,31 @@ unredacted on local disk, and served as they are by the job's file route),
 other kinds of secret, and encoded, split or truncated copies. If srt or the token is
 missing, `serve` won't start and a job stops with an error. Agents never run
 unsandboxed by accident. `factory doctor` runs a self-test of the profile.
+
+**Local ports are opt-in per role, and all or nothing.** By default no agent
+can bind a port or connect to localhost, so none can start a dev server or
+load a page. `[sandbox] loopback` lists the roles that may (srt's
+`allowLocalBinding`). Checking a UI change in a real page needs it.
+A listed role also gets a headless browser when one is installed (`[sandbox]
+browser`, or the `chrome-headless-shell` that Playwright installs): the
+factory writes `<job folder>/sandbox/browser`, a script that starts Chromium
+as one process (`--single-process --no-zygote --in-process-gpu --no-sandbox`).
+Multi-process Chromium can't start inside the sandbox: its helper processes
+find each other through a Mach service on macOS, which Seatbelt refuses. As
+one process it loads a URL and prints the DOM or saves a screenshot, each
+call is killed after 60 seconds, and it reaches only what the agent's
+sandbox reaches: pages on this machine, not the internet or the home folder.
+The cost is real and stated in the docs: srt can't narrow loopback to one
+port, so a listed role can reach every service listening on this machine's
+loopback. That includes the factory's own server, whose API accepts writes
+from loopback, so an agent in a listed role could start, merge or reject
+jobs or change settings, or reach a local database or dev tool. That is why
+it is off by default and per role. This repository turns it on for the
+builder and the UX and UI reviewers. `[sandbox] unix_sockets` lists socket
+paths every role may connect to (macOS only filters by path). Verified on
+macOS with srt 0.0.83: binding a port, loading a page from the agent's own
+dev server, and screenshots. Driving Blender through an MCP server or Unity
+through its CLI rests on the same two settings and has not been tested.
 
 **MCP servers are opt-in per role.** An agent's `--agents` definition lists
 its tools, and Claude Code drops every tool not in that list, MCP tools
@@ -153,8 +189,8 @@ own config when unsandboxed. The factory's own rules are all CLI flags
 too. `[claude] extra_args` may not set `--setting-sources`; the run stops with
 an error instead. A target repo that relied on a committed
 `.claude/settings.json` (for example, for permission rules) loses it for every
-agent. The gate fails any branch that touches `forbidden_paths` (`.claude/`
-by default), so a branch can't add such a file either.
+agent. The factory won't push a branch that touches `forbidden_paths`
+(`.claude/` among them by default), so a branch can't add such a file either.
 
 What was checked when this was built (Claude Code 2.1.346, in the factory's
 sandbox, with no logged-in `claude` to run end to end): `claude --help`
@@ -188,26 +224,103 @@ number. `claude.view()` turns raw events into compact items (text, tool call,
 tool result, structured output, final line) so large tool results don't
 flood the page.
 
-**The gate decides whether it works.** It runs before any reviewer and again
-before an auto-merge, after syncing with the base. It uses the main
-checkout's `checks.sh`, not the branch's, and fails any branch that modifies
-or deletes a protected path, or adds, modifies, deletes or renames a forbidden
-one (`forbidden_paths`, `.claude/` by default; rename detection off, so a move
-in or out counts). Protected paths still let a branch add files, so a job can
-add an agent under `factory/agents/`. The merge gate records the base commit it gated
-against. Just before merging, the factory fetches the base again; if it moved
-while the gate ran, it syncs and gates again, up to 3 attempts, and then
-hands the job to a human. `gh pr merge --match-head-commit` makes GitHub
-merge exactly the commit that was gated. A small window remains between that
-re-check and GitHub performing the merge; only branch protection that
-requires branches to be up to date closes it fully.
+**The pull request's checks decide whether it works, and they run on GitHub.**
+The orchestrator used to run the repo's `factory/checks.sh` itself: a gate
+after every build round, before any reviewer, and again before a merge. The
+builder ran the same script before it finished. As this repo's test suite
+grew, that came to about 70% of a job's machine time: the whole suite, run by
+the builder, the gate and the merge gate. So the gate step is gone. The
+repo's lint and tests are the pull request's checks (GitHub Actions
+workflows, or any commit status), where a suite can be split into jobs that
+run in parallel on GitHub's runners. The builder runs the linter and the
+tests that cover what it changed, not the whole suite. The orchestrator
+pushes the round and the reviewers start at once, while GitHub runs the
+checks. Nothing waits for them until the merge step, which reads the checks
+of the exact commit it is about to merge (`[ci] required`, `poll`, `timeout`,
+`none_after`) and merges only when every one has passed; skipped checks
+count as passed. "Every reported check passed" can be true too early: another
+app's check can report and pass before a workflow's own checks exist (on this
+repo's pull requests the docs preview's check reports, as skipped, within
+seconds). So `[ci] wait_for` names the checks that must have reported before
+a pass counts, and one that never reports ends the wait as a timeout. Without
+names, a pass on a commit the merge step has just pushed counts only after
+`[ci] settle` seconds. This repo names every pull-request job of its
+workflow, and a unit test keeps the two lists in step. A PR with no checks
+at all goes to a human unless `[ci] required = false`, which merges without
+looking. What this gives up: a
+reviewer may now read a branch whose tests fail, and that failure is found
+at the merge step, not before review.
+
+What the gate also did still happens, before every push: the orchestrator
+won't push a branch that modifies or deletes a protected path, or adds,
+modifies, deletes or renames a forbidden one (`forbidden_paths`, `.claude/`
+and `.github/workflows/*` by default; rename detection off, so a move in or
+out counts). Protected paths still let a branch add files, so a job can add
+an agent under `factory/agents/`. `factory/checks.sh` was a protected path.
+The workflows that took its place are forbidden paths, not protected ones,
+for two reasons: they are what a branch is judged by, and GitHub runs a
+workflow as soon as a branch that has it is pushed, new ones included, before
+anyone has looked. Protecting them would still let a job add one.
+
+**Every build round starts from the latest base.** Before an `initial`,
+`changes` or `feedback` round, the orchestrator merges `origin/<base>` into
+the job's branch. A clean merge is a merge commit and nothing for the builder
+to do. A conflict is named in the builder's task (the paths, the base ref)
+and resolving it is the first part of that round; a builder that can't keep
+both sides reports BLOCKED. Before this, a conflict was found only at merge
+time, after approval, and cost a whole extra round of build, gate, review
+and approve. Now a conflict that exists when a round starts is resolved in
+that round, and the reviewers read the branch with that base merged in. One
+that appears later, at the merge step, goes to the merger. A replay doesn't
+sync: it stays on the commit the original started from.
+
+**Approved jobs merge one at a time.** The merge step (`merging`) is a queue
+per repository: `merge_queue` holds the jobs in order of arrival and one
+holds the turn. A job waiting for its turn holds no concurrency slot. Each
+merge then sees the base as the last one left it, which is what makes "the
+checks passed on this commit" mean something when several jobs finish
+together. For the job whose turn it is: start a feedback round if the
+operator wrote on the PR since the last round; merge the latest base into
+the branch; push; wait for the PR's checks on that head commit; fetch the
+base again, and if it moved while the checks ran, sync and check again, up
+to 3 times, then hand the job to a human; check for PR feedback once more;
+mark the PR ready and merge with `gh pr merge --match-head-commit`, so
+GitHub merges exactly the commit whose checks passed. A small window remains
+between that last fetch and GitHub performing the merge; only branch
+protection that requires branches to be up to date closes it fully. The
+order is arrival order, except that a job whose issue declares `Depends on
+#N` waits until #N's job has merged (`requires` on the job, read when it is
+created). If that job isn't on its way (it waits on a human, stopped with an
+error, or was cancelled), the dependent is set aside as `approved` with
+`merge_after` and a PR comment, and merges by itself once #N merges.
+Pressing Merge on a job that was set aside is the operator saying not to
+wait: the job gets `merge_unordered` and merges without its prerequisites
+holding it back. A feedback round clears both fields. Issues that depend on
+each other in a cycle hold nothing back.
+
+**A merger agent gets approved PRs over the line.** When the branch conflicts
+with the base at the merge step, or the PR's checks fail, the orchestrator
+starts the `merger` role (`[models] merger`) in the job's worktree, with the
+builder's tools and sandbox profile: it edits, commits and runs `git merge`,
+and never pushes or calls GitHub. It is given the conflicting paths, or
+`round-N/ci-<k>.md` and `ci-<k>-failed.log` (the failed Actions jobs' output,
+fetched with `gh run view --log-failed`). When it finishes, the orchestrator
+checks the branch as it does a builder's, pushes, waits for the checks again
+and merges, with no new review or approval: the change was approved, and the
+merger's prompt limits it to the smallest fix. That is the trade: a fix made
+after approval is read by nobody before it merges, only posted on the PR
+(`### Factory: merge fix <k>`) and kept in `round-N/merge-fix-<k>.md`. The
+bounds are `[merge] fix_attempts` per merge (2 by default; 0 turns the
+merger off), then `needs-human`; a BLOCKED merger goes to `needs-human` at
+once. It is one agent run per problem inside the one queue, with one session
+per job resumed across attempts, not one long session across pull requests,
+so a merger remembers only its own job and its cost is recorded on that job.
 
 **Humans approve by merging.** `auto_merge` is off by default: APPROVE marks
 the PR ready and labels the issue `factory:approved`. An approved PR can then
-be merged with the Merge button in the UI, which syncs with the base and
-re-runs the gate before merging (re-syncing and re-gating up to 3 times if the
-base moves meanwhile, and merging with `--match-head-commit`, as above), or
-merged on GitHub. ESCALATE posts the
+be merged with the Merge button in the UI, which sends the job to the merge
+step described above, or merged on GitHub directly, where the factory waits
+for nothing. ESCALATE posts the
 approver's question on the PR and labels `factory:needs-human`. From either
 state, feedback in the UI starts another round with a fresh round budget, and
 reject closes the PR and removes the labels. Feedback can also be left on the
@@ -224,20 +337,12 @@ starting two rounds. Feedback written while a job runs is therefore picked up
 when it next stops, although the factory has commented since. Jobs from before
 `feedback_since` use the factory's last PR comment as the cutoff. Pending
 feedback also holds back a merge: the Merge button refuses (409, listing who
-wrote what and when), and `merging` checks again after the merge gate and
-before pushing, starting a feedback round in place of the merge if there is
-any. Once a PR feedback round is pushed, the builder's log is posted back on
+wrote what and when), and `merging` checks when the job's turn comes and
+again after the checks pass, just before merging, starting a feedback round
+in place of the merge if there is any. Once a PR feedback round is pushed, the builder's log is posted back on
 the PR. A PR merged on GitHub at any
 point ends its job on the next queue refresh; a PR closed without merging
 ends it as `rejected`, without commenting.
-
-When the sync with the base hits a merge conflict, the job doesn't go
-straight to a human: the builder gets one `conflict` round to merge
-`origin/<base>` and resolve it, and that round goes through gate, review and
-approve like any other. It runs even if the rounds are used up, but grants no
-more. A second conflict, a BLOCKED builder, or a failure with no rounds left
-goes to `needs-human`. Feedback or the Merge button give the job a fresh
-conflict round.
 
 **Some paths always need a human.** `escalate_paths` lists files (CI config,
 lockfiles, Dockerfiles, migrations by default) whose change the orchestrator
@@ -248,7 +353,7 @@ moved in or out still counts; the approver's judgement covers what a path
 can't express. The forced `decision.md` lists the matching files under
 `## For the human` and keeps the approver's own decision under
 `## Approver's view`. Unlike `protected_paths`, these files may change: the
-gate passes them and only the merge waits for a person.
+branch is pushed and only the merge waits for a person.
 
 **Restarts and failures.** Jobs in a running stage when the server stops are
 marked interrupted. A step that fails (agent error, budget cap, git refusal)
@@ -276,7 +381,9 @@ Issues that require each other in a cycle raise one notice, and those edges
 are ignored. Run on a single issue overrides a block (the UI asks first): a
 person who chooses to start it early knows something the declaration doesn't.
 A merge on GitHub doesn't restart a finished drain by itself; the next Run
-queue or watch tick starts the dependent.
+queue or watch tick starts the dependent. The same declarations order the
+merge queue: a job copies them into `requires` when it is created, and its
+merge waits for those issues' jobs (see "Approved jobs merge one at a time").
 
 **The operator can reorder the queue.** Dragging a Queue card, or its Move
 up/Move down buttons, posts the column's new order to
@@ -314,7 +421,7 @@ writes a report comparing the two runs. A replay must never push, merge or
 touch GitHub, but it should exercise the same pipeline code as a real job. So
 isolation comes from stand-ins, not `if replay` checks in the steps:
 `ReplayFactory` (`replay.py`) overrides small `Factory` hooks (the job folder,
-`base_ref`, worktree creation, push, remote-branch deletion, merge), and a
+`base_ref`, the base sync, worktree creation, push, remote-branch deletion, merge), and a
 `RecordingGitHub` writes every would-be GitHub write to `skipped.jsonl`. Its
 low-level `_gh` raises, so a call nobody thought of fails loudly instead of
 reaching GitHub. Comparisons that real jobs make against `origin/<base>`
@@ -416,7 +523,13 @@ and the server-side notification covers the same case on the same machine.
 - One PR per issue; at most `max_rounds` rounds before a human is asked.
 - Reviewers and the approver take repo guidance from the base, never the branch.
   No agent loads project or local Claude Code settings (`--setting-sources
-  user`), and the gate fails a branch that touches `forbidden_paths`.
+  user`), and the factory won't push a branch that touches `forbidden_paths`.
+- The factory merges a PR only after every check on the commit it merges has
+  passed (`[ci] required`), and never pushes a branch that adds or changes
+  a workflow (`.github/workflows/*` is in `forbidden_paths`). A merge made on GitHub itself
+  is outside this; branch protection with required checks covers it.
+- `[sandbox] loopback` is off by default. A role listed there can reach every
+  service on this machine's loopback, the factory's own API included.
 - The server binds to localhost, checks the `Host` header, and refuses writes
   that aren't JSON or come from another origin. The Settings view's writes
   (`POST /api/repos`, `/api/repos/remove`, `/api/settings`) also need a loopback

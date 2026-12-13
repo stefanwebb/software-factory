@@ -1,6 +1,6 @@
 ---
 title: "How it works"
-description: "The orchestrator, the agents, the gate, the state on disk and the pull request: the whole system on one page."
+description: "The orchestrator, the agents, the pull request and its checks, and the state on disk: the whole system on one page."
 icon: "diagram-project"
 ---
 
@@ -9,7 +9,9 @@ orchestrates, Claude judges.** The orchestrator is a deterministic state
 machine. Each judgement (is this worth building, what's the spec, does this
 code pass review) is a separate headless Claude Code process that returns a
 typed verdict. Everything with side effects, such as pushing, opening PRs,
-labelling issues and merging, is done by the orchestrator itself.
+labelling issues and merging, is done by the orchestrator itself. The repo's
+lint and tests run as the pull request's checks on GitHub, and the
+orchestrator merges only after they pass.
 
 ## The pieces
 
@@ -18,6 +20,7 @@ flowchart TB
     subgraph gh["GitHub"]
         issues[("Issues labelled<br/>factory")]
         prs[("Pull requests")]
+        ci[("The PR's checks<br/>.github/workflows/")]
     end
 
     subgraph host["Your machine"]
@@ -29,7 +32,6 @@ flowchart TB
 
         subgraph sandbox["OS sandbox: srt"]
             agents["claude -p<br/>one process per agent step"]
-            checks["factory/checks.sh<br/>the gate"]
         end
 
         disk[("factory/jobs/#lt;job#gt;/<br/>job.json, Markdown, run logs")]
@@ -40,12 +42,12 @@ flowchart TB
 
     issues -->|read queue| sm
     sm -->|start + stream| agents
-    sm -->|run| checks
     agents -->|edit + commit| wt
-    checks -->|test| wt
     sm <--> disk
     sm --> gitops
     gitops -->|push branch, open PR,<br/>label, comment, merge| prs
+    prs -->|every push runs| ci
+    ci -.->|read before a merge| gitops
     gitops -->|comment, label| issues
     server <-->|JSON API + live events| browser
     sm --- server
@@ -57,8 +59,9 @@ flowchart TB
 | Orchestrator | `factory.py`, served by `server.py` | Runs the pipeline as a state machine. Does every git and GitHub side effect. |
 | Agents | `prompts/*.md` + `roles.py` | One headless `claude -p` per step, each returning a typed verdict. |
 | Runner | `claude.py` | Builds the command, streams events to disk and the browser, extracts usage. |
-| Gate | `gate.py` | Runs the main checkout's `factory/checks.sh` in the job's worktree, and checks protected paths. |
-| Sandbox | `sandbox.py` | A per-run `srt` profile and clean environment for every agent and gate run. |
+| Checks | `.github/workflows/`, on GitHub | The repo's lint and tests, run as the pull request's checks. The merge step waits for them on the commit it is about to merge. |
+| Path rules | `pathrules.py` | Protected and forbidden paths, checked before every push; escalate paths, checked at approval. |
+| Sandbox | `sandbox.py` | A per-run `srt` profile and clean environment for every agent run. |
 | State | `factory/jobs/<job>/` | `job.json`, every step's Markdown file, every run's raw log. |
 | Server | `hub.py`, `server.py`, `machine.py` | One per machine: a `Factory` for every repository on the machine's list, behind one API and one page. |
 | UI | `static/` | Board, live console per run, files, usage, human actions; installable as an app, and it notifies you. |
@@ -73,7 +76,6 @@ sequenceDiagram
     participant GH as GitHub
     participant O as Orchestrator
     participant A as Agents (sandboxed)
-    participant G as Gate (sandboxed)
 
     You->>GH: Label issue "factory"
     You->>O: Run queue
@@ -85,18 +87,27 @@ sequenceDiagram
     O->>A: spec-writer
     A-->>O: title + spec
     loop Up to max_rounds
+        O->>O: Merge the latest base into the branch
         O->>A: builder (same session every round)
         A-->>O: READY + commits in the worktree
+        O->>O: Check the branch and the path rules
         O->>GH: Push branch, open or update draft PR
-        O->>G: checks.sh
-        G-->>O: PASS / FAIL
+        Note over GH: the PR's checks start
         O->>A: reviewers, in parallel
         A-->>O: PASS / CHANGES
     end
     O->>A: approver
     A-->>O: APPROVE / ESCALATE
     O->>GH: Mark PR ready, label, comment
-    You->>GH: Merge (or press Merge in the UI)
+    You->>O: Press Merge (or set auto_merge)
+    O->>GH: Merge the latest base into the branch, push
+    opt A conflict, or a failing check
+        O->>A: merger
+        A-->>O: READY + fix commits
+        O->>GH: Push
+    end
+    GH-->>O: The PR's checks passed on that commit
+    O->>GH: Merge the PR
 ```
 
 ## Each agent step is one process
@@ -112,7 +123,7 @@ claude -p --output-format stream-json --verbose
        --disallowedTools 'Bash(git push *)' 'Bash(gh *)' …
        --json-schema <the role's verdict schema>
        --strict-mcp-config                          # plus --mcp-config for roles given MCP tools
-       --session-id <uuid>  |  --resume <builder session>
+       --session-id <uuid>  |  --resume <builder or merger session>
        --add-dir factory/jobs/<job>
        --allowedTools <the role's pre-approved rules…>
 ```
@@ -120,11 +131,12 @@ claude -p --output-format stream-json --verbose
 - **Typed verdicts.** Each role answers with structured output matching its
   JSON schema. The orchestrator reads `structured_output` from the final
   `result` event and writes the step's Markdown file (`intake.md`,
-  `review-code.md`, …) from it. No agent but the builder writes anything, and
-  nothing parses free text for a verdict.
+  `review-code.md`, …) from it. No agent but the builder and the merger
+  writes anything, and nothing parses free text for a verdict.
 - **One builder session per job.** The builder's first round starts a session
-  with a known id. Every later round (gate failure, review changes, human
-  feedback) resumes it, so it remembers what it did. See [Build rounds](/concepts/rounds).
+  with a known id. Every later round (review changes, human feedback)
+  resumes it, so it remembers what it did. See [Build rounds](/concepts/rounds).
+  The merger keeps one session per job in the same way.
 - **Live output.** Every stream-json line is appended to
   `runs/<run>.jsonl` and published to the browser over server-sent events.
 
@@ -153,13 +165,27 @@ See [The job folder](/concepts/job-folder).
   <Accordion title="Why do agents never push?" icon="code-branch">
     Pushing and talking to GitHub are side effects the orchestrator can check
     first. Before pushing, it verifies the branch, a clean tree, at least one
-    commit, and that no commit contains the agents' login token. Agents are
+    commit, that no protected or forbidden path was changed, and that no
+    commit contains the agents' login token. Agents are
     denied `git push` and `gh` in every permission mode, and the sandbox
     can't reach GitHub at all.
   </Accordion>
-  <Accordion title="Why does the gate run before review?" icon="traffic-light">
-    Reviews are expensive, and reviewing code that fails its tests wastes them.
-    The gate is deterministic, cheap, and uses the main checkout's
-    `checks.sh`, so the branch being judged can't change how it's judged.
+  <Accordion title="Why do the checks run on GitHub, not on this machine?" icon="traffic-light">
+    The factory used to run the repo's checks itself: a gate before every
+    review, and again before every merge, on top of the builder's own run.
+    In this project the test suite grew until it was about 70% of a job's
+    machine time. Now the builder runs only the tests for what it changed,
+    the full suite runs on GitHub as the pull request's checks (split
+    into parallel jobs, and in parallel with the reviewers), and the factory
+    waits for it only at the merge step, on the commit it is about to merge. The workflows are
+    forbidden paths, so the branch being judged can't add or change the workflows that judge it.
+  </Accordion>
+  <Accordion title="Why merge the base in before every round?" icon="code-merge">
+    A conflict found only at merge time used to cost a whole extra round:
+    build, review and approve again. Merging the latest base in at the start
+    of each round finds the conflict while the builder is at work anyway.
+    What still goes wrong after approval (a late conflict, a check that fails
+    on the merged result) goes to the merger agent, which fixes the branch
+    without a new review.
   </Accordion>
 </AccordionGroup>

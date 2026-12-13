@@ -32,4 +32,7 @@ packages = ["src/software_factory"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
-markers = ["hostile: hostile-input pipeline tests; run only with --hostile"]
+markers = [
+    "hostile: hostile-input pipeline tests (their own group in CI)",
+    "extended: slower edge cases that CI runs on main, nightly and on request, not on every pull request",
+]

@@ -10,7 +10,7 @@ import pytest
 
 from conftest import FAKE_BIN, TOKEN, settle, sh
 from software_factory import cli
-from software_factory.sandbox import Launch, Sandbox
+from software_factory.sandbox import Launch, Sandbox, find_browser
 
 
 def srt_calls(sandbox) -> list[dict]:
@@ -18,18 +18,28 @@ def srt_calls(sandbox) -> list[dict]:
     return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
 
-async def test_agents_and_gate_run_in_their_own_profiles(sandbox):
+async def test_agents_run_in_their_own_profiles(sandbox):
     sandbox.add_issue(1, "Add a feature file")
-    f = sandbox.factory()
+    sandbox.scenario(builder=[{"_action": "bad"}])  # the PR's checks fail, so the merger runs too
+    f = sandbox.factory(auto_merge=True)
+    f.sandbox.loopback, f.sandbox.unix_sockets = ["builder", "reviewer-code"], ["/tmp/tool.sock"]
+    chrome = sandbox.repo.parent / "browsers" / "chrome"  # any program will do: nothing starts it here
+    chrome.parent.mkdir()
+    chrome.write_text("#!/bin/sh\n")
+    chrome.chmod(0o755)
+    f.sandbox.browser_setting = str(chrome)
     job = await f.run_issue(1)
     await settle(f)
     job = f.store.get(job["id"])
-    assert job["stage"] == "approved", job.get("error")
+    assert job["stage"] == "merged", job.get("error")
 
     launches = srt_calls(sandbox)
     by_name = {Path(c["settings_path"]).stem: c for c in launches}
     runs = {r["id"]: r for r in job["runs"]}
-    assert set(by_name) == set(runs), "every agent and gate run went through srt"
+    # Waiting for the PR's checks runs nothing on this machine: only agents go through srt.
+    assert set(by_name) == {r["id"] for r in runs.values() if r["kind"] == "agent"}
+    assert {r["agent"] for r in runs.values()} == {"intake", "spec-writer", "builder", "reviewer-code", "approver",
+                                                   "ci", "merger"}
 
     home = str(Path.home().resolve())
     worktree = str(Path(job["worktree"]).resolve())
@@ -40,16 +50,15 @@ async def test_agents_and_gate_run_in_their_own_profiles(sandbox):
         assert not any("github" in d for d in net)
         assert "GH_TOKEN" not in call["env"] and "FAKE_GH_STATE" not in call["env"]
         agent = runs[name]["agent"]
-        if agent == "gate":
-            assert "api.anthropic.com" not in net
-            assert worktree in fs["allowWrite"]
-            assert "CLAUDE_CODE_OAUTH_TOKEN" not in call["env"]
-        else:
-            assert "api.anthropic.com" in net
-            assert str(job_dir / "claude") in fs["allowWrite"]
-            assert (worktree in fs["allowWrite"]) == (agent == "builder"), name
-            assert not any(".git" in p for p in fs["allowWrite"]) or agent == "builder"
-            assert not any(p.endswith("/.git/hooks") or p.endswith("/.git/config") for p in fs["allowWrite"])
+        writer = agent in ("builder", "merger")
+        assert "api.anthropic.com" in net
+        assert str(job_dir / "claude") in fs["allowWrite"]
+        assert (worktree in fs["allowWrite"]) == writer, name
+        assert not any(".git" in p for p in fs["allowWrite"]) or writer
+        assert not any(p.endswith("/.git/hooks") or p.endswith("/.git/config") for p in fs["allowWrite"])
+        # Local ports only for the roles [sandbox] loopback lists; the listed sockets for everyone.
+        assert call["settings"]["network"]["allowLocalBinding"] is (agent in ("builder", "reviewer-code")), name
+        assert call["settings"]["network"]["allowUnixSockets"] == [str(Path("/tmp/tool.sock").resolve())]
 
     for call in sandbox.calls():
         assert call["has_token"]
@@ -58,6 +67,49 @@ async def test_agents_and_gate_run_in_their_own_profiles(sandbox):
         assert call["env"]["FAKE_GH_STATE"] is None
         assert call["env"]["GIT_CONFIG_GLOBAL"].startswith(str(job_dir / "sandbox"))
         assert "Sandbox: you run in an OS sandbox" in call["prompt"]
+        assert ("You may use local ports" in call["prompt"]) == (call["role"] in ("builder", "reviewer-code"))
+        assert ("You can't bind or connect to local ports" in call["prompt"]) == (call["role"] not in ("builder", "reviewer-code"))
+        # ... and with the ports comes the headless browser: its script, a pre-approved rule and its folder to read.
+        script = job_dir / "sandbox" / "browser"
+        has_browser = call["role"] in ("builder", "reviewer-code")
+        assert (f"Headless browser: `{script} --timeout=8000 --window-size=1280,900 --screenshot=$TMPDIR/page.png <url>`"
+                in call["prompt"]) == has_browser
+        assert (f"Bash({script} *)" in call["allowed"]) == has_browser
+    text = (job_dir / "sandbox" / "browser").read_text()
+    assert text.startswith("#!/bin/sh\n") and f"\n{chrome.resolve()} --headless --no-sandbox --single-process" in text
+    assert '--user-data-dir="$TMPDIR/browser-profile" "$@" &\n' in text and "sleep 60; kill" in text
+    assert os.access(job_dir / "sandbox" / "browser", os.X_OK)
+    for name, call in by_name.items():
+        assert (str(chrome.parent.resolve()) in call["settings"]["filesystem"]["allowRead"]) == (
+            runs[name]["agent"] in ("builder", "reviewer-code")), name
+
+
+def test_find_browser_prefers_the_setting_then_playwrights_newest_shell(tmp_path, monkeypatch):
+    from software_factory import sandbox as sandbox_mod
+    monkeypatch.setattr(sandbox_mod, "PLAYWRIGHT_CACHES", (str(tmp_path / "cache"),))
+    assert sandbox_mod.find_browser() is None
+    for revision, folder, name in ((1217, "chrome-mac", "headless_shell"), (1248, "chrome-headless-shell-mac-arm64",
+                                                                            "chrome-headless-shell")):
+        binary = tmp_path / "cache" / f"chromium_headless_shell-{revision}" / folder / name
+        binary.parent.mkdir(parents=True)
+        binary.write_text("#!/bin/sh\n")
+        binary.chmod(0o755)
+    (tmp_path / "cache" / "chromium-1300").mkdir()  # the full browser isn't used
+    assert sandbox_mod.find_browser() == binary.resolve()
+    assert sandbox_mod.find_browser(str(FAKE_BIN / "gh")) == (FAKE_BIN / "gh").resolve()
+    assert sandbox_mod.find_browser("sh") == Path(shutil.which("sh")).resolve()
+    assert sandbox_mod.find_browser(str(tmp_path / "missing")) is None
+
+
+def test_sandbox_loopback_and_sockets_must_be_lists_of_strings(sandbox):
+    from software_factory.config import ConfigError
+    base = sandbox.factory().config.data["sandbox"]
+    assert sandbox.factory().sandbox.loopback == [] and not sandbox.factory().sandbox.local_ports("builder")
+    assert sandbox.factory(sandbox={**base, "loopback": ["builder"]}).sandbox.local_ports("builder")
+    for key in ("loopback", "unix_sockets"):
+        for bad in ("builder", [1], True):
+            with pytest.raises(ConfigError, match=rf"\[sandbox\] {key}"):
+                sandbox.factory(sandbox={**base, key: bad})
 
 
 async def test_a_commit_holding_the_token_is_never_pushed(sandbox):
@@ -163,6 +215,7 @@ def test_real_srt_builder_profile(sandbox, monkeypatch, tmp_path):
     home = tmp_path / "home"
     (home / ".config" / "gh").mkdir(parents=True)
     (home / ".config" / "gh" / "hosts.yml").write_text("oauth_token: secret\n")
+    real_home = os.environ["HOME"]
     monkeypatch.setenv("HOME", str(home))
     f = sandbox.factory()
     f.sandbox.binary = "srt"
@@ -189,3 +242,31 @@ def test_real_srt_builder_profile(sandbox, monkeypatch, tmp_path):
     results = {}
     f.sandbox.self_test(tmp_path / "doctor", lambda label, ok, detail: results.__setitem__(label, (ok, detail)))
     assert all(ok for ok, _ in results.values()), results
+
+    # Local ports: closed by default, open for a role in [sandbox] loopback (a dev server and a client of it).
+    serve = ("python3 -m http.server 58731 --bind 127.0.0.1 >/dev/null 2>&1 & pid=$!; "
+             "for i in $(seq 40); do curl -s -o /dev/null --max-time 2 http://127.0.0.1:58731/ && break; sleep 0.25; done; "
+             "curl -s -o /dev/null --max-time 2 http://127.0.0.1:58731/; code=$?; kill $pid; exit $code")
+    assert run(serve).returncode != 0
+    f.sandbox.loopback = ["builder"]
+    launch = f.sandbox.agent(job_dir, "02-builder", role="builder", cwd=worktree, claude="claude", git_dirs=git_dirs)
+    assert launch.profile["network"]["allowLocalBinding"] is True
+    opened = run(serve)
+    assert opened.returncode == 0, opened.stderr
+    assert run("curl -sS -o /dev/null --max-time 20 https://github.com 2>&1 | grep -q 403").returncode == 0
+
+    # With a browser installed, the role loads its own server's page in it, inside the same sandbox.
+    monkeypatch.setenv("HOME", real_home)  # Playwright's browsers are in the real home folder
+    if find_browser() is None:
+        return
+    f.sandbox.loopback = ["builder"]
+    launch = f.sandbox.agent(job_dir, "03-builder", role="builder", cwd=worktree, claude="claude", git_dirs=git_dirs)
+    browser = f.sandbox.browser_command(job_dir)
+    (worktree / "page.html").write_text("<h1 id=t>static</h1><script>t.textContent = 'rendered ' + (6 * 7)</script>\n")
+    page = run("python3 -m http.server 58732 --bind 127.0.0.1 >/dev/null 2>&1 & pid=$!; sleep 1; "
+               f"{browser} --virtual-time-budget=2000 --dump-dom http://127.0.0.1:58732/page.html 2>/dev/null; "
+               f"{browser} --timeout=8000 --screenshot=$TMPDIR/page.png http://127.0.0.1:58732/page.html 2>/dev/null; "
+               f"{browser} --dump-dom https://example.com 2>&1 | grep -c 'Example Domain'; "
+               "kill $pid; test -s $TMPDIR/page.png")
+    assert page.returncode == 0 and '<h1 id="t">rendered 42</h1>' in page.stdout, page.stderr
+    assert page.stdout.rstrip().endswith("\n0")  # the internet isn't reachable through it

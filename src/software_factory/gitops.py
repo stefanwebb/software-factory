@@ -69,6 +69,12 @@ async def push(worktree: Path, branch: str) -> None:
     await git(worktree, "push", "-u", "origin", f"HEAD:refs/heads/{branch}")
 
 
+async def pushed_head(worktree: Path, branch: str) -> str | None:
+    """The commit `origin` had for the branch at the last push or fetch; None if it was never pushed."""
+    res = await run(["git", "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}"], worktree, check=False)
+    return res.stdout.strip() or None
+
+
 async def delete_remote_branch(repo: Path, branch: str) -> None:
     await git(repo, "push", "origin", "--delete", branch, check=False)
 
@@ -112,6 +118,11 @@ async def sync_with_base(worktree: Path, base: str) -> Conflict | None:
         await git(worktree, "merge", "--abort", check=False)
         return Conflict(e.output, sorted({line.strip() for line in unmerged.splitlines() if line.strip()}))
     return None
+
+
+async def contains(worktree: Path, ref: str) -> bool:
+    """Whether HEAD already has `ref` merged in."""
+    return (await run(["git", "merge-base", "--is-ancestor", ref, "HEAD"], worktree, check=False)).code == 0
 
 
 async def git_dirs(worktree: Path) -> tuple[Path, Path]:

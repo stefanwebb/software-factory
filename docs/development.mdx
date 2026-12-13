@@ -8,8 +8,13 @@ icon: "code"
 git clone https://github.com/stefanwebb/software-factory
 cd software-factory
 uv sync
-bash factory/checks.sh     # what the gate runs: ruff + pytest
+uv run ruff check src tests --select F,E9   # the lint job
+uv run pytest -q                            # every test
+uv run pytest -q --group merge              # one group of tests
 ```
+
+These are the commands this repository's pull request checks run
+(`.github/workflows/ci.yml`). Nothing runs them on your machine but you.
 
 ## Layout
 
@@ -19,8 +24,8 @@ src/software_factory/
 ├── store.py        # job.json and the legal stage TRANSITIONS
 ├── claude.py       # building and streaming claude -p; events → display items; usage
 ├── roles.py        # per-role tools, permission rules, JSON schemas, Markdown renderers, MCP
-├── sandbox.py      # per-run srt profiles and environments
-├── gate.py         # checks.sh in the worktree; protected paths
+├── sandbox.py      # per-run srt profiles and environments; the headless browser
+├── pathrules.py    # protected, forbidden and escalate paths
 ├── gitops.py       # every git call that changes state
 ├── github.py       # every GitHub call, via gh, bodies on stdin
 ├── costs.py        # usage totals and the PR description sections
@@ -30,12 +35,22 @@ src/software_factory/
 ├── static/         # the vanilla-JS UI: no build step, no framework
 └── templates/      # what factory init writes into a target repo
 tests/
-├── conftest.py     # a sandbox repo with a local bare origin
+├── conftest.py     # a sandbox repo with a local bare origin; which file is in which CI group
 ├── fake_bin/       # claude, gh and srt stand-ins
-├── test_pipeline.py
+├── test_pipeline.py   # intake to approval, the path rules, which issues are built
+├── test_merge.py      # the merge step: PR checks, the merger, one job at a time, the base sync
+├── test_feedback.py   # replays, feedback written on a PR, PRs closed on GitHub
+├── test_queue.py      # watch mode, dependencies between issues, the queue order
+├── test_followups.py  # follow-ups that agents suggest
+├── test_hostile.py    # hostile issue text and agent output
+├── test_machine.py    # the HTTP API, the machine's repositories and settings
 ├── test_sandbox.py
 ├── test_mcp.py
 └── test_units.py
+scripts/
+└── demo_server.py  # the web UI on throwaway data
+.github/workflows/
+└── ci.yml          # this repository's checks
 docs/               # this site (Mintlify)
 ```
 
@@ -44,21 +59,27 @@ docs/               # this site (Mintlify)
 Pipeline behaviour is tested end to end, with no network and no tokens:
 
 - `tests/fake_bin/claude` emits stream-json like the real CLI. Each role's output
-  comes from a scenario file, and `_action` makes the builder commit, fail the
-  gate, leave a dirty tree, commit on another branch (`switch`) or leak its token.
-  `_output` replaces an agent's structured output verbatim, and `_no_output`
-  leaves it out.
-- `tests/fake_bin/gh` keeps issues and PRs in a JSON file.
+  comes from a scenario file, and `_action` makes the builder or the merger
+  commit, commit something the checks fail on (`bad`), leave a dirty tree,
+  commit on another branch (`switch`), leak its token, or merge the base and
+  settle the conflict (`resolve`, `fix`). `_output` replaces an agent's
+  structured output verbatim, and `_no_output` leaves it out.
+- `tests/fake_bin/gh` keeps issues and PRs in a JSON file, and plays the PR's
+  checks: `sandbox.set_ci("pass" | "fail" | "none" | "status")`, with
+  `ci_pending`, `ci_stale` and `ci_log` for checks that are still running,
+  reported for the old commit, or failing with a given output. By default a
+  `tests` check fails when the pushed `feature.txt` contains the word `bad`.
 - `tests/fake_bin/srt` records each sandbox profile, then runs the command.
 - `conftest.py` builds a real git repository with a local bare `origin`.
 
 ```python
-async def test_gate_failure_goes_back_to_the_builder(sandbox):
-    sandbox.add_issue(3, "Feature that fails first")
-    sandbox.scenario(builder=[{"_action": "bad"}, {"_action": "commit"}])
-    f = sandbox.factory()
-    job = await f.run_issue(3)
+async def test_failing_checks_go_to_the_merger_then_merge(sandbox):
+    sandbox.add_issue(17, "Approved, but the checks fail")
+    sandbox.scenario(builder=[{"_action": "bad"}])
+    f = sandbox.factory(auto_merge=True)
+    job = await f.run_issue(17)
     await settle(f)
+    assert job["stage"] == "merged"
     ...
 ```
 
@@ -71,21 +92,77 @@ where `srt` can't run.
 `tests/test_hostile.py` runs the pipeline with hostile issues and misbehaving
 agents. It pins what the orchestrator guarantees whatever an agent or issue
 does: issue text stays quoted, untrusted comments are dropped, unlabelled issues
-are refused, the gate can't be weakened from the branch, a wrong branch or dirty
-tree is never pushed, verdicts come only from structured output, agent text
+are refused, a branch that touches a protected or forbidden path is never pushed,
+a wrong branch or dirty tree is never pushed, verdicts come only from structured output, agent text
 reaches GitHub only on stdin, and the deny rules are on every agent's command line.
 It does not test whether a model resists injected text.
 
-The group is skipped in the normal suite, so it doesn't slow every job's gate.
-Run it by hand before a release, and after changing a defence:
+These tests are their own group, so CI runs them as their own job on every
+pull request, and a plain `uv run pytest -q` runs them too. To run only them:
 
 ```bash
-uv run pytest -q --hostile tests/test_hostile.py
+uv run pytest -q --group hostile
 ```
 
 Add to this group with any new defence, and with any change to how untrusted
 text is handled. Pipeline runs are slow, so check a new guarantee in an existing
 run where you can rather than starting another.
+
+### Groups and CI
+
+`.github/workflows/ci.yml` has a `lint` job
+(`uv run ruff check src tests --select F,E9`) and one job per group of tests,
+all in parallel. There is no type-check job: the project uses no type
+checker.
+
+| Job id | Runs |
+|---|---|
+| `lint` | ruff |
+| `tests-units` | every test file that isn't in another group |
+| `tests-pipeline` | `test_pipeline.py` |
+| `tests-merge` | `test_merge.py` |
+| `tests-feedback` | `test_feedback.py` |
+| `tests-queue` | `test_queue.py` |
+| `tests-followups` | `test_followups.py` |
+| `tests-server` | `test_machine.py` |
+| `tests-hostile` | `test_hostile.py` |
+| `tests-extended` | the tests marked `@pytest.mark.extended`, whatever their file |
+
+`GROUPS` in `tests/conftest.py` maps test files to groups. A file that isn't
+listed runs with `units`, so a new test file is never left out.
+`uv run pytest --group NAME` runs one group locally (the option can be
+repeated), and without it every test runs.
+
+The `extended` group is 12 slower edge-case tests. Its job runs on pushes to
+`main`, nightly and when the workflow is started by hand, not on pull
+requests.
+
+A job can be switched off without a commit by listing its id in the
+repository variable `CI_SKIP`, comma-separated with no spaces:
+
+```bash
+gh variable set CI_SKIP --body "tests-hostile,tests-server"
+gh variable delete CI_SKIP     # everything back on
+```
+
+A switched-off job shows as skipped on the pull request, and a skipped check
+doesn't hold a merge back.
+
+### Looking at the UI
+
+Don't start a second `factory serve` on a repository to look at a UI change:
+starting a server marks that repository's running jobs as interrupted.
+`scripts/demo_server.py` serves the web UI on throwaway data instead: a
+scratch repository, the fake CLIs and its own `FACTORY_HOME`, so this
+machine's repositories and settings are neither read nor changed.
+
+```bash
+uv run python scripts/demo_server.py --port 5100
+```
+
+The page is at `http://127.0.0.1:5100/` and the demo repository is called
+`repo` (`#/r/repo`). It has a job in each state a person sees and a few
+queued issues; `--empty` serves it with none.
 
 ## Conventions
 
@@ -99,10 +176,14 @@ run where you can rather than starting another.
 
 ## The factory builds itself
 
-This repository has the factory installed (`factory/config.toml`,
-`factory/checks.sh`). Label an issue on it `factory`, run `uv run factory serve`
-from the repo root, and the factory works on its own code. Its gate runs this
-repo's checks inside the sandbox.
+This repository has the factory installed (`factory/config.toml`, and
+`.github/workflows/ci.yml` for its checks). Label an issue on it `factory`,
+run `uv run factory serve` from the repo root, and the factory works on its
+own code. Each job's PR is merged only after the CI jobs above pass on it.
+Its config also lists the builder and the UX and UI reviewers in
+`[sandbox] loopback`, so they can load the UI from `scripts/demo_server.py`
+in a headless browser ([Browser checks and local apps](/guides/local-apps));
+read [what that opens](/security/sandbox#local-ports) before copying it.
 
 ## Docs
 

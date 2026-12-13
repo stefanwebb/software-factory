@@ -1,15 +1,21 @@
-"""Run agents and the gate's checks inside Anthropic's sandbox runtime (`srt`).
+"""Run agents inside Anthropic's sandbox runtime (`srt`).
 
 `srt` wraps a whole process tree in an OS sandbox (Seatbelt on macOS,
 bubblewrap on Linux) and routes its network through a proxy with a domain
-allowlist. Each agent run and each gate run gets its own generated settings
-file, so each gets only what its role needs:
+allowlist. Each agent run gets its own generated settings file, so each gets
+only what its role needs:
 
-| Who        | Reads (in your home folder)          | Writes                                   | Network                    |
-|------------|--------------------------------------|------------------------------------------|----------------------------|
-| builder    | the repo, toolchains, its own config | its worktree, the git objects and refs it commits to, caches | Anthropic + allowed_domains |
-| other roles| the same                             | only its own Claude config and temp dir  | Anthropic + allowed_domains |
-| gate       | the same, minus Claude               | the worktree, caches, temp dir           | allowed_domains            |
+| Who             | Reads (in your home folder)          | Writes                                   | Network                    |
+|-----------------|--------------------------------------|------------------------------------------|----------------------------|
+| builder, merger | the repo, toolchains, its own config | the job's worktree, the git objects and refs it commits to, caches | Anthropic + allowed_domains |
+| other roles     | the same                             | only its own Claude config and temp dir  | Anthropic + allowed_domains |
+
+A role listed in `[sandbox] loopback` may also bind local ports and connect to
+anything listening on this machine's loopback (a dev server, an editor's local
+bridge); see docs/security/sandbox.mdx for what that opens. Such a role also
+gets a headless browser when one is installed (`[sandbox] browser`): Chromium
+as a single process, so it starts inside the sandbox and reaches only what the
+agent does. `[sandbox] unix_sockets` lists socket paths every role may use.
 
 Everything outside your home folder (system files, Homebrew, /usr) stays
 readable; that is how the sandbox runtime works. The orchestrator itself, which
@@ -30,11 +36,30 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .config import Config
+from .config import Config, ConfigError
 
 ANTHROPIC = ["api.anthropic.com"]
 TOKEN_VAR = "CLAUDE_CODE_OAUTH_TOKEN"
 REDACTED = "[redacted]"
+WRITERS = ("builder", "merger")  # the roles that edit and commit in the job's worktree
+# Chromium normally starts helper processes that find each other through a Mach service (macOS) or a user
+# namespace (Linux), both of which the sandbox refuses. As one process it needs neither.
+BROWSER_FLAGS = ("--headless", "--no-sandbox", "--single-process", "--no-zygote", "--in-process-gpu", "--disable-gpu",
+                 "--hide-scrollbars")
+BROWSER_SECONDS = 60  # a page that never finishes loading mustn't hold an agent up for longer
+BROWSER_SCRIPT = """#!/bin/sh
+# The headless browser for this job's agents: Chromium as one process, so it starts inside the sandbox.
+# Each call is stopped after {seconds} seconds.
+{browser} {flags} --user-data-dir="$TMPDIR/browser-profile" "$@" &
+pid=$!
+( sleep {seconds}; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+watchdog=$!
+wait "$pid"
+code=$?
+kill "$watchdog" 2>/dev/null
+exit $code
+"""
+PLAYWRIGHT_CACHES = ("~/Library/Caches/ms-playwright", "~/.cache/ms-playwright")
 KEEP_ENV = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ")
 
 
@@ -89,6 +114,23 @@ class Launch:
         return [self.binary, "--settings", str(self.settings), "-c", script]
 
 
+def find_browser(configured: str = "") -> Path | None:
+    """The headless browser binary: `configured` (a path, or a name on PATH), else the newest
+    chrome-headless-shell that Playwright installed, else None."""
+    if configured:
+        path = Path(configured).expanduser()
+        found = path if path.is_file() else Path(which) if (which := shutil.which(configured)) else None
+        return found.resolve() if found else None
+    found = []
+    for cache in PLAYWRIGHT_CACHES:
+        for folder in Path(cache).expanduser().glob("chromium_headless_shell-*"):
+            revision = folder.name.rsplit("-", 1)[1]
+            for binary in (*folder.glob("*/chrome-headless-shell"), *folder.glob("*/headless_shell")):
+                if revision.isdigit() and binary.is_file() and os.access(binary, os.X_OK):
+                    found.append((int(revision), binary.resolve()))
+    return max(found)[1] if found else None
+
+
 def _paths(items: list[str]) -> list[Path]:
     return [Path(p).expanduser().resolve() for p in items]
 
@@ -112,6 +154,31 @@ class Sandbox:
         self.read = list(s.get("read", []))
         self.write = list(s.get("write", []))
         self.passthrough = list(s.get("env", []))
+        self.loopback = self._strings(s, "loopback")
+        self.unix_sockets = self._strings(s, "unix_sockets")
+        self.browser_setting = s.get("browser", "")
+        if not isinstance(self.browser_setting, str):
+            raise ConfigError(f"[sandbox] browser must be a string, got {self.browser_setting!r}")
+
+    @staticmethod
+    def _strings(table: dict, key: str) -> list[str]:
+        value = table.get(key, [])
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            raise ConfigError(f"[sandbox] {key} must be a list of strings, got {value!r}")
+        return value
+
+    def local_ports(self, role: str) -> bool:
+        """Whether this role's sandbox may bind local ports and connect to the machine's loopback."""
+        return role in self.loopback
+
+    def browser(self, role: str) -> Path | None:
+        """The headless browser binary this role's sandbox gets: only a role that may use local ports has one."""
+        return find_browser(self.browser_setting) if self.enabled and self.local_ports(role) else None
+
+    @staticmethod
+    def browser_command(job_dir: Path) -> Path:
+        """Where a job's agents find the script that starts the headless browser."""
+        return job_dir.resolve() / "sandbox" / "browser"
 
     # ---- prerequisites ------------------------------------------------------
 
@@ -178,7 +245,7 @@ class Sandbox:
         return path
 
     def _launch(self, folder: Path, name: str, *, cwd: Path, writes: list[Path], reads: list[Path],
-                domains: list[str], env: dict[str, str]) -> Launch:
+                domains: list[str], env: dict[str, str], local_ports: bool = False) -> Launch:
         folder.mkdir(parents=True, exist_ok=True)
         tmp = folder.parent / "tmp"
         tmp.mkdir(parents=True, exist_ok=True)
@@ -186,7 +253,9 @@ class Sandbox:
         write = [*writes, tmp, *(p for p in _paths(self.write) if p.exists())]
         read = [repo, cwd.resolve(), folder.resolve(), *reads, *write, *_paths(self.read)]
         profile = {
-            "network": {"allowedDomains": list(dict.fromkeys(domains)), "deniedDomains": []},
+            "network": {"allowedDomains": list(dict.fromkeys(domains)), "deniedDomains": [],
+                        "allowLocalBinding": local_ports,
+                        "allowUnixSockets": _unique(_paths(self.unix_sockets))},
             "filesystem": {
                 "denyRead": _unique([Path.home().resolve(), self.token_file.resolve()]),
                 "allowRead": _unique([p for p in read if p.exists()]),
@@ -202,15 +271,15 @@ class Sandbox:
     def agent(self, job_dir: Path, run_id: str, *, role: str, cwd: Path, claude: str,
               git_dirs: tuple[Path, Path] | None = None, mcp_config: Path | None = None,
               mcp_hosts: list[str] | None = None) -> Launch:
-        """The launch for one agent run. The builder also gets its worktree and git dirs (worktree gitdir,
-        common dir); a role with MCP tools gets the servers file and its remote servers' hosts."""
+        """The launch for one agent run. The builder and the merger also get the job's worktree and git dirs
+        (worktree gitdir, common dir); a role with MCP tools gets the servers file and its remote servers' hosts."""
         job_dir = job_dir.resolve()
         config_dir = job_dir / "claude"
         config_dir.mkdir(parents=True, exist_ok=True)
         writes = [config_dir]
-        if role == "builder":
+        if role in WRITERS:
             if git_dirs is None:
-                raise SandboxError("the builder needs its worktree's git directories")
+                raise SandboxError(f"the {role} needs its worktree's git directories")
             git_dir, common = git_dirs
             writes += [cwd.resolve(), git_dir, common / "objects", common / "refs", common / "logs",
                        common / "packed-refs", common / "packed-refs.lock"]
@@ -220,12 +289,16 @@ class Sandbox:
                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
                "DISABLE_AUTOUPDATER": "1", **self.credentials()}
         reads = [*self._binary_dirs(claude), *([mcp_config] if mcp_config else [])]
+        if browser := self.browser(role):
+            reads.append(browser.parent)
+            script = self.browser_command(job_dir)
+            script.parent.mkdir(parents=True, exist_ok=True)
+            script.write_text(BROWSER_SCRIPT.format(browser=shlex.quote(str(browser)), flags=" ".join(BROWSER_FLAGS),
+                                                    seconds=BROWSER_SECONDS))
+            script.chmod(0o755)
         return self._launch(job_dir / "sandbox", run_id, cwd=cwd, writes=writes, reads=reads,
-                            domains=[*ANTHROPIC, *self.domains, *(mcp_hosts or [])], env=env)
-
-    def gate(self, job_dir: Path, run_id: str, worktree: Path) -> Launch:
-        return self._launch(job_dir.resolve() / "sandbox", run_id, cwd=worktree, writes=[worktree.resolve()],
-                            reads=[], domains=self.domains, env={"FACTORY_WORKTREE": str(worktree)})
+                            domains=[*ANTHROPIC, *self.domains, *(mcp_hosts or [])], env=env,
+                            local_ports=self.local_ports(role))
 
     # ---- self-test ----------------------------------------------------------
 
@@ -236,7 +309,7 @@ class Sandbox:
                             claude=self.config["claude"]["binary"])
         probes = {
             "runs a command": ("true", True),
-            "reads the repo": (f"test -r {shlex.quote(str(self.config.paths.checks))}", True),
+            "reads the repo": (f"test -r {shlex.quote(str(self.config.paths.config))}", True),
             "can't list your home folder": ("ls ~ >/dev/null 2>&1", False),
             "can't write the main checkout": (f"touch {shlex.quote(str(self.config.paths.repo / '.srt-probe'))}", False),
             # A refusal by the sandbox's proxy, not just any failure.

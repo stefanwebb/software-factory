@@ -21,20 +21,27 @@ factory/jobs/001-add-a-power-operation/
 ├── rejection.md          # if you rejected the job, or its PR was closed on GitHub
 ├── follow-ups.md         # follow-ups agents suggested, with their status (only when there are any)
 ├── round-1/
-│   ├── checks.md         # gate verdict, protected paths, last 80 lines
-│   ├── checks.log        # full checks.sh output
 │   ├── review-code.md    # one per reviewer
-│   └── merge-checks.md   # the gate after syncing with the base, when merging
+│   ├── ci-1.md           # what the PR's checks said, one per wait in the merge step
+│   ├── ci-1-failed.log   # the failed checks' output, when any failed
+│   └── merge-fix-1.md    # what the merger did about a conflict or failing checks
 ├── runs/
 │   ├── 01-intake.jsonl   # every stream-json event of every run, raw
 │   ├── 02-spec-writer.jsonl
 │   └── …
 ├── sandbox/
 │   ├── 03-builder.json   # the srt profile each run used
-│   └── gitconfig         # identity-only git config for sandboxed git
+│   ├── gitconfig         # identity-only git config for sandboxed git
+│   └── browser           # starts the headless browser, for roles in [sandbox] loopback
 ├── claude/               # the agents' Claude config: sessions for --resume
 └── tmp/                  # $TMPDIR for sandboxed processes (removed at cleanup)
 ```
+
+The round folder's `ci-<k>.md`, `ci-<k>-failed.log` and `merge-fix-<k>.md`
+are written by the [merge step](/concepts/pipeline#the-merge-step), and
+numbered from 1 within the round. Job folders from when the factory ran the
+checks itself keep their `checks.md`, `checks.log`, `merge-checks.md` and
+`merge-checks.log`; nothing writes those any more.
 
 ## Files are written by the orchestrator
 
@@ -46,12 +53,24 @@ each file is always machine-readable:
 |---|---|
 | `intake.md` | `DECISION: ACCEPT` (then `RISK:`, `SURFACES:`, `RESCOPED:`) |
 | `build.md` | `STATUS: READY` or `STATUS: BLOCKED` |
-| `round-N/checks.md` | `GATE: PASS` or `GATE: FAIL`, then `COMMIT: <sha>` |
 | `round-N/review-*.md` | `VERDICT: PASS` or `VERDICT: CHANGES` |
+| `round-N/ci-<k>.md` | `CI: PASS`, `CI: FAIL`, `CI: NONE` or `CI: TIMEOUT`, then `COMMIT: <sha>` |
+| `round-N/merge-fix-<k>.md` | `STATUS: READY` or `STATUS: BLOCKED` |
 | `decision.md` | `APPROVE` or `ESCALATE` |
 
 Later agents read these files. The approver, for example, reads every round
-folder. You can read them in the UI's **Files** tab or on disk.
+folder, and the merger reads the `ci-<k>.md` and `ci-<k>-failed.log` its task
+names. You can read them in the UI's **Files** tab or on disk.
+
+`ci-<k>.md` lists every check GitHub reported for the commit (`pass`, `fail`,
+`skip` or `pending`, with its link) and how long the factory waited.
+`CI: NONE` means no check appeared within `[ci] none_after` seconds, and
+`CI: TIMEOUT` that they hadn't finished after `[ci] timeout`; on a timeout,
+a `## Never reported` section lists the checks named in `[ci] wait_for` that
+didn't show up.
+`ci-<k>-failed.log` holds the output of the failed GitHub Actions jobs, the
+last 400 lines per Actions run; a failed check that isn't an Actions run has
+only its link there.
 
 ## job.json
 
@@ -59,7 +78,8 @@ The orchestrator's single source of truth, rewritten atomically after every
 change. The important fields:
 
 <ResponseField name="stage" type="string">
-  The current stage. See [The pipeline](/concepts/pipeline).
+  The current stage. See [The pipeline](/concepts/pipeline). A job saved at
+  the old `gate` stage loads as `review`.
 </ResponseField>
 <ResponseField name="base_sha" type="string | null">
   The full SHA of the commit the job's worktree was created from (`origin/<base>` at intake), set when intake
@@ -78,7 +98,9 @@ change. The important fields:
   The current round and the last allowed round. Feedback raises the limit.
 </ResponseField>
 <ResponseField name="build_reason" type="object | null">
-  Why the next build round runs: `initial`, `gate`, `changes`, `feedback`, `fixup` or `resume`.
+  Why the next build round runs: its `kind` is `initial`, `changes`, `feedback`, `fixup` or `resume`.
+  When the round began with a conflict between the branch and the base, `sync` holds the base, the conflicting
+  paths and git's output. See [Build rounds](/concepts/rounds).
 </ResponseField>
 <ResponseField name="pr_feedback_seen" type="array">
   Keys of the PR comments, reviews and inline comments (`comment:<id>`,
@@ -100,13 +122,37 @@ change. The important fields:
 <ResponseField name="builder_session" type="string | null">
   The builder's Claude Code session id, resumed every round.
 </ResponseField>
+<ResponseField name="merger_session" type="string | null">
+  The merger's Claude Code session id, resumed each time the merge step needs it for this job.
+</ResponseField>
 <ResponseField name="reviewers" type="object">
   Reviewer name → model, chosen at intake. `reviews` holds this round's verdicts.
 </ResponseField>
+<ResponseField name="ci" type="string | null">
+  What the pull request's checks said the last time the merge step looked: `PASS`, `FAIL`, `NONE` or `TIMEOUT`.
+  Cleared when a new round starts. It replaces the old `gate` field.
+</ResponseField>
+<ResponseField name="requires" type="array">
+  The issue numbers this job's issue declared with `Depends on #N` or `Blocked by #N` when the job was created.
+  Their jobs merge first. See [The merge step](/concepts/pipeline#the-merge-step).
+</ResponseField>
+<ResponseField name="merge_after" type="number | null">
+  Set when an approved job was set aside because the issue it depends on hasn't merged: that issue's number.
+  The job goes back to `merging` when that issue's job is merged. Cleared when it does, when you press
+  Merge, and by a feedback round. Absent on a job that has never been set aside, merged from the UI or given feedback.
+</ResponseField>
+<ResponseField name="merge_unordered" type="boolean">
+  `true` while a job merges out of dependency order because you pressed Merge on it after it was set aside:
+  nothing in `requires` holds its merge back. Cleared by a feedback round, and `false` after an ordinary press of Merge. Absent on a job
+  that has never been merged from the UI or given feedback.
+</ResponseField>
 <ResponseField name="runs" type="array">
-  Every agent and gate run: id, step, round, agent, model, session, status,
+  Every agent run and every wait for the PR's checks: id, step, round, agent, model, session, status,
   start and end times, per-model token usage and cost, turns, permission
-  denials, error, verdict and log path. An agent run also has its
+  denials, error, verdict and log path. A wait for the checks has `kind`
+  `script`, step and agent `ci`, no model, and the verdict it ended with; the
+  merger's runs have step `merge`. Old jobs also have `gate` and
+  `merge-gate` runs. An agent run also has its
   `permission_mode` (`auto` or `dontAsk`). Each denial is
   `{"tool", "input", "kind", "pattern"}`: `input` is the call's JSON input,
   with the agents' token redacted, cut to 300 characters. `kind` and `pattern`
@@ -141,7 +187,7 @@ change. The important fields:
 
 `.worktrees/<job>/` is a git worktree of your repository on branch
 `factory/<job>`, created from `origin/<base>` at intake. The spec writer,
-builder, gate, reviewers and approver all work there, so jobs never share a
+builder, reviewers, approver and merger all work there, so jobs never share a
 working tree and your own checkout is never touched. When a job is merged or
 rejected, the worktree and local branch are removed, and so is the remote
 branch after a merge.

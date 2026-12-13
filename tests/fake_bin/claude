@@ -3,12 +3,13 @@
 
 Behaviour comes from $FAKE_CLAUDE_DIR/scenario.json: for each role, a list of
 outputs consumed one per call (the last one repeats). Keys starting with `_`
-control the fake: _action (commit | bad | dirty | switch | leak | resolve | none), _sleep, _fail, _exit,
-_no_output, _output.
+control the fake: _action (commit | bad | dirty | switch | leak | resolve | fix | none), _sleep, _fail, _exit,
+_no_output, _output. The builder and the merger both act; the builder's default is `commit`, the merger's `fix`.
 `_exit` prints its text (with `{token}` filled in) to stderr and exits 1 with no events and no usage,
 as the real CLI does when it can't resume a session.
 `leak` commits the agents' login token, as a hostile builder might. `resolve` merges
 origin/<base> (from the `Base branch:` line), settles feature.txt and commits the merge.
+`fix` is `resolve` when the base isn't merged into the branch yet, and `commit` otherwise.
 `switch` checks out (or resets) a branch named `elsewhere` and commits feature.txt there, as a builder
 that wandered off the job branch might; it is safe to repeat.
 _no_output makes a successful run end with no structured output (and no StructuredOutput tool_use).
@@ -88,9 +89,11 @@ defaults = {
                     "spec": "## Goal\nAdd feature.txt.\n\n## Acceptance criteria\n1. feature.txt exists."},
     "builder": {"status": "READY", "summary": ["Added feature.txt"], "changes": "- feature.txt",
                 "acceptance": [{"criterion": "feature.txt exists", "met": True, "evidence": "ls"}],
-                "validation": "bash factory/checks.sh: pass", "log": "Built it.", "blocked": "", "follow_ups": [],
+                "validation": "uv run pytest -q tests/test_feature.py: pass", "log": "Built it.", "blocked": "", "follow_ups": [],
                 "_action": "commit"},
     "reviewer": {"verdict": "PASS", "summary": ["Looks right"], "findings": [], "notes": "", "follow_ups": []},
+    "merger": {"status": "READY", "summary": ["Fixed the branch"], "changes": "- feature.txt", "log": "Fixed it.",
+               "blocked": "", "_action": "fix"},
     "approver": {"decision": "APPROVE", "summary": ["All criteria met"], "why": "Fine.",
                  "criteria": [{"criterion": "feature.txt exists", "met": True, "how": "read it"}], "for_human": "",
                  "follow_ups": []},
@@ -123,10 +126,15 @@ def git(*a):
 
 action = out.pop("_action", None)
 files = out.pop("_files", {})
-if role == "builder" and action == "switch":
+writer = role in ("builder", "merger")
+if writer and action == "fix":
+    merged = subprocess.run(["git", "merge-base", "--is-ancestor", f"origin/{base}", "HEAD"]).returncode == 0
+    action = "commit" if merged else "resolve"
+if writer and action == "switch":
     git("checkout", "-q", "-B", "elsewhere")
-if role == "builder" and action in ("commit", "bad", "dirty", "switch", "leak"):
-    Path("feature.txt").write_text(("bad" if action == "bad" else "ok") + f" round {round_no} call {n}\n"
+if writer and action in ("commit", "bad", "dirty", "switch", "leak"):
+    Path("feature.txt").write_text(("bad" if action == "bad" else "ok") + ("" if role == "builder" else f" {role}")
+                                   + f" round {round_no} call {n}\n"
                                    + (os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "") if action == "leak" else ""))
     for name, text in files.items():
         Path(name).parent.mkdir(parents=True, exist_ok=True)
@@ -134,7 +142,7 @@ if role == "builder" and action in ("commit", "bad", "dirty", "switch", "leak"):
     if action != "dirty":
         git("add", "feature.txt", *files)
         git("commit", "-q", "-m", f"feature round {round_no}")
-if role == "builder" and action == "resolve":
+if writer and action == "resolve":
     subprocess.run(["git", "merge", "--no-edit", f"origin/{base}"], capture_output=True)
     Path("feature.txt").write_text(f"ok resolved round {round_no}\n")
     git("add", "feature.txt")

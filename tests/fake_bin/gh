@@ -5,6 +5,20 @@
 `issue list --state all` without `--label` lists every issue as {number, title, state, stateReason, updatedAt}:
 `stateReason` is the issue's `state_reason` (default null, or COMPLETED when closed) and `updatedAt` its
 `updated_at` (default 2026-01-01T00:00:00Z). With `issue_list_fails` set in the state, that call alone fails.
+
+`pr view --json headRefOid,statusCheckRollup` plays the PR's checks, from the state's `ci`:
+  absent or "auto"  two Actions jobs, `lint` (passes) and `tests`, which passes when the pushed head has a
+                    feature.txt without the word "bad" in it (what the fake builder's `bad` action writes)
+  "pass" / "fail"   `tests` always passes / always fails
+  "none"            no checks at all
+  "status"          one commit status (not an Actions job) that fails, so there is no run log to read
+Whatever `ci` is, `ci_late` (a number) makes that many looks at each new head show only another app's check, a
+skipped `Mintlify Deployment`, before the workflow's own checks exist; `ci_pending` (a number) then makes that
+many looks show `tests` still running,
+and `ci_stale` (a number) makes that many looks report the previous head. `ci_base_moves` (a number) lands a new
+commit (base-<n>.txt) on the base branch on `origin` at the first look at each new head, that many times: a
+base that moves while the checks run. `run view <id> --log-failed` prints `ci_log` (default: a line naming
+feature.txt).
 """
 import fcntl, json, os, subprocess, sys
 from datetime import datetime, timezone
@@ -47,6 +61,62 @@ def log(entry):
 def next_id():
     state["next_id"] = state.get("next_id", 0) + 1
     return state["next_id"]
+
+def pushed(pr):
+    return subprocess.run(["git", "rev-parse", f"refs/remotes/origin/{pr['head']}"],
+                          capture_output=True, text=True).stdout.strip()
+
+def move_base(base):
+    """Commit a new file on `base` in the bare origin, as someone merging another PR would."""
+    origin = subprocess.run(["git", "remote", "get-url", "origin"], capture_output=True, text=True).stdout.strip()
+    n = state["base_moved"] = state.get("base_moved", 0) + 1
+    env = {**os.environ, "GIT_INDEX_FILE": str(path.with_suffix(".index")), "GIT_AUTHOR_NAME": "Mover",
+           "GIT_AUTHOR_EMAIL": "mover@example.com", "GIT_COMMITTER_NAME": "Mover",
+           "GIT_COMMITTER_EMAIL": "mover@example.com"}
+    def git(*a, input=None):
+        return subprocess.run(["git", "-C", origin, *a], check=True, capture_output=True, text=True, env=env,
+                              input=input).stdout.strip()
+    blob = git("hash-object", "-w", "--stdin", input=f"moved {n}\n")
+    git("read-tree", base)
+    git("update-index", "--add", "--cacheinfo", f"100644,{blob},base-{n}.txt")
+    commit = git("commit-tree", git("write-tree"), "-p", base, "-m", f"base moves {n}")
+    git("update-ref", f"refs/heads/{base}", commit)
+
+def checks(pr):
+    """(head commit, statusCheckRollup) for a PR, as the state's `ci` settings play them."""
+    head = pushed(pr)
+    looks = state.setdefault("ci_looks", {})
+    looks[head] = looks.get(head, 0) + 1
+    if looks[head] == 1 and state.get("ci_base_moves", 0) > 0:
+        state["ci_base_moves"] -= 1
+        move_base(pr["base"])
+    if looks[head] <= state.get("ci_stale", 0):
+        return "0" * 40, []
+    mode = state.get("ci", "auto")
+    if mode == "none":
+        return head, []
+    other = {"__typename": "CheckRun", "name": "Mintlify Deployment", "workflowName": "", "status": "COMPLETED",
+             "conclusion": "SKIPPED", "detailsUrl": "https://mintlify.com"}
+    late = state.get("ci_late", 0)
+    if late and looks[head] - state.get("ci_stale", 0) <= late:
+        return head, [other]
+    if mode == "status":
+        return head, [{"__typename": "StatusContext", "context": "external/deploy-preview", "state": "FAILURE",
+                       "targetUrl": "https://ci.example.com/build/7"}]
+    if mode == "auto":
+        text = subprocess.run(["git", "show", f"{head}:feature.txt"], capture_output=True, text=True)
+        passed = text.returncode == 0 and "bad" not in text.stdout
+    else:
+        passed = mode == "pass"
+    run = 9000 + pr["number"]
+    def job(name, n, status, conclusion):
+        return {"__typename": "CheckRun", "name": name, "workflowName": "CI", "status": status,
+                "conclusion": conclusion, "detailsUrl": f"https://github.com/acme/demo/actions/runs/{run}/job/{n}"}
+    extra = [other] if late else []
+    if looks[head] - state.get("ci_stale", 0) - late <= state.get("ci_pending", 0):
+        return head, [*extra, job("lint", 1, "COMPLETED", "SUCCESS"), job("tests", 2, "IN_PROGRESS", "")]
+    return head, [*extra, job("lint", 1, "COMPLETED", "SUCCESS"),
+                  job("tests", 2, "COMPLETED", "SUCCESS" if passed else "FAILURE")]
 
 group, cmd = args[0], args[1] if len(args) > 1 else None
 if group == "api" and cmd == "user":
@@ -103,6 +173,8 @@ elif group == "repo":
     out({"nameWithOwner": "acme/demo", "url": "https://github.com/acme/demo", "defaultBranchRef": {"name": "main"}})
 elif group == "label":
     pass
+elif group == "run" and cmd == "view" and "--log-failed" in args:
+    print(state.get("ci_log", "tests\tRun tests\tFAILED: feature.txt says bad"))
 elif group == "issue":
     if cmd == "list" and opt("--label") is None and opt("--state") == "all":
         if state.get("issue_list_fails"):
@@ -154,7 +226,11 @@ elif group == "pr":
         print(url)
     else:
         pr = state["prs"][args[2]]
-        if cmd == "view":
+        if cmd == "view" and "statusCheckRollup" in opt("--json", ""):
+            head, rollup = checks(pr)
+            save()
+            out({"headRefOid": head, "statusCheckRollup": rollup})
+        elif cmd == "view":
             out({k: pr[k] for k in ("number", "url", "state", "isDraft", "body", "createdAt")})
         elif cmd == "edit":
             pr["body"] = body()
@@ -166,8 +242,7 @@ elif group == "pr":
                                    "createdAt": stamp()})
         elif cmd == "merge":
             sha = opt("--match-head-commit")
-            head = subprocess.run(["git", "rev-parse", f"refs/remotes/origin/{pr['head']}"],
-                                  capture_output=True, text=True).stdout.strip()
+            head = pushed(pr)
             if sha and sha != head:
                 print(f"fake gh: head branch was modified; {head} != --match-head-commit {sha}", file=sys.stderr)
                 sys.exit(1)

@@ -18,7 +18,7 @@ flowchart TB
     end
     l1 --> l2
     subgraph l2["2 · Roles"]
-        roles["Per-role tool sets: only the builder can edit.<br/>Typed verdicts, files written by Python."]
+        roles["Per-role tool sets: only the builder and the merger can edit.<br/>Typed verdicts, files written by Python."]
     end
     l2 --> l3
     subgraph l3["3 · Permissions"]
@@ -30,7 +30,7 @@ flowchart TB
     end
     l4 --> l5
     subgraph l5["5 · Orchestrator checks"]
-        orch["Gate with the main checkout's checks · protected paths ·<br/>clean-branch and token-leak checks before every push"]
+        orch["Before every push: right branch, clean tree, protected and<br/>forbidden paths, token leak. Before every merge: the PR's checks pass."]
     end
     l5 --> l6
     subgraph l6["6 · Humans"]
@@ -41,7 +41,7 @@ flowchart TB
 ## Trust boundaries
 
 <AccordionGroup>
-  <Accordion title="The label is the gate" icon="tag">
+  <Accordion title="The label decides what runs" icon="tag">
     Only open issues labelled `factory` are ever picked up, and starting one
     by number refuses an unlabelled issue. On GitHub, applying labels needs
     triage or write access, so strangers can't queue work. Applying the label
@@ -92,8 +92,9 @@ flowchart TB
   </Accordion>
   <Accordion title="The orchestrator is the only actor on GitHub" icon="code-branch">
     Agents never push, comment, label or merge. The orchestrator does, after
-    checking the branch: right branch, clean tree, at least one commit, and no
-    commit containing the agents' login token. Every GitHub call goes through
+    checking the branch each time the builder or the merger finishes: right
+    branch, clean tree, at least one commit, no change to a protected or
+    forbidden path, and no commit containing the agents' login token. Every GitHub call goes through
     `gh` with bodies on stdin, so PR and issue text never reaches a command line.
 
     An agent's answer can't carry the token out either. Every exact copy of it
@@ -106,11 +107,18 @@ flowchart TB
     carries on with the redacted text.
   </Accordion>
   <Accordion title="The judge can't be edited by the judged" icon="scale-balanced">
-    The gate runs the main checkout's `factory/checks.sh`, not the branch's.
-    Protected paths (checks, config, prompts, MCP servers) can't be modified by
-    a job. Forbidden paths (`.claude/` by default) can't be added, modified,
-    deleted or renamed. MCP servers come only from the main checkout's config, and
-    `--strict-mcp-config` stops a branch's `.mcp.json` from loading.
+    A branch is judged by the pull request's checks, which are the repo's
+    GitHub Actions workflows, so `.github/workflows/*` is a forbidden path:
+    a job can't add, modify, delete or rename a workflow. Forbidden paths
+    (`.claude/` and the workflows by default) can't be touched in any way.
+    Protected paths (config, prompts, MCP servers) can't be modified or
+    deleted by a job. The orchestrator enforces both before every push, for the
+    builder's work and the merger's: a branch that breaks one gets one more
+    turn to put it right, and is never pushed if it still does. The merge step
+    then merges exactly the commit whose checks it waited for
+    (`--match-head-commit`). MCP servers come
+    only from the main checkout's config, and `--strict-mcp-config` stops a
+    branch's `.mcp.json` from loading.
   </Accordion>
   <Accordion title="The branch can't steer its reviewers" icon="user-shield">
     Reviewers and the approver read the branch's code and diff, but take no
@@ -151,7 +159,7 @@ flowchart TB
 
 <CardGroup cols={2}>
   <Card title="Sandbox" icon="box" href="/security/sandbox">
-    The OS-level boundary around every agent and gate run: filesystem, network, environment.
+    The OS-level boundary around every agent run: filesystem, network, environment.
   </Card>
   <Card title="Permissions" icon="key" href="/security/permissions">
     Tool sets per role, deny rules, auto mode vs. a strict allowlist.
@@ -179,8 +187,27 @@ Be clear-eyed about what isn't covered:
   rules let through can run, merge and reject jobs, and read the raw run logs
   (which can hold the agents' login token) through the job's file route. Check
   who your tailnet's access rules let reach this machine before you use it.
-- **The builder can rewrite local git refs** other than its branch's, since it
-  writes the shared git object and ref store. Only the job branch is ever pushed.
+- **The builder and the merger can rewrite local git refs** other than their
+  branch's, since they write the shared git object and ref store. Only the job
+  branch is ever pushed.
+- **The pull request's checks run on GitHub, not in the sandbox.** They run
+  code the builder wrote, on GitHub's runners, with whatever your workflows
+  and repository settings give a pull request's run. The factory's sandbox
+  has no say there. Agents can't add or change the workflows (a forbidden path), but
+  the tests those workflows run come from the branch.
+- **`[sandbox] loopback` opens every local service to the listed roles.** It
+  is off by default. A role listed there can connect to anything listening on
+  this machine's loopback, the factory's own server included, whose API
+  accepts writes from loopback: an agent could start, merge or reject jobs, or
+  change settings. See [Local ports](/security/sandbox#local-ports) before
+  turning it on.
+- **Letting jobs edit CI means GitHub runs what they push.** By default a
+  job can't add or change a workflow: `.github/workflows/*` is in
+  `forbidden_paths`, and such a branch is never pushed. A repository that
+  removes it from the list, so that jobs can edit CI, accepts that GitHub
+  runs a pushed branch's workflows before anyone has looked at them.
+  `escalate_paths` (`.github/*` by default) still sends such a branch to a
+  human at the approve step, which stops the merge, not the run.
 - **A sandbox isn't a VM.** It shares the kernel, and reads outside your home
   folder are allowed, as `srt` works.
 - **`[sandbox] env` variables are visible to agents.** Only pass keys you'd hand an agent.

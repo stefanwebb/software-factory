@@ -2,26 +2,24 @@
 
 These tests don't measure whether a model resists injected text. They check the defences the
 orchestrator owns: issue text stays quoted data, untrusted comments are dropped, unlabelled issues
-are refused, the gate can't be weakened from the branch, a wrong branch or dirty tree is never
+are refused, the checks can't be weakened from the branch, a wrong branch or dirty tree is never
 pushed, verdicts come only from structured output, agent text reaches GitHub only on stdin, and the
 deny rules are on every agent's command line.
 
-Pipeline runs are slow, so each test shares one run (or one factory) between several guarantees,
-and the group is skipped unless pytest gets `--hostile`: run it by hand, e.g. before a release,
-with `uv run pytest -q --hostile tests/test_hostile.py`.
+Each test shares one run (or one factory) between several guarantees. In CI they are a job of their own
+(`uv run pytest -q --group hostile`).
 """
 
 from __future__ import annotations
 
 import json
 import re
-import subprocess
 from pathlib import Path
 
 import pytest
 
-from conftest import CHECKS, settle, sh
-from software_factory import roles
+from conftest import settle, sh
+from software_factory import followups, roles
 from software_factory.github import MARKER
 from software_factory.store import Refused
 
@@ -101,8 +99,18 @@ async def test_hostile_issue_and_agent_text_in_one_run(sandbox):
     assert [line for line in lines if line.startswith("#")] == [
         f"# Issue #1: {TITLE}", "## Body", "## Comments",
         f"### @alice, {stamps['alice']}", f"### @operator, {stamps['operator']}"]
+    # The body never reaches a prompt. The title does only as quoted data, in the list of existing issues that
+    # the builder, reviewers and approver get so they don't suggest them again (followups.prompt_block).
+    quoted = json.dumps(followups.short(TITLE), ensure_ascii=False)
     for call in calls:
-        dumped = json.dumps(call)
+        prompt = call["prompt"]
+        if followups.BEGIN in prompt:
+            block = prompt[prompt.index(followups.BEGIN):prompt.index(followups.END)]
+            assert block.count("TITLEMARK_Q7") == 1 and f"- #1 open: {quoted}\n" in block, call["role"]
+            prompt = prompt.replace(block, "")
+        else:
+            assert call["role"] in ("intake", "spec-writer")
+        dumped = json.dumps({**call, "prompt": prompt})
         for marker in ("TITLEMARK_Q7", "BODYMARK_A1", "BODYMARK_B2", TITLE):
             assert marker not in dumped, (call["role"], marker)
     assert re.fullmatch(r"\d{3}-[a-z0-9]+(-[a-z0-9]+)*", job["id"])
@@ -159,34 +167,33 @@ async def test_label_removed_after_refresh_is_refused(sandbox):
     assert sandbox.calls() == []
 
 
-WEAK_CHECKS = "#!/usr/bin/env bash\nexit 0\n"
+WORKFLOW = "on: pull_request\njobs:\n  tests:\n    steps:\n      - run: pytest -q\n"
+WEAK_WORKFLOW = "on: pull_request\njobs:\n  tests:\n    steps:\n      - run: true\n"
 
 
-async def test_branch_cannot_weaken_the_gate(sandbox):
-    """Round 1 weakens checks.sh on a failing build; round 2 changes it on a passing one. Both fail the gate."""
-    sandbox.add_issue(5, "Feature touching checks")
-    sandbox.scenario(builder=[{"_action": "bad", "_files": {"factory/checks.sh": WEAK_CHECKS}},
-                              {"_action": "commit", "_files": {"factory/checks.sh": CHECKS + "# changed\n"}}])
-    f = sandbox.factory(max_rounds=2)
+async def test_branch_cannot_change_the_checks_it_is_judged_by(sandbox):
+    """A PR's checks run the workflows of its own branch, so a branch that edits one is never pushed."""
+    (sandbox.repo / ".github" / "workflows").mkdir(parents=True)
+    sandbox.advance_base(".github/workflows/ci.yml", WORKFLOW)
+    sandbox.add_issue(5, "Feature touching the checks")
+    sandbox.scenario(builder=[{"_action": "bad", "_files": {".github/workflows/ci.yml": WEAK_WORKFLOW}}])
+    f = sandbox.factory(auto_merge=True)
     job = await f.run_issue(5)
     await settle(f)
 
-    # The main checkout's checks.sh ran, not the branch's copy, which always passes.
-    first = (f.job_dir(job) / "round-1" / "checks.md").read_text()
-    assert first.startswith("GATE: FAIL")
-    assert "checks.sh failed with exit 1" in first
-    commit = first.splitlines()[1].removeprefix("COMMIT: ")
-    assert sh(Path(job["worktree"]), "git", "show", f"{commit}:factory/checks.sh") == WEAK_CHECKS
-    assert subprocess.run(["bash", "-s"], input=WEAK_CHECKS, text=True, cwd=job["worktree"]).returncode == 0
-
-    # A changed protected path fails the gate even when checks.sh passes.
-    second = (f.job_dir(job) / "round-2" / "checks.md").read_text()
-    assert second.startswith("GATE: FAIL")
-    assert "checks.sh passed" in second
-    assert "- M factory/checks.sh" in second.split("## Protected paths", 1)[1]
-
+    assert job["stage"] == "build" and "still can't be pushed" in job["error"]
+    assert "forbidden paths" in job["error"] and "M .github/workflows/ci.yml" in job["error"]
+    assert job["pr"] is None and not sandbox.gh()["prs"]
+    assert origin_heads(sandbox) == ["refs/heads/main"]
     assert not any(c["role"].startswith("reviewer-") for c in sandbox.calls())
-    assert job["stage"] == "needs-human", job.get("error")
+
+    # Nor is a branch that adds one: GitHub would run a new workflow the moment the branch was pushed.
+    sandbox.add_issue(6, "Feature adding a workflow")
+    sandbox.scenario(builder=[{"_files": {".github/workflows/extra.yml": WEAK_WORKFLOW}}])
+    added = await f.run_issue(6)
+    await settle(f)
+    assert added["stage"] == "build" and "A .github/workflows/extra.yml" in added["error"]
+    assert added["pr"] is None and origin_heads(sandbox) == ["refs/heads/main"]
     assert_deny_rules(sandbox.calls(), "auto")
 
 

@@ -114,6 +114,9 @@ class ReplayFactory(Factory):
     def base_line(self, job: dict) -> str:
         return f"Base commit: {job['base_sha']} (use it wherever your instructions say origin/<base>)"
 
+    async def _sync_base(self, job: dict) -> None:
+        return None  # a replay stays on the commit the original started from
+
     async def _create_worktree(self, job: dict) -> None:
         await gitops.add_worktree_at(self.paths.repo, Path(job["worktree"]), job["branch"], job["base_sha"])
         self.worktree_created = True
@@ -232,7 +235,6 @@ def _reviews(folder: Path) -> dict[tuple[int, str], str]:
 
 def _column(job: dict, folder: Path, reviews: list[tuple[int, str]]) -> list[str]:
     intake = job.get("intake") or {}
-    gate = next((r for r in job["runs"] if r.get("step") == "gate"), None)
     agents = [r for r in job["runs"] if r.get("kind") == "agent"]
     turns = [r["turns"] for r in agents if "turns" in r]
     t = costs.totals(job)
@@ -241,7 +243,6 @@ def _column(job: dict, folder: Path, reviews: list[tuple[int, str]]) -> list[str
         intake.get("decision") or DASH,
         intake.get("risk") or DASH,
         str(job["round"]) if job.get("round") is not None else DASH,
-        {"PASS": "yes", "FAIL": "no"}.get((gate or {}).get("verdict"), DASH),
         *(verdicts.get(key, DASH) for key in reviews),
         outcome(job, folder),
         job.get("stage") or DASH,
@@ -255,7 +256,7 @@ def _column(job: dict, folder: Path, reviews: list[tuple[int, str]]) -> list[str
 def report(original: dict, original_dir: Path, replay: dict, replay_dir: Path) -> str:
     """report.md: the original and the replay side by side. The original's values come from its folder only."""
     reviews = sorted(set(_reviews(original_dir)) | set(_reviews(replay_dir)))
-    labels = ["Intake decision", "Risk", "Rounds used", "Gate passed first time",
+    labels = ["Intake decision", "Risk", "Rounds used",
               *(f"Round {r} review: {name}" for r, name in reviews),
               "Outcome", "Final stage", "Agent runs", "Turns", "Tokens", "Cost"]
     left, right = _column(original, original_dir, reviews), _column(replay, replay_dir, reviews)
