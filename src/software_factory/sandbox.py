@@ -31,6 +31,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -49,8 +50,14 @@ BROWSER_FLAGS = ("--headless", "--no-sandbox", "--single-process", "--no-zygote"
 BROWSER_SECONDS = 60  # a page that never finishes loading mustn't hold an agent up for longer
 BROWSER_SCRIPT = """#!/bin/sh
 # The headless browser for this job's agents: Chromium as one process, so it starts inside the sandbox.
-# Each call is stopped after {seconds} seconds.
+# Each call is stopped after {seconds} seconds. `browser run <step>...` drives one session through a few steps
+# (browser_driver.py, next to this script); any other call goes straight to Chromium.
+if [ "$1" = run ]; then
+shift
+{python} -I {driver} {browser} "$@" &
+else
 {browser} {flags} --user-data-dir="$TMPDIR/browser-profile" "$@" &
+fi
 pid=$!
 ( sleep {seconds}; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
 watchdog=$!
@@ -129,6 +136,17 @@ def find_browser(configured: str = "") -> Path | None:
                 if revision.isdigit() and binary.is_file() and os.access(binary, os.X_OK):
                     found.append((int(revision), binary.resolve()))
     return max(found)[1] if found else None
+
+
+def browser_driver() -> str:
+    """The source of `browser run`'s driver as it is copied into a job, with the flags and time limit filled in."""
+    text = (Path(__file__).parent / "browser_driver.py").read_text()
+    for line, value in (("FLAGS: tuple[str, ...] = ()", f"FLAGS: tuple[str, ...] = {BROWSER_FLAGS!r}"),
+                        ("SECONDS = 60", f"SECONDS = {BROWSER_SECONDS}")):
+        if f"\n{line}\n" not in text:
+            raise SandboxError(f"browser_driver.py has no line {line!r} to fill in")
+        text = text.replace(f"\n{line}\n", f"\n{value}\n", 1)
+    return text
 
 
 def _paths(items: list[str]) -> list[Path]:
@@ -290,11 +308,16 @@ class Sandbox:
                "DISABLE_AUTOUPDATER": "1", **self.credentials()}
         reads = [*self._binary_dirs(claude), *([mcp_config] if mcp_config else [])]
         if browser := self.browser(role):
-            reads.append(browser.parent)
+            # `browser run` needs a Python inside the sandbox: the factory's own, which may live in the home folder.
+            python = Path(sys.executable).resolve()
+            reads += [browser.parent, python.parent, Path(sys.base_prefix).resolve()]
             script = self.browser_command(job_dir)
             script.parent.mkdir(parents=True, exist_ok=True)
+            driver = script.parent / "browser_driver.py"
+            driver.write_text(browser_driver())
             script.write_text(BROWSER_SCRIPT.format(browser=shlex.quote(str(browser)), flags=" ".join(BROWSER_FLAGS),
-                                                    seconds=BROWSER_SECONDS))
+                                                    seconds=BROWSER_SECONDS, python=shlex.quote(str(python)),
+                                                    driver=shlex.quote(str(driver))))
             script.chmod(0o755)
         return self._launch(job_dir / "sandbox", run_id, cwd=cwd, writes=writes, reads=reads,
                             domains=[*ANTHROPIC, *self.domains, *(mcp_hosts or [])], env=env,

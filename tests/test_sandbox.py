@@ -4,6 +4,8 @@ import json
 import os
 import shutil
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -75,13 +77,21 @@ async def test_agents_run_in_their_own_profiles(sandbox):
         assert (f"Headless browser: `{script} --timeout=8000 --window-size=1280,900 --screenshot=$TMPDIR/page.png <url>`"
                 in call["prompt"]) == has_browser
         assert (f"Bash({script} *)" in call["allowed"]) == has_browser
+        assert (f"{script} run goto" in call["prompt"]) == has_browser
     text = (job_dir / "sandbox" / "browser").read_text()
     assert text.startswith("#!/bin/sh\n") and f"\n{chrome.resolve()} --headless --no-sandbox --single-process" in text
     assert '--user-data-dir="$TMPDIR/browser-profile" "$@" &\n' in text and "sleep 60; kill" in text
     assert os.access(job_dir / "sandbox" / "browser", os.X_OK)
+    # `browser run` starts the driver copied next to the script, with the factory's own Python.
+    driver = (job_dir / "sandbox" / "browser_driver.py").read_text()
+    assert "\nFLAGS: tuple[str, ...] = ('--headless', '--no-sandbox', '--single-process'" in driver
+    assert f'-I {job_dir / "sandbox" / "browser_driver.py"} {chrome.resolve()} "$@" &\n' in text
+    python = str(Path(sys.executable).resolve().parent)
     for name, call in by_name.items():
-        assert (str(chrome.parent.resolve()) in call["settings"]["filesystem"]["allowRead"]) == (
-            runs[name]["agent"] in ("builder", "reviewer-code")), name
+        browser_role = runs[name]["agent"] in ("builder", "reviewer-code")
+        reads = call["settings"]["filesystem"]["allowRead"]
+        assert (str(chrome.parent.resolve()) in reads) == browser_role, name
+        assert (python in reads) == browser_role, name
 
 
 def test_find_browser_prefers_the_setting_then_playwrights_newest_shell(tmp_path, monkeypatch):
@@ -200,6 +210,42 @@ def test_wrapped_arguments_survive_the_shell(tmp_path, monkeypatch):
 # ---- the real sandbox runtime ------------------------------------------------
 
 
+# What a role serves to check `browser run`: a page to click and type in, and one that keeps an event stream open.
+RUN_SERVER = '''import http.server, sys, time
+
+PAGES = {
+    "/run.html": "<button id=go onclick=\\"marker.textContent = 'clicked-' + 'marker'\\">Go</button><p id=marker></p>"
+                 "<input id=field oninput=\\"mirror.textContent = 'mirror:' + this.value\\"><p id=mirror></p>",
+    "/stream.html": "<div id=root></div><script>new EventSource('/events').onopen = () => "
+                    "{ root.innerHTML = '<p id=live>stream-' + 'open</p>' }</script>",
+}
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/events":  # never ends
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            while True:
+                self.wfile.write(b": still here\\n\\n")
+                self.wfile.flush()
+                time.sleep(1)
+        body = PAGES.get(self.path, "").encode()
+        self.send_response(200 if body else 404)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()
+'''
+
+
 def _srt_works() -> bool:
     """srt is installed and can sandbox from here (not, say, from inside another sandbox)."""
     if shutil.which("srt") is None:
@@ -270,3 +316,32 @@ def test_real_srt_builder_profile(sandbox, monkeypatch, tmp_path):
                "kill $pid; test -s $TMPDIR/page.png")
     assert page.returncode == 0 and '<h1 id="t">rendered 42</h1>' in page.stdout, page.stderr
     assert page.stdout.rstrip().endswith("\n0")  # the internet isn't reachable through it
+
+    # `browser run` drives one session: click and type, a page with an open event stream, a missing element.
+    (worktree / "serve.py").write_text(RUN_SERVER)
+
+    def served(command: str) -> tuple[subprocess.CompletedProcess, float]:
+        start = time.monotonic()
+        res = run("python3 serve.py 58733 >/dev/null 2>&1 & pid=$!; "
+                  "for i in $(seq 40); do curl -s -o /dev/null --max-time 1 http://127.0.0.1:58733/run.html && break; "
+                  f"sleep 0.25; done; {command}; code=$?; kill $pid; exit $code")
+        return res, time.monotonic() - start
+
+    url = "http://127.0.0.1:58733"
+    clicked, _ = served(f"{browser} run goto {url}/run.html wait '#go' click '#go' type '#field' 'it'\"'\"'s typed' "
+                        "screenshot $TMPDIR/run.png dom")
+    assert clicked.returncode == 0, clicked.stderr
+    assert '<p id="marker">clicked-marker</p>' in clicked.stdout and "mirror:it's typed" in clicked.stdout
+    shot = (job_dir / "tmp" / "run.png").read_bytes()
+    assert shot.startswith(b"\x89PNG\r\n\x1a\n") and len(shot) > 100
+    streamed, seconds = served(f"{browser} run goto {url}/stream.html wait '#live' dom")
+    assert streamed.returncode == 0 and seconds < 20, (streamed.stderr, seconds)
+    assert '<p id="live">stream-open</p>' in streamed.stdout
+    missing, seconds = served(f"{browser} run --wait=3 goto {url}/run.html wait '#never'")
+    assert missing.returncode == 1 and seconds < 15, (missing.stderr, seconds)
+    assert "step 2" in missing.stderr and "#never" in missing.stderr
+    # ... and it reaches no more than the one-shot calls do.
+    assert "Example Domain" not in run(f"{browser} run goto https://example.com dom").stdout
+    names = [n for n in os.listdir(real_home) if not n.startswith(".") and len(n) >= 4]
+    listing = run(f"{browser} run goto file://{real_home} dom").stdout
+    assert "Index of" not in listing and not [n for n in names if n in listing]
