@@ -731,6 +731,8 @@ def test_page_script_registers_the_worker_and_notifies():
         reason = notify.needs_you(job)
         assert reason and reason.replace("PR #7", "PR #${job.pr}") in js
     assert notify.needs_you({"stage": "cancelled"}) is None and notify.needs_you({"stage": "build"}) is None
+    # set aside until another job merges: it waits for that job, not for a person
+    assert notify.needs_you({"stage": "approved", "pr": 7, "merge_after": 3}) is None
 
 
 # ---- notifications -------------------------------------------------------------------

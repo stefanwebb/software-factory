@@ -589,6 +589,91 @@ def test_app_js_rail_collapsible():
     assert "rail-collapsed" in css[start:css.index("\n}\n", start)]
 
 
+def _app_js_declarations(*names: str) -> str:
+    """The source of top-level `const` and `function` declarations in app.js, for running them on their own."""
+    from importlib import resources
+    js = resources.files("software_factory").joinpath("static/app.js").read_text()
+    out = []
+    for name in names:
+        if (start := js.find(f"\nfunction {name}(")) >= 0:
+            out.append(js[start:js.index("\n}\n", start) + 3])
+        else:
+            start = js.index(f"\nconst {name} = ")
+            out.append(js[start:js.index(";\n", start) + 2])
+    return "".join(out)
+
+
+def test_app_js_merging_column():
+    import shutil
+
+    from software_factory import notify
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    code = _app_js_declarations("RUNNING", "WAITING", "holdsSlot", "stopped", "setAside", "bucket", "needsYou",
+                                "mergeOrder", "ordinal", "mergeStatus")
+    buckets = [{"stage": "merging"}, {"stage": "approved", "merge_after": 5}, {"stage": "approved"},
+               {"stage": "merging", "error": "x"}, {"stage": "needs-human"}, {"stage": "cancelled"},
+               {"stage": "merged"}, {"stage": "build"}]
+    line = [{"id": "002-b", "stage": "merging", "merge_position": 2},
+            {"id": "001-a", "stage": "approved", "merge_after": 5, "merge_position": None},
+            {"id": "004-d", "stage": "merging", "merge_position": 0, "merge_phase": "checks"},
+            {"id": "003-c", "stage": "merging", "merge_position": 1}]
+    statuses = [{"stage": "merging", "merge_position": 0, "merge_phase": "checks"},
+                {"stage": "merging", "merge_position": 0, "merge_phase": "sync", "base": "main"},
+                {"stage": "merging", "merge_position": 0, "merge_phase": None},
+                {"stage": "merging", "merge_position": 1},
+                {"stage": "merging", "merge_position": 2, "merge_waits_for": 46},
+                {"stage": "approved", "merge_after": 5}, {"stage": "merging"}, {"stage": "build"}]
+    parity = [{"stage": "needs-info"}, {"stage": "needs-human"}, {"stage": "approved", "pr": 7},
+              {"stage": "build", "error": "boom"}, {"stage": "cancelled"}, {"stage": "build"},
+              {"stage": "approved", "pr": 7, "merge_after": 3}, {"stage": "merging", "merge_position": 1}]
+    script = (code + "console.log(JSON.stringify({"
+              f"buckets: {json.dumps(buckets)}.map(bucket),"
+              f"order: {json.dumps(line)}.sort(mergeOrder).map((j) => j.id),"
+              f"statuses: {json.dumps(statuses)}.map(mergeStatus),"
+              "ordinals: [1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 101, 111].map(ordinal),"
+              "slots: [holdsSlot({stage: 'merging', merge_position: 0}), holdsSlot({stage: 'merging', merge_position: 1})],"
+              f"needs: {json.dumps(parity)}.map(needsYou),"
+              "}));")
+    out = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    assert out["buckets"] == ["merging", "merging", "waiting", "waiting", "waiting", "waiting", "done", "running"]
+    assert out["order"] == ["004-d", "003-c", "002-b", "001-a"]
+    assert out["statuses"] == [
+        {"tone": "info", "text": "Merging now · waiting for the checks"},
+        {"tone": "info", "text": "Merging now · bringing in main"},
+        {"tone": "info", "text": "Merging now"},
+        {"tone": "idle", "text": "Waiting for its turn (2nd)"},
+        {"tone": "idle", "text": "Waits for #46 to merge first"},
+        {"tone": "idle", "text": "Merges after #5"},
+        None, None]
+    assert out["ordinals"] == ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "23rd", "101st",
+                               "111th"]
+    assert out["slots"] == [True, False]
+    assert out["needs"] == [notify.needs_you(job) for job in parity]
+    assert out["needs"][2] == "Approved: PR #7 is ready to merge" and out["needs"][6] is None
+
+
+def test_app_js_board_has_a_merging_column():
+    from importlib import resources
+    static = resources.files("software_factory").joinpath("static")
+    js = static.joinpath("app.js").read_text()
+    css = static.joinpath("app.css").read_text()
+    start = js.index("const COLUMNS = [")
+    columns = js[start:js.index("];", start)]
+    assert re.findall(r'key: "(\w+)"', columns) == ["queue", "running", "merging", "waiting", "suggested", "done"]
+    start = js.index("function renderRail(")
+    rail = js[start:js.index("\n}\n", start)]
+    assert rail.index('group("running")') < rail.index('group("merging")') < rail.index('group("waiting")')
+    start = js.index("function jobCard(")
+    assert "merge queue:" not in js[start:js.index("\n}\n", start)]
+    assert "innerHTML" not in js
+    start = css.index("\n.kanban {")
+    assert "repeat(6, minmax(250px, 1fr))" in css[start:css.index("}", start)]
+    start = css.index(".kanban.no-done {")
+    assert "repeat(5, minmax(250px, 1fr))" in css[start:css.index("}", start)]
+
+
 def test_top_bar_wraps_on_narrow_screens():
     from importlib import resources
     css = resources.files("software_factory").joinpath("static").joinpath("app.css").read_text()
@@ -628,7 +713,7 @@ def test_app_js_has_suggested_column_without_inner_html():
     js = resources.files("software_factory").joinpath("static/app.js").read_text()
     columns = js[js.index("const COLUMNS = ["):]
     columns = columns[:columns.index("];")]
-    assert re.findall(r'key: "(\w+)"', columns) == ["queue", "running", "waiting", "suggested", "done"]
+    assert re.findall(r'key: "(\w+)"', columns) == ["queue", "running", "merging", "waiting", "suggested", "done"]
     assert '{ key: "suggested", title: "Suggested next steps", empty: "No suggestions." }' in columns
     card = js[js.index("function suggestionCard("):]
     card = card[:card.index("\n}\n")]
@@ -657,7 +742,7 @@ def test_app_js_board_hides_done_until_asked():
     css = static.joinpath("app.css").read_text()
     assert 'body:not([data-view="board"]) .done-toggle' in css
     no_done = css[css.index(".kanban.no-done {"):]
-    assert "repeat(4," in no_done[:no_done.index("}")]
+    assert "repeat(5," in no_done[:no_done.index("}")]
 
 
 def test_page_has_a_feedback_view():
