@@ -167,7 +167,7 @@ loaded and changes nothing.
 - `report` is the JUnit report kept for that run (`round-N/checks-report.xml` or `merge-checks-report.xml`,
   see `checks_report`), or `null` when there isn't one. Counts come from the testcases; `failures` lists the
   first 50 failed (`kind: "failure"`) or errored (`kind: "error"`) tests, with `more` the number not
-  listed, and messages cut to 300 characters. A report that is malformed, too big, or has a DOCTYPE or ENTITY
+  listed, and messages cut to 300 characters. A report that is malformed, too big, not UTF-8, or has a DOCTYPE or ENTITY
   gives `{"unreadable": true}`.
 - `summary.pass_rate` counts only runs with a known verdict (`null` when there are none); `most_failed`
   lists up to five jobs with failed runs, most failures first.

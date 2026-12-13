@@ -159,6 +159,12 @@ def junit(cases: str, root: str = "testsuite") -> bytes:
     return f'<?xml version="1.0" encoding="utf-8"?><{root}>{cases}</{root}>'.encode()
 
 
+def test_parse_junit_accepts_a_utf8_bom_and_leading_whitespace():
+    for data in (b"\xef\xbb\xbf" + junit('<testcase name="a"/>'), b"\n  <testsuite><testcase name=\"a\"/></testsuite>"):
+        r = verifications.parse_junit(data)
+        assert r["unreadable"] is False and r["total"] == 1, data
+
+
 def test_parse_junit_all_pass():
     data = junit('<testcase classname="a" name="one"/><testcase classname="a" name="two"/>'
                  '<testcase name="three"><skipped message="later"/></testcase>')
@@ -199,7 +205,8 @@ def test_parse_junit_truncates_long_messages_and_names():
 def test_parse_junit_unreadable():
     laughs = (b'<?xml version="1.0"?><!DOCTYPE lolz [<!ENTITY lol "lol">'
               b'<!ENTITY lol2 "&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;">]><testsuite>&lol2;</testsuite>')
-    for bad in (b"", b"<testsuite><testcase>", b"not xml", laughs, b"<!entity x>", b"<html><testcase/></html>",
+    utf16 = '<?xml version="1.0" encoding="utf-16"?><testsuite><testcase name="a"/></testsuite>'.encode("utf-16")
+    for bad in (b"", b"<testsuite><testcase>", utf16, b"not xml", laughs, b"<!entity x>", b"<html><testcase/></html>",
                 b"x" * (verifications.REPORT_MAX_BYTES + 1)):
         assert verifications.parse_junit(bad) == {"unreadable": True}, bad[:40]
 

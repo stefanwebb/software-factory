@@ -112,7 +112,9 @@ def parse_junit(data: bytes) -> dict:
     unreadable, and the counts come from the testcases rather than the suites' attributes.
     """
     try:
-        if len(data) > REPORT_MAX_BYTES or UNSAFE_XML.search(data):
+        # Only UTF-8 (or ASCII): a UTF-16 or UTF-32 document could hide a DOCTYPE from the byte search.
+        if len(data) > REPORT_MAX_BYTES or not data.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"<") \
+                or UNSAFE_XML.search(data):
             return {"unreadable": True}
         root = ET.fromstring(data)
         if root.tag not in ("testsuites", "testsuite"):
