@@ -570,7 +570,7 @@ def test_top_bar_icon_buttons_have_names():
     html = static.joinpath("index.html").read_text()
     js = static.joinpath("app.js").read_text()
     actions = html[html.index('<div class="top-actions">'):html.index("</header>")]
-    for button_id, svgs in (("run-queue", 2), ("refresh", 1), ("bell", 2)):
+    for button_id, svgs in (("run-queue", 2), ("refresh", 1), ("bell", 2), ("install", 1)):
         start = actions.index(f'<button id="{button_id}"')
         button = actions[start:actions.index("</button>", start)]
         tag = button[:button.index(">") + 1]
@@ -579,6 +579,8 @@ def test_top_bar_icon_buttons_have_names():
         assert len(re.findall(r'<svg [^>]*aria-hidden="true"', button)) == svgs, button_id
         # nothing visible but the icons
         assert not re.sub(r"<[^>]*>", "", button[len(tag):]).strip(), button_id
+    assert re.search(r'<button id="install"[^>]*\shidden[\s>]', actions)
+    assert "Install app" not in actions
     assert 'class="i-play"' in actions and 'class="i-drain"' in actions
     assert 'class="i-bell"' in actions and 'class="i-bell-off"' in actions
     assert 'id="bell-text"' not in html and "bell-text" not in js
