@@ -40,13 +40,12 @@ flowchart LR
     subgraph top["Top bar"]
         stats["Slots · waiting · tokens · spend"]
         bell["Notify me"]
-        den["Denials"]
         rq["Refresh queue"]
         run["Run queue"]
     end
     subgraph sub["Under it"]
         repos["Repositories"]
-        toggle["Board · Graph"]
+        toggle["Board · Graph · Usage · Feedback tabs"]
         showdone["Show done (N)"]
     end
     subgraph board["Board (front page)"]
@@ -61,27 +60,39 @@ flowchart LR
         nodes["Issues and jobs in columns<br/>arrows from prerequisite to dependent"]
         strip["Issues with no dependencies"]
     end
+    subgraph usageview["Usage (…/usage)"]
+        breakdowns["Tokens, cost and time<br/>by step · model · round · job"]
+    end
+    subgraph feedbackview["Feedback (…/feedback)"]
+        dens["Denials"]
+    end
     subgraph detail["Job view"]
         list["Side list of every job"]
         head["Title · stage · issue / PR / branch<br/>progress · KPIs · banner · actions"]
         tabs["Live · Files · Usage · Activity"]
     end
-    board <-->|"Board · Graph toggle"| graphview
+    board <-->|"Board · Graph · Usage · Feedback tabs"| graphview
+    board <-->|tabs| usageview
+    board <-->|tabs| feedbackview
     board -->|click a card| detail
     graphview -->|click a node| detail
-    detail -->|"← Board / ← Graph, Esc or Back"| board
+    usageview -->|click a job| detail
+    feedbackview -->|example job link| detail
+    detail -->|"← Board / ← Graph / ← Usage / ← Feedback, Esc or Back"| board
 ```
 
-The front page has two views of the selected repository, switched with the
-**Board | Graph** control under the top bar: the board at `#/r/<repo>` and the
-[dependency graph](#graph) at `#/r/<repo>/graph`. Each has its own address, so
+The front page has four views of the selected repository, switched with the
+**Board | Graph | Usage | Feedback** tabs under the top bar: the board at `#/r/<repo>`, the
+[dependency graph](#graph) at `#/r/<repo>/graph`, [usage](#usage) at
+`#/r/<repo>/usage` and the [Feedback](#feedback) view at `#/r/<repo>/feedback`. Each has its own address, so
 Back and reload keep the view. The page remembers your last choice in the
 browser (`localStorage`): opening it with no address after the `#` shows that
 view again, and so does switching to another repository. An address that
 names a view always wins.
 
-Clicking a card or node opens that job's view, which has its own address
-(`#/r/<repo>/job/<job-id>`). Its back link reads **← Board** or **← Graph**,
+Clicking a card, node, job in the usage table or example job in the Feedback view opens that job's view, which has
+its own address (`#/r/<repo>/job/<job-id>`). Its back link reads **← Board**, **← Graph**, **← Usage** or
+**← Feedback**,
 whichever front view you came from, and it, <kbd>Esc</kbd> and the browser's
 Back button all return there. The logo always goes to the board.
 
@@ -94,15 +105,15 @@ Back button all return there. The logo always goes to the board.
   rejects jobs whose PR was closed without merging, and starts a round for new feedback you left on a waiting job's PR.
   The page does this by itself each time you open or reload it; the button does it again on demand. A refresh never
   starts a queued issue.
-- **Denials**: opens the [Denials](#denials) page (`#/r/<repo>/denials`).
 - **Settings**: opens the machine's [Settings](#settings) (`#/settings`): its repositories and its server settings.
 - **Run queue**: drains the queue, keeping `concurrency` jobs running until nothing is left to start.
 
 The bar under the top bar holds the
-[repositories](#repositories) on the left and, on the right, **Board | Graph**, which switches the front page
-between the board and the [dependency graph](#graph). Next to it, on the board only, **Show done (N)** shows or
-hides the Done column; N is the number of merged and rejected jobs in the repository. The browser remembers
-the choice (`localStorage`) for every repository.
+[repositories](#repositories) on the left and, on the right, the **Board | Graph | Usage | Feedback** tabs, which
+switch the front page between the board, the [dependency graph](#graph), [usage](#usage) and the
+[Feedback](#feedback) view. The current tab is underlined. The tabs are hidden on the job view. Next to them, on the
+board only, **Show done (N)** shows or hides the Done column; N is the number of merged and rejected jobs in the
+repository. The browser remembers the choice (`localStorage`) for every repository.
 
 ### Board
 
@@ -183,6 +194,45 @@ the issues involved. With no dependencies at all, the graph says so and how
 to declare one; the issues still show in the strip below. The graph updates
 live, like the board.
 
+## Usage
+
+The **Usage** tab (`#/r/<repo>/usage`) adds up every run of every job in the
+selected repository: the tokens it used, its API-equivalent cost and its
+wall-clock time. Choose **All time**, **Last 7 days** or **Last 30 days**; a run
+counts when it started inside the period. The period resets to all time when
+you reload the page.
+
+At the top are the totals: API-equivalent cost, tokens, runs, agent and gate
+time, and how many runs have no price. Below them are four tables, each with
+a bold total row:
+
+- **By step**: intake, spec, build, gate, one row per reviewer, approve and
+  merge-gate. Gate rows have time but no tokens or cost.
+- **By model**: tokens and cost go to each model a run used; runs and time go
+  to the model it was launched with. Gate runs, which use no model, are
+  **no model (gate)**.
+- **By round**: before round 1 (intake and spec), round 1, and round 2 and
+  later.
+- **By job**: issue, title (a link to the job), stage, rounds, tokens, cost,
+  share and time. Click a column heading to sort by it; click it again to
+  reverse the order.
+
+Each row shows input, output, cache read and cache write tokens (the job table
+shows the sum), cost, a bar with its share of the total cost, total time and the
+median time of its finished runs. Every breakdown adds up to the total.
+
+Runs that were cancelled or failed before finishing report tokens but no price;
+rows with such runs say **N without price**. Prices are Claude Code's API list
+prices: on a subscription plan this measures usage, not your bill. Time counts
+agent and gate runs only, not time a job spent waiting on you (needs info,
+needs you, approved), and a run still in progress counts toward time once it
+ends.
+
+The view loads when you open it, switch repository or change the period. It
+doesn't refresh live while jobs run: open it again for new numbers. The same
+figures are served by
+[`GET /api/repos/{repo}/usage`](/reference/http-api#usage).
+
 ## Job view
 
 A side list on the left shows every job in the same four groups, so you can
@@ -227,15 +277,23 @@ round has used yet; the next **Refresh queue** starts a round for it.
   full, raw stream of every run is in `factory/jobs/<job>/runs/<run>.jsonl`.
 </Tip>
 
-## Denials
+## Feedback
 
-**Denials** in the top bar opens a page (`#/r/<repo>/denials`) listing the tool calls
+The **Feedback** tab (`#/r/<repo>/feedback`) shows what the repository's runs tell you about how the
+factory is set up. It is the factory's feedback to you, not the feedback you give a job (see
+[Human in the loop](/guides/human-in-the-loop)). The view is a list of sections, each loading on its own
+each time you open it, so one that fails doesn't hold up the rest. Today it has one section, Denials.
+The old addresses `#/r/<repo>/denials` and `#/denials` open this view.
+
+### Denials
+
+**Denials** is the first section. It lists the tool calls
 agents were refused, across every job, grouped by kind and pattern, most
 frequent first. Each row shows the count, the kind (`deny-rule`, `allowlist`
 or `classifier`), the pattern (such as `Bash: uv run`), how many jobs and
 which roles hit it, the latest example (hover for the full input, with the
 agents' token redacted) and a link to its job, and a suggested config line
-where one would help. The page loads fresh each time you open it. The factory
+where one would help. The section loads fresh each time you open the view. The factory
 never changes your config: copy a suggestion into `factory/config.toml`
 yourself if you agree with it. See
 [Seeing denials](/security/permissions#seeing-denials) for what the kinds and
