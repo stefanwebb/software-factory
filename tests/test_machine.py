@@ -98,7 +98,7 @@ def test_cli_edits_the_list(sandbox, tmp_path, monkeypatch, capsys):
     assert (sandbox.repo / "factory" / "config.toml").exists()
 
 
-def test_serve_lists_the_repository_it_starts_in(sandbox, monkeypatch, capsys):
+def test_serve_lists_the_repository_it_starts_in(sandbox, fakes, monkeypatch, capsys):
     started = []
     monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: started.append((app, kwargs)))
     monkeypatch.chdir(sandbox.repo)
