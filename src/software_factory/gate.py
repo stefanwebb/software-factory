@@ -11,13 +11,14 @@ inside the sandbox.
 from __future__ import annotations
 
 import asyncio
+import errno
 import fnmatch
 import math
 import os
 import stat
 import time
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from . import gitops
 from .claude import child_env
@@ -40,27 +41,45 @@ def report_snapshot(path: Path) -> tuple | None:
 
 def _read_report(worktree: Path, rel: str, before: tuple | None, start: float) -> tuple[bytes | None, str]:
     """(bytes, "") for a fresh regular-file report inside the worktree, else (None, reason)."""
-    path = Path(worktree) / rel
     root = os.path.realpath(worktree)
-    real = os.path.realpath(path)
-    if os.path.commonpath([root, real]) != root:
+    if os.path.commonpath([root, os.path.realpath(Path(worktree) / rel)]) != root:
         return None, f"{rel} is outside the worktree"
+    # The checks may leave a process behind that swaps a folder for a symlink after the realpath check, so the
+    # path is walked from an fd on the worktree, refusing a symlink at every level, and checked on what was opened.
+    *folders, name = PurePosixPath(rel).parts
+    fd = os.open(worktree, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        st = os.lstat(path)
-    except FileNotFoundError:
-        return None, f"{rel} not found"
-    if not stat.S_ISREG(st.st_mode):
-        return None, f"{rel} isn't a regular file"
-    if (st.st_ino, st.st_dev, st.st_size, st.st_mtime_ns) == before or st.st_mtime < math.floor(start):
-        return None, f"{rel} wasn't written by this run"
-    too_big = f"{rel} is larger than 5 MiB"
-    if st.st_size > REPORT_MAX_BYTES:
-        return None, too_big
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    try:
+        for part in folders:
+            try:
+                parent, fd = fd, os.open(part, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=fd)
+            except FileNotFoundError:
+                return None, f"{rel} not found"
+            except OSError as e:
+                if e.errno in (errno.ELOOP, errno.ENOTDIR):
+                    return None, f"{rel} isn't a regular file"
+                raise
+            os.close(parent)
+        try:
+            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return None, f"{rel} not found"
+        if not stat.S_ISREG(st.st_mode):
+            return None, f"{rel} isn't a regular file"
+        try:
+            parent, fd = fd, os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        except OSError as e:
+            if e.errno in (errno.ELOOP, errno.ENOTDIR):
+                return None, f"{rel} isn't a regular file"
+            raise
+        os.close(parent)
         fst = os.fstat(fd)
         if not stat.S_ISREG(fst.st_mode) or (fst.st_ino, fst.st_dev) != (st.st_ino, st.st_dev):
             return None, f"{rel} isn't a regular file"
+        if (fst.st_ino, fst.st_dev, fst.st_size, fst.st_mtime_ns) == before or fst.st_mtime < math.floor(start):
+            return None, f"{rel} wasn't written by this run"
+        too_big = f"{rel} is larger than 5 MiB"
+        if fst.st_size > REPORT_MAX_BYTES:
+            return None, too_big
         chunks, size = [], 0
         while size <= REPORT_MAX_BYTES and (chunk := os.read(fd, REPORT_MAX_BYTES + 1 - size)):
             chunks.append(chunk)

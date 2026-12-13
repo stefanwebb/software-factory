@@ -103,6 +103,28 @@ def test_symlinked_directory_out_of_the_worktree(dirs, tmp_path):
     assert not dest.exists()
 
 
+def test_folder_swapped_for_a_symlink_after_the_realpath_check(dirs, tmp_path, monkeypatch):
+    """A process left behind by checks.sh swaps reports/ for a symlink between the realpath check and the read."""
+    worktree, round_dir = dirs
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "junit.xml").write_bytes(b"host secret")
+    (worktree / "reports").rmdir()
+    (worktree / "reports").symlink_to(outside)
+    monkeypatch.setattr(gate.os.path, "realpath", lambda p: os.path.abspath(p))  # what it said before the swap
+    line, dest = run(worktree, round_dir, lambda: (outside / "junit.xml").write_bytes(XML))
+    assert line == "Test report: none kept: reports/junit.xml isn't a regular file"
+    assert not dest.exists()
+
+
+def test_report_under_a_file_is_refused(dirs):
+    worktree, round_dir = dirs
+    (worktree / "reports").rmdir()
+    line, dest = run(worktree, round_dir, lambda: (worktree / "reports").write_bytes(XML))
+    assert line == "Test report: none kept: reports/junit.xml isn't a regular file"
+    assert not dest.exists()
+
+
 def test_directory_is_not_a_regular_file(dirs):
     worktree, round_dir = dirs
     line, dest = run(worktree, round_dir, lambda: (worktree / REL).mkdir())
