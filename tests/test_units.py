@@ -56,6 +56,18 @@ def test_move_records_requests_for_input():
     assert old["stage"] == "needs-human" and "requests" not in old
 
 
+def test_every_move_to_a_waiting_stage_in_the_factory_names_a_known_cause():
+    """`store.move` refuses a needs-info or needs-human move without a cause, but only when that line runs.
+    Read factory.py instead, so a new stop that forgets its cause fails here and not in a live job."""
+    from software_factory import factory, input_requests
+
+    source = Path(factory.__file__).read_text()
+    moves = re.findall(r'move\(job, "(?:needs-info|needs-human)"([^)]*)\)', source)
+    assert moves and all("cause=" in rest for rest in moves), moves
+    named = set(re.findall(r'cause="([a-z-]+)"', source)) | set(re.findall(r'_to_needs_human\(job, "([a-z-]+)"\)', source))
+    assert named == set(input_requests.CAUSES)
+
+
 def test_requests_report_counts_by_step_and_cause():
     from software_factory import input_requests
 
