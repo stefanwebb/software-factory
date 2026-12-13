@@ -134,8 +134,13 @@ What a role in `loopback` gets:
   `chrome-headless-shell` that Playwright installs (`npx playwright install
   chromium`) and uses the newest one. The factory writes a script at
   `<job folder>/sandbox/browser` that starts it, pre-approves that script for
-  the role, makes the browser's folder readable, and puts the two commands to
-  use in the agent's prompt. Without a browser the role gets the ports only.
+  the role, makes the browser's folder readable, and puts the commands to use
+  in the agent's prompt. For `browser run`, which clicks and types through a
+  few steps, it also copies a small driver script next to it and makes the
+  factory's own Python installation readable (the interpreter's folder and
+  its standard library), read-only, so the driver runs inside the sandbox.
+  Only roles with a browser get that read access. Without a browser the role
+  gets the ports only.
   [Browser checks and local apps](/guides/local-apps) shows how agents use it.
 
 The script starts Chromium as **one process** (`--headless --no-sandbox
@@ -144,8 +149,10 @@ The script starts Chromium as **one process** (`--headless --no-sandbox
 helper processes that find each other through a Mach service on macOS, or a
 user namespace on Linux, and the sandbox refuses both. As one process it needs
 neither, so it starts inside the agent's own sandbox and is held to the same
-profile. `--no-sandbox` turns off Chromium's own sandbox, not `srt`. Each call
-is killed after 60 seconds.
+profile. `--no-sandbox` turns off Chromium's own sandbox, not `srt`. `browser
+run` starts the same single process and drives it over a pipe
+(`--remote-debugging-pipe`), so it opens no debugging port. Each call is
+killed after 60 seconds.
 
 The browser can reach only what the agent can. It loads pages from this
 machine; the internet and your home folder stay unreachable through it.
