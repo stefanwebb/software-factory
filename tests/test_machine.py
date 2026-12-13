@@ -64,7 +64,8 @@ def test_the_list_names_repositories_uniquely(sandbox, tmp_path, machine_home):
 
 
 def test_only_a_set_up_repository_can_be_listed(tmp_path, machine_home, monkeypatch):
-    # git must not find a repository above tmp_path (the temp folder can sit inside one, as in a factory sandbox)
+    # git must not find a repository above tmp_path (the temp folder can sit inside one, as in a factory sandbox);
+    # git matches the ceiling against the physical path, so resolve symlinks such as macOS /var -> /private/var
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.resolve().parent))
     bare = tmp_path / "bare"
     bare.mkdir()
