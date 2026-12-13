@@ -82,6 +82,9 @@ class Factory:
         self.procs: dict[str, set] = defaultdict(set)
         self.issues: list[dict] = []
         self.issues_at: str | None = None
+        self._entries: dict[int, dict] = {}  # the last refresh's issues by number
+        self._default_order: list[int] = []  # deps.start_order's order of the last refresh
+        self.queue_order = self._load_queue_order()  # the operator's order for queued issues; empty: the default
         self.dependencies: dict = {"edges": [], "cycles": []}
         self._cycles_seen: set[frozenset[int]] = set()
         self.blocked: dict[int, str] = {}  # issue number → why `_create` refused it as unapproved
@@ -126,6 +129,7 @@ class Factory:
             "issues": self.issues,
             "issues_at": self.issues_at,
             "dependencies": self.dependencies,
+            "queue_order": self.queue_order,
             "draining": self.draining,
             "total_usd": round(sum(costs.totals(j)["cost_usd"] for j in jobs), 4),
         }
@@ -212,14 +216,63 @@ class Factory:
             requires = sorted(n for a, n in edges if a == number)
             entry["requires"] = requires
             entry["blocked_by"] = [b for n in requires if (b := await self._blocker(n, entries, outside))]
-        self.issues = [entries[n] for n in deps.start_order(sorted(entries), edges)]
+        self._entries, self._default_order = entries, deps.start_order(sorted(entries), edges)
+        self.issues = self._ordered()
         self.dependencies = {"edges": [{"issue": a, "requires": n} for a, n in sorted(edges)], "cycles": found}
         self.issues_at = now()
         self._publish_issues()
 
     def _publish_issues(self) -> None:
         self.bus.publish({"type": "issues", "issues": self.issues, "issues_at": self.issues_at,
-                          "dependencies": self.dependencies})
+                          "dependencies": self.dependencies, "queue_order": self.queue_order})
+
+    def _load_queue_order(self) -> list[int]:
+        """The saved queue order; empty when none is saved, or with a notice when the file can't be read."""
+        path = self.paths.queue_order
+        try:
+            order = json.loads(path.read_text())
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError):
+            order = None
+        if not isinstance(order, list) or not all(type(n) is int for n in order):
+            self.notice(f"Couldn't read the saved queue order in {path}; using the default order.")
+            return []
+        return order
+
+    def _save_queue_order(self, order: list[int]) -> None:
+        """Write the queue order atomically; an empty order deletes the file."""
+        path = self.paths.queue_order
+        if not order:
+            path.unlink(missing_ok=True)
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+        tmp.write_text(json.dumps(order) + "\n")
+        os.replace(tmp, path)
+
+    def _ordered(self) -> list[dict]:
+        """A new list of the last refresh's issues: the saved order's queued issues first, then the rest in
+        the default order. Saved numbers that are no longer queued are dropped from the saved order."""
+        queued = {n for n, e in self._entries.items() if e["job"] is None}
+        kept = [n for n in self.queue_order if n in queued]
+        if kept != self.queue_order:
+            self._save_queue_order(kept)
+            self.queue_order = kept
+        first = set(kept)
+        return [self._entries[n] for n in kept] + [self._entries[n] for n in self._default_order if n not in first]
+
+    def set_queue_order(self, numbers: list[int]) -> None:
+        """Save the operator's order for the queued issues and apply it; an order with nothing queued resets it.
+        No GitHub call: it reorders the issues the last refresh read."""
+        if self.issues_at is None:
+            raise Refused("The queue hasn't been read from GitHub yet; refresh it first.")
+        queued = {i["number"] for i in self.issues if i["job"] is None}
+        order = list(dict.fromkeys(n for n in numbers if n in queued))
+        self._save_queue_order(order)
+        self.queue_order = order
+        self.issues = self._ordered()
+        self._publish_issues()
 
     async def _blocker(self, n: int, queued: dict[int, dict], outside: dict[int, dict | None]) -> dict | None:
         """Why a required issue #n isn't satisfied yet, or None once it is merged. `outside` caches lookups."""

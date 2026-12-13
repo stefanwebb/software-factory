@@ -1964,3 +1964,160 @@ async def test_follow_up_link_uses_configured_queue_label(sandbox):
     assert "## Agent-written: from a suggested follow-up" in issue_md and GH_NOTE in issue_md
     original = (f.job_dir(job) / "issue.md").read_text()
     assert "Agent-written" not in original
+
+
+# ---- the operator's queue order -----------------------------------------------------------
+
+
+def numbers(f) -> list[int]:
+    return [i["number"] for i in f.issues]
+
+
+def saved_order(f) -> list[int] | None:
+    path = f.paths.queue_order
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+async def queued_factory(sandbox, issues=(21, 22, 23), **overrides):
+    for n in issues:
+        sandbox.add_issue(n, f"Queued {n}")
+    f = sandbox.factory(**overrides)
+    await f.refresh_issues()
+    return f
+
+
+async def test_queue_order_route_saves_and_publishes_without_github(sandbox):
+    f = await queued_factory(sandbox)
+    before = len(sandbox.gh_calls())
+    with TestClient(create_app(f), base_url="http://localhost:8765") as client:
+        events, unsubscribe = f.bus.subscribe(lambda e: e["type"] == "issues")  # the app gives f the hub's bus
+        res = client.post("/api/repos/repo/queue/order", json={"order": [23, 99, 21]})
+    unsubscribe()
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert [i["number"] for i in body["issues"]] == [23, 21, 22]
+    assert body["queue_order"] == [23, 21] and f.queue_order == [23, 21]
+    assert saved_order(f) == [23, 21]
+    event = events.get_nowait()
+    assert [i["number"] for i in event["issues"]] == [23, 21, 22] and event["queue_order"] == [23, 21]
+    assert len(sandbox.gh_calls()) == before
+
+
+async def test_queue_order_refuses_bad_input(sandbox):
+    f = await queued_factory(sandbox)
+    with TestClient(create_app(f), base_url="http://localhost:8765") as client:
+        for body in ({"order": "x"}, {"order": [True]}, [1, 2], {}):
+            res = client.post("/api/repos/repo/queue/order", json=body)
+            assert res.status_code == 409, body
+            assert "order" in res.json()["error"]
+    assert f.queue_order == [] and saved_order(f) is None
+
+
+async def test_queue_order_refused_before_the_queue_is_read(sandbox):
+    sandbox.add_issue(21, "Queued 21")
+    f = sandbox.factory()
+    with TestClient(create_app(f), base_url="http://localhost:8765") as client:
+        res = client.post("/api/repos/repo/queue/order", json={"order": [21]})
+    assert res.status_code == 409 and "refresh" in res.json()["error"]
+    assert saved_order(f) is None
+
+
+async def test_queue_order_survives_a_restart(sandbox):
+    f = await queued_factory(sandbox)
+    f.set_queue_order([23, 21])
+    again = sandbox.factory()
+    assert again.queue_order == [23, 21]
+    await again.refresh_issues()
+    assert numbers(again) == [23, 21, 22] and again.snapshot()["queue_order"] == [23, 21]
+
+
+async def test_queue_order_unreadable_file_uses_the_default(sandbox):
+    sandbox.add_issue(21, "Queued 21")
+    path = sandbox.repo / "factory" / "queue-order.json"
+    path.write_text('["x"]')
+    f = sandbox.factory()
+    assert f.queue_order == []
+    await f.refresh_issues()
+    assert numbers(f) == [21] and path.read_text() == '["x"]'
+
+
+async def test_queue_order_drains_in_saved_order(sandbox):
+    sandbox.scenario(builder=[{"_sleep": 0.5, "_action": "commit"}])
+    f = await queued_factory(sandbox)
+    f.set_queue_order([23, 22])
+    await f.run_queue()
+    assert sorted(j["issue"] for j in f.store.jobs.values()) == [22, 23]
+    assert [j["issue"] for j in sorted(f.store.jobs.values(), key=lambda j: j["number"])] == [23, 22]
+    assert f.store.by_issue(21) is None
+    await settle(f, timeout=120)
+    assert sorted((j["issue"], j["stage"]) for j in f.store.jobs.values()) == [
+        (21, "approved"), (22, "approved"), (23, "approved")]
+
+
+async def test_queue_order_dependency_still_waits(sandbox):
+    sandbox.add_issue(40, "Needs 41", body="Depends on #41")
+    sandbox.add_issue(41, "Prerequisite")
+    f = sandbox.factory()
+    await f.refresh_issues()
+    f.set_queue_order([40, 41])
+    assert numbers(f) == [40, 41]
+    await f.run_queue()
+    await settle(f)
+    assert [j["issue"] for j in f.store.jobs.values()] == [41]
+    assert f.queue_order == [40]  # 41 left the queue when it got a job
+
+    dep = f.store.by_issue(41)
+    state = sandbox.gh()
+    state["prs"][str(dep["pr"])]["state"] = "MERGED"
+    sandbox.gh_state.write_text(json.dumps(state))
+    await f.run_queue()
+    await settle(f)
+    job = f.store.by_issue(40)
+    assert job and job["stage"] == "approved", job and job.get("error")
+
+
+async def test_queue_order_appends_new_issues_in_default_order(sandbox):
+    f = await queued_factory(sandbox)
+    f.set_queue_order([23, 21])
+    sandbox.add_issue(24, "Queued 24")
+    await f.refresh_issues()
+    assert numbers(f) == [23, 21, 22, 24]
+
+
+async def test_queue_order_prunes_issues_that_leave_the_queue(sandbox):
+    f = await queued_factory(sandbox)
+    f.set_queue_order([23, 21])
+    await f.run_issue(23)
+    await settle(f)
+    await f.refresh_issues()
+    assert f.queue_order == [21] and saved_order(f) == [21]
+    sandbox.set_labels(21, ())
+    await f.refresh_issues()
+    assert f.queue_order == [] and saved_order(f) is None
+
+
+async def test_queue_order_reset(sandbox):
+    f = await queued_factory(sandbox)
+    with TestClient(create_app(f), base_url="http://localhost:8765") as client:
+        assert client.post("/api/repos/repo/queue/order", json={"order": [23, 21]}).status_code == 200
+        assert saved_order(f) == [23, 21]
+        res = client.post("/api/repos/repo/queue/order", json={"order": []})
+    assert res.status_code == 200 and res.json()["queue_order"] == []
+    assert [i["number"] for i in res.json()["issues"]] == [21, 22, 23] == numbers(f)
+    assert saved_order(f) is None and f.queue_order == []
+
+
+async def test_queue_order_is_per_repository(sandbox, tmp_path):
+    from software_factory.factory import Factory
+    from software_factory.github import GitHub
+    f = await queued_factory(sandbox)
+    other_repo = tmp_path / "other"
+    sh(tmp_path, "git", "clone", "-q", str(sandbox.origin), str(other_repo))
+    (other_repo / "factory" / "config.toml").write_text((sandbox.repo / "factory" / "config.toml").read_text())
+    other = Factory(config_mod.load(other_repo), GitHub(other_repo, str(FAKE_BIN / "gh")))
+    await other.refresh_issues()
+    f.set_queue_order([23, 21])
+    other.set_queue_order([22])
+    assert saved_order(f) == [23, 21] and saved_order(other) == [22]
+    assert f.snapshot()["queue_order"] == [23, 21] and other.snapshot()["queue_order"] == [22]
+    assert numbers(f) == [23, 21, 22] and numbers(other) == [22, 21, 23]

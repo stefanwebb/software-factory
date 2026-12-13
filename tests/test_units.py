@@ -747,6 +747,7 @@ def test_init_scaffolds_a_python_repo(tmp_path, monkeypatch):
     assert (repo / "factory" / "checks.sh").read_text() == "custom"
     assert (repo / ".gitignore").read_text().count("/factory/jobs/") == 1
     assert (repo / ".gitignore").read_text().count("/factory/replays/") == 1
+    assert (repo / ".gitignore").read_text().count("/factory/queue-order.json") == 1
 
 
 def test_permission_mode_is_configurable(sandbox):

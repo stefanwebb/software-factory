@@ -99,6 +99,10 @@ class Paths:
         return self.factory / "replays"
 
     @property
+    def queue_order(self) -> Path:
+        return self.factory / "queue-order.json"
+
+    @property
     def worktrees(self) -> Path:
         return self.repo / ".worktrees"
 
