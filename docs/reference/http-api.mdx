@@ -300,7 +300,10 @@ equal the sum of the jobs' `totals` in `/state`. Like the denials, this reads
 
 Actions return the updated job. A filed entry of `follow_ups` has
 `status: "filed"`, and `issue` and `issue_url`: the number and address of the
-issue it was filed as.
+issue it was filed as. In every returned job, each entry of `follow_ups` also
+has `new_issue_url`: GitHub's new-issue page for that suggestion (the board's
+Open issue), pre-filled with its title, a quoted body and the queue label, at
+most 8000 characters long. It is computed on each response and never stored.
 An unknown follow-up id or status is refused like any other action. A refused action, such as an illegal stage
 move, a job that's already running or an empty answer, returns `409` with
 `{"error": "…"}`. So does any request for a repository that is on the list but

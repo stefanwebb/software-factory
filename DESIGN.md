@@ -541,7 +541,11 @@ the job and in `follow-ups.md`, skipping titles the job already has, and the
 board lists the open ones under **Suggested next steps**. **File issue** makes
 the server call `gh issue create` with the title, a quoted body and the queue
 label, record the issue on the follow-up and start what the queue allows. No
-link has to fit a URL, so the body isn't capped below GitHub's own limit. The
+link has to fit a URL, so the body isn't capped below GitHub's own limit.
+**Open issue** keeps the older path for a suggestion worth editing first: it
+opens GitHub's new-issue page pre-filled with the same title, body and label
+(a link capped at 8000 characters), changes nothing on the board, and nothing
+is filed until the operator submits that page. The
 factory never files a suggestion by itself: an agent's text would otherwise
 become a labelled issue, and so the factory's next job, with no human reading
 it first. The click on the board is that human step. A follow-up is filed at
