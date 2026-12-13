@@ -766,7 +766,6 @@ function renderKanban(groups) {
       groups.queue.some((i) => (i.blocked_by || []).length) ? "blocked issues wait their turn" : null]
       .filter(Boolean).join(" · "),
     running: `${Object.values(S.jobs).filter(holdsSlot).length}/${st.config.concurrency} slots`,
-    merging: "one PR merges at a time",
     done: groups.done.length ? fmtUSD(groups.done.reduce((a, j) => a + j.totals.cost_usd, 0)) : "",
   } : {};
   for (const c of COLUMNS) {

@@ -973,6 +973,11 @@ def test_app_js_board_has_a_merging_column():
     start = js.index("function jobCard(")
     assert "merge queue:" not in js[start:js.index("\n}\n", start)]
     assert "innerHTML" not in js
+    assert "one PR merges at a time" not in js
+    start = js.index("const captions = st ? {")
+    captions = js[start:js.index("} : {};", start)]
+    assert "merging:" not in captions
+    assert all(key in captions for key in ("queue:", "running:", "done:"))
     start = css.index("\n.kanban {")
     assert "repeat(6, minmax(250px, 1fr))" in css[start:css.index("}", start)]
     start = css.index(".kanban.no-done {")
