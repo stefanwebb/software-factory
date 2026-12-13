@@ -101,7 +101,7 @@ class Factory:
         for job in self.store.jobs.values():
             changed = False
             for run in job["runs"]:
-                if run["status"] == "running":
+                if run.get("status") == "running":
                     run["status"], run["ended"], changed = "interrupted", now(), True
             if job["stage"] in RUNNING and not job.get("error"):
                 job["error"] = "Interrupted: the server stopped during this step. Resume to continue."

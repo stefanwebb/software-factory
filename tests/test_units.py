@@ -1060,3 +1060,16 @@ def test_usage_endpoint(sandbox):
     assert recent["since"] and recent["total"]["runs"] == 11
     assert_usage_agrees(recent)
     assert bogus.status_code == 400 and "7d" in bogus.json()["error"]
+
+
+def test_startup_tolerates_run_without_status(sandbox):
+    bare = {"id": "01-intake", "agent": "intake", "kind": "agent"}
+    running = {"id": "02-spec-writer", "agent": "spec-writer", "kind": "agent", "status": "running"}
+    write_job(sandbox.repo, "001-mixed", [dict(bare), running])
+    path = write_job(sandbox.repo, "002-bare", [dict(bare)])
+    before = path.read_bytes()
+    f = sandbox.factory()  # runs startup()
+    runs = f.store.get("001-mixed")["runs"]
+    assert runs[0] == bare
+    assert runs[1]["status"] == "interrupted" and runs[1]["ended"]
+    assert path.read_bytes() == before
