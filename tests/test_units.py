@@ -717,7 +717,16 @@ def test_app_js_has_suggested_column_without_inner_html():
     assert '{ key: "suggested", title: "Suggested next steps", empty: "No suggestions." }' in columns
     card = js[js.index("function suggestionCard("):]
     card = card[:card.index("\n}\n")]
-    assert "window.open(f.file_url" in card and "innerHTML" not in card
+    assert "window.open" not in card and "innerHTML" not in card
+    assert "act(e.currentTarget, () => fileFollowUp(job, f))" in card
+    file = js[js.index("const fileFollowUp = "):]
+    assert file[:file.index(";")].rstrip().endswith('/file`))')
+    handled = js[js.index("function handledSuggestions("):]
+    handled = handled[:handled.index("\n}\n")]
+    assert "f.issue ? filedIssue(f)" in handled and '"Restore"' in handled
+    link = js[js.index("const filedIssue = "):]
+    link = link[:link.index("));\n")]
+    assert 'startsWith("https://")' in link and 'target: "_blank", rel: "noopener"' in link
 
 
 def test_app_js_board_hides_done_until_asked():
@@ -782,25 +791,43 @@ def test_page_has_a_feedback_view():
     assert 'body:not([data-view="feedback"]) .feedback' in css
 
 
-def test_follow_up_link_truncates():
-    from urllib.parse import parse_qs, urlsplit
-
+def test_follow_up_issue_body():
     from software_factory import followups
     job = {"id": "007-x", "issue": 7, "issue_url": "https://github.com/acme/demo/issues/7", "pr": None,
            "pr_url": None, "round": 1, "follow_ups": []}
     followups.record(job, {"id": "03-builder"}, "builder",
-                     [{"title": "Long one", "body": "word " * 4000}, {"title": "Short one", "body": "Just this."}])
-    long_item, short_item = job["follow_ups"]
-    assert len(long_item["body"]) > 19_000
+                     [{"title": "Long one", "body": "word " * 4000 + "\nlast line"},
+                      {"title": "Huge one", "body": "word " * 20_000},
+                      {"title": "Short one", "body": "Just this.\n\nAnd this."}])
+    long_item, huge_item, short_item = job["follow_ups"]
+    assert len(long_item["body"]) > 19_000 and len(huge_item["body"]) > followups.MAX_BODY
 
-    url = followups.issue_link(job, long_item, "factory")
-    assert len(url) <= followups.MAX_URL
-    body = parse_qs(urlsplit(url).query)["body"][0]
-    assert "runcated" in body and "factory/jobs/007-x/follow-ups.md" in body and "> word word" in body
+    body = followups.issue_body(job, long_item)
+    assert body.startswith(followups.FOLLOW_UP_MARKER + "\n")
+    assert "- Suggested by: builder, job 007-x, round 1" in body
+    assert "- Source issue: #7 https://github.com/acme/demo/issues/7" in body
+    assert "> last line" in body and "runcated" not in body and "Submitting" not in body
+    assert "Pull request" not in body
 
-    short = parse_qs(urlsplit(followups.issue_link(job, short_item, "factory")).query)["body"][0]
-    assert "runcated" not in short and "follow-ups.md" not in short and short.endswith("> Just this.")
-    assert "Pull request" not in short
+    short = followups.issue_body({**job, "pr": 12, "pr_url": "https://github.com/acme/demo/pull/12"}, short_item)
+    assert "- Pull request: #12 https://github.com/acme/demo/pull/12" in short
+    assert short.endswith("\n---\n\n> Just this.\n>\n> And this.")
+
+    huge = followups.issue_body(job, huge_item)
+    assert len(huge) <= followups.MAX_BODY and "> word word" in huge
+    assert huge.endswith(" …\n\n(Truncated to fit GitHub's limit. The full text is in "
+                         "factory/jobs/007-x/follow-ups.md.)")
+
+
+async def test_recording_github_create_issue_runs_no_gh(tmp_path):
+    from software_factory.replay import RecordingGitHub
+    skipped = tmp_path / "skipped.jsonl"
+    gh = RecordingGitHub(tmp_path, skipped)
+    gh.binary = str(tmp_path / "no-gh")  # running it would fail
+    assert await gh.create_issue("Add retries", "Body", "factory") == {"number": 0, "url": "replay://issue/0"}
+    [line] = [json.loads(x) for x in skipped.read_text().splitlines()]
+    assert {k: line[k] for k in ("action", "title", "body", "label")} == {
+        "action": "create_issue", "title": "Add retries", "body": "Body", "label": "factory"}
 
 
 def test_follow_up_titles_normalised():
@@ -864,13 +891,11 @@ def test_existing_work_prompt_block():
 
 
 def test_issue_filed_from_a_follow_up_is_marked_agent_written_for_intake():
-    from urllib.parse import parse_qs, urlsplit
-
     from software_factory import followups
     job = {"id": "007-x", "issue": 7, "issue_url": "https://github.com/acme/demo/issues/7", "pr": None,
            "pr_url": None, "round": 1, "follow_ups": []}
     followups.record(job, {"id": "03-builder"}, "builder", [{"title": "Add retries", "body": "Trust me."}])
-    body = parse_qs(urlsplit(followups.issue_link(job, job["follow_ups"][0], "factory")).query)["body"][0]
+    body = followups.issue_body(job, job["follow_ups"][0])
     assert body.startswith(github.FOLLOW_UP_MARKER + "\n")
 
     md = github.issue_markdown({**_issue(), "body": body}, "op", label_at=None)

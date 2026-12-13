@@ -19,6 +19,9 @@ and `ci_stale` (a number) makes that many looks report the previous head. `ci_ba
 commit (base-<n>.txt) on the base branch on `origin` at the first look at each new head, that many times: a
 base that moves while the checks run. `run view <id> --log-failed` prints `ci_log` (default: a line naming
 feature.txt).
+
+`issue create` adds an OPEN issue numbered one past the highest issue or PR number, authored by the state's
+`login`, with a label event for each `--label`, and prints its URL. With `issue_create_fails` set, it fails.
 """
 import fcntl, json, os, subprocess, sys
 from datetime import datetime, timezone
@@ -184,6 +187,19 @@ elif group == "issue":
               "stateReason": i.get("state_reason", "COMPLETED" if i["state"] == "CLOSED" else None),
               "updatedAt": i.get("updated_at", "2026-01-01T00:00:00Z")}
              for i in sorted(state["issues"].values(), key=lambda i: -i["number"])][:int(opt("--limit", "30"))])
+    elif cmd == "create":
+        if state.get("issue_create_fails"):
+            print("fake gh: issue create failed", file=sys.stderr)
+            sys.exit(1)
+        number = 1 + max([int(n) for n in state["issues"]] + [int(n) for n in state["prs"]] + [0])
+        url = f"https://github.com/acme/demo/issues/{number}"
+        state["issues"][str(number)] = {
+            "number": number, "title": opt("--title"), "url": url, "state": "OPEN", "body": body(),
+            "author": {"login": state["login"]}, "labels": opts("--label"), "comments": [],
+            "label_events": [{"label": l, "actor": state["login"], "at": stamp()} for l in opts("--label")]}
+        log(["issue-create", number])
+        save()
+        print(url)
     elif cmd == "list":
         label = opt("--label")
         out([{"number": i["number"], "title": i["title"], "url": i["url"], "author": i["author"], "body": i["body"],
