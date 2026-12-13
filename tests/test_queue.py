@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 from conftest import FAKE_BIN, settle, sh
 from software_factory import config as config_mod
+from software_factory.github import MARKER
 from software_factory.server import create_app
 
 
@@ -445,3 +447,154 @@ async def test_queue_order_is_per_repository(sandbox, tmp_path):
     assert saved_order(f) == [23, 21] and saved_order(other) == [22]
     assert f.snapshot()["queue_order"] == [23, 21] and other.snapshot()["queue_order"] == [22]
     assert numbers(f) == [23, 21, 22] and numbers(other) == [22, 21, 23]
+
+
+# ---- intake puts a job on hold ----------------------------------------------------------------
+
+
+def queue_entry(f, number: int) -> dict:
+    return next(i for i in f.issues if i["number"] == number)
+
+
+def intake_prompts(sandbox) -> list[str]:
+    return [c["prompt"] for c in sandbox.calls() if c["role"] == "intake"]
+
+
+async def held_behind_an_approved_job(sandbox, f) -> tuple[dict, dict]:
+    """Issue 71 is built and approved; issue 70's intake then says WAIT for it. Returns (job 70, job 71)."""
+    sandbox.add_issue(70, "Builds on the groundwork")
+    sandbox.add_issue(71, "The groundwork")
+    sandbox.scenario(intake=[{}, {"decision": "WAIT", "waits_for": [71], "why": "The code is only on #71's branch."},
+                             {}])
+    ground = await f.run_issue(71)
+    await settle(f)
+    assert ground["stage"] == "approved", ground.get("error")
+    await f.refresh_issues()  # the page has the queue, as it would
+    job = await f.run_issue(70)
+    await settle(f)
+    return job, ground
+
+
+async def test_intake_wait_holds_the_job_until_what_it_builds_on_has_merged(sandbox):
+    f = sandbox.factory()
+    job, ground = await held_behind_an_approved_job(sandbox, f)
+
+    # The factory declared the dependency on the issue itself, and nobody was asked anything.
+    assert job["stage"] == "on-hold" and job["error"] is None and job["requires"] == [71]
+    gh = sandbox.gh()
+    assert gh["issues"]["70"]["body"] == "Please add it.\n\nDepends on #71\n"
+    assert gh["issues"]["70"]["labels"] == ["factory"]
+    comment = gh["issues"]["70"]["comments"][-1]["body"]
+    assert "### Factory intake: WAIT" in comment and "- #71" in comment
+    assert "added `Depends on #71` to this issue's description" in comment and "once #71 has merged" in comment
+    assert not Path(job["worktree"]).exists() and [c["role"] for c in sandbox.calls()].count("spec-writer") == 1
+    assert (f.job_dir(job) / "intake.md").read_text().startswith("DECISION: WAIT")
+    # Intake was told which jobs are under way, so it could name the issue to wait for.
+    assert "Unfinished jobs of this factory" not in intake_prompts(sandbox)[0]
+    assert (f'- issue #71 "The groundwork": approved, PR #{ground["pr"]}, branch {ground["branch"]}'
+            in intake_prompts(sandbox)[1])
+
+    # Its issue is in the queue again, held by the dependency like any other declared one.
+    entry = queue_entry(f, 70)
+    assert entry["job"] is None and entry["held"] == job["id"] and entry["requires"] == [71]
+    assert [b["kind"] for b in entry["blocked_by"]] == ["approved"]
+    await f.run_queue()
+    await settle(f)
+    assert job["stage"] == "on-hold" and len(intake_prompts(sandbox)) == 2
+    assert queue_entry(f, 70)["held"] == job["id"] and len(f.store.jobs) == 2
+    assert f.slots_used() == 0
+
+    # Once the groundwork merges, the same job goes back to intake by itself and is built.
+    await f.merge(ground["id"])
+    await settle(f)
+    assert ground["stage"] == "merged", ground.get("error")
+    await f.run_queue()
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+    assert len(f.store.jobs) == 2 and len(intake_prompts(sandbox)) == 3
+    assert (f.job_dir(job) / "intake-1.md").read_text().startswith("DECISION: WAIT")
+    assert "> Depends on #71" in (f.job_dir(job) / "issue.md").read_text()
+    # The factory's own edit of the description isn't an edit that un-approves the issue.
+    assert not any("changed after labelling" in c["body"] for c in sandbox.gh()["issues"]["70"]["comments"])
+    texts = [a["text"] for a in job["activity"]]
+    assert "intake WAIT; on hold until #71 has merged; added `Depends on #71` to the issue" in texts
+    assert "back to intake: what it was waiting for has merged" in texts
+
+
+async def test_run_on_a_held_issue_builds_it_without_waiting(sandbox):
+    f = sandbox.factory()
+    job, ground = await held_behind_an_approved_job(sandbox, f)
+    assert job["stage"] == "on-hold"
+
+    assert (await f.run_issue(70))["id"] == job["id"]
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+    assert ground["stage"] == "approved"
+    assert "The operator started this job without waiting for #71. Don't decide WAIT again" in intake_prompts(sandbox)[2]
+    # The line is already on the issue, so a second hold wouldn't add it twice.
+    assert sandbox.gh()["issues"]["70"]["body"].count("Depends on #71") == 1
+
+
+async def test_held_job_ends_when_its_issue_leaves_the_queue(sandbox):
+    f = sandbox.factory()
+    job, _ = await held_behind_an_approved_job(sandbox, f)
+    sandbox.set_labels(70, [])
+    await f.refresh_issues()
+    assert job["stage"] == "rejected"
+    assert "left the queue" in (f.job_dir(job) / "rejection.md").read_text()
+    assert all(i["number"] != 70 for i in f.issues)
+
+
+async def test_intake_wait_for_work_that_is_not_unmerged_decides_again_then_asks(sandbox):
+    sandbox.add_issue(72, "Thinks it must wait")
+    sandbox.add_issue(73, "Closed long ago", labels=())
+    sandbox.close_issue(73)
+    sandbox.scenario(intake=[{"decision": "WAIT", "waits_for": [73, 999, 72]}, {}])
+    f = sandbox.factory()
+    job = await f.run_issue(72)
+    await settle(f)
+    # A closed issue and a number that isn't an issue can't merge: intake is told so and decides again.
+    assert job["stage"] == "approved", job.get("error")
+    assert "Your last decision was WAIT for #73, #999, but none of that is unmerged work" in intake_prompts(sandbox)[1]
+    gh = sandbox.gh()
+    assert gh["issues"]["72"]["body"] == "Please add it." and "WAIT" not in gh["issues"]["72"]["comments"][0]["body"]
+    assert (f.job_dir(job) / "intake-1.md").read_text().startswith("DECISION: WAIT")
+
+    # An intake that keeps waiting for nothing is the one case that goes to a person.
+    sandbox.add_issue(74, "Waits for ever")
+    sandbox.scenario(intake=[{"decision": "WAIT", "waits_for": [73]}])
+    stuck = await f.run_issue(74)
+    await settle(f)
+    assert stuck["stage"] == "needs-info", stuck.get("error")
+    issue = sandbox.gh()["issues"]["74"]
+    assert "factory:needs-info" in issue["labels"]
+    assert issue["comments"][-1]["body"].startswith(f"{MARKER}\n### Factory intake: NEEDS-INFO\n\nIntake keeps deciding to wait for #73")
+    sandbox.scenario(intake=[{}])
+    await f.answer(stuck["id"], "Build it as it is.")
+    await settle(f)
+    assert stuck["stage"] == "approved", stuck.get("error")
+
+
+async def test_intake_is_told_what_the_base_has_that_its_checkout_lacks(sandbox):
+    scratch = sandbox.repo.parent / "elsewhere"
+    sh(sandbox.repo.parent, "git", "clone", "-q", str(sandbox.origin), str(scratch))
+    (scratch / "landed.txt").write_text("merged on GitHub\n")
+    sh(scratch, "git", "add", "landed.txt")
+    sh(scratch, "git", "-c", "user.name=Other", "-c", "user.email=other@example.com", "-c", "commit.gpgsign=false",
+       "commit", "-q", "-m", "Add the groundwork (#99)")
+    sh(scratch, "git", "push", "-q", "origin", "HEAD:main")
+    sandbox.add_issue(75, "Read with a stale checkout")
+    sandbox.scenario(intake=[{"decision": "REJECT"}])
+    f = sandbox.factory()
+    await f.run_issue(75)
+    await settle(f)
+    prompt = intake_prompts(sandbox)[0]
+    assert "Your working directory is 1 commit behind origin/main" in prompt
+    assert prompt.count("Add the groundwork (#99)") == 1 and not (sandbox.repo / "landed.txt").exists()
+
+    # Up to date, it is told nothing.
+    sh(sandbox.repo, "git", "pull", "-q", "--ff-only", "origin", "main")
+    sandbox.add_issue(76, "Read with a current checkout")
+    await f.run_issue(76)
+    await settle(f)
+    assert "behind origin/main" not in intake_prompts(sandbox)[1]

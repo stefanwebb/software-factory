@@ -15,12 +15,15 @@ from typing import Any
 from .config import Config
 
 RUNNING = ("intake", "spec", "build", "review", "approve", "merging")
-WAITING = ("needs-info", "needs-human", "approved", "cancelled")
+# "on-hold": intake found that the issue builds on another issue's work that isn't merged yet. The job waits,
+# and its issue is back in the queue, held by `Depends on #N`, until that work has merged.
+WAITING = ("needs-info", "on-hold", "needs-human", "approved", "cancelled")
 TERMINAL = ("merged", "rejected")
 
 TRANSITIONS: dict[str, set[str]] = {
-    "intake": {"needs-info", "rejected", "spec"},
+    "intake": {"needs-info", "on-hold", "rejected", "spec"},
     "needs-info": {"intake", "rejected"},
+    "on-hold": {"intake", "rejected"},
     "spec": {"build", "rejected"},
     "build": {"review", "needs-human", "rejected"},
     "review": {"approve", "build", "needs-human", "rejected"},

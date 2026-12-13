@@ -15,12 +15,16 @@ one function, `store.move`, which refuses any move that isn't in the
 stateDiagram-v2
     direction TB
     state "needs-info" as needs_info
+    state "on-hold" as on_hold
     state "needs-human" as needs_human
 
     [*] --> intake
     intake --> spec: ACCEPT
+    intake --> on_hold: WAIT
     intake --> needs_info: NEEDS-INFO
     intake --> rejected: REJECT
+    on_hold --> intake: dependency merged / you press Run
+    on_hold --> rejected: you reject, or the issue leaves the queue
     needs_info --> intake: author replied / you answered
     needs_info --> rejected: you reject
 
@@ -77,9 +81,10 @@ A few more moves aren't drawn, to keep the diagram readable:
     slots, except a `merging` job that is waiting for its turn to merge.
   </Card>
   <Card title="Waiting" icon="hourglass-half">
-    `needs-info` `needs-human` `approved` `cancelled`
+    `needs-info` `on-hold` `needs-human` `approved` `cancelled`
 
-    Waiting on the issue's author or on you. These don't hold a slot.
+    Waiting on the issue's author or on you, except `on-hold`, which waits
+    for another issue's work to merge. These don't hold a slot.
   </Card>
   <Card title="Terminal" icon="flag-checkered">
     `merged` `rejected`
@@ -96,18 +101,23 @@ A few more moves aren't drawn, to keep the diagram readable:
     `issue.md`. That file holds the issue body, your comments, and the issue author's comments posted
     before the `factory` label (and never edited) or in reply to a NEEDS-INFO question, quoted as data. (An issue whose
     body someone else edited after it was labelled isn't picked up until the label is re-applied.)
+    Intake can only read files, so its prompt also lists what the checkout can't show: the factory's
+    unfinished jobs (issue number, title, stage, PR and branch), and, when the checkout is behind
+    `origin/<base>`, up to 20 of the commits merged there that the checkout lacks.
     It decides:
 
-    - **ACCEPT**, possibly as a smaller first slice (`rescoped: true`). It writes the `scope` the spec writer will follow. The orchestrator comments on the issue, creates the worktree on branch `factory/<job>`, and picks reviewers from the risk and surfaces.
-    - **NEEDS-INFO**: asks the author the fewest questions that unblock the work, posts them on the issue and labels it `factory:needs-info`.
+    - **ACCEPT**, possibly as a smaller first slice (`rescoped: true`). It writes the `scope` the spec writer will follow. Where the issue leaves a design or behaviour choice open, intake doesn't ask: it picks the most sensible reading and records each choice in `assumptions` (see [Intake settles open questions itself](#intake-settles-open-questions-itself)). The orchestrator comments on the issue, creates the worktree on branch `factory/<job>`, and picks reviewers from the risk and surfaces.
+    - **WAIT**: the request is fine, but it builds on code that exists only on the branch of another issue's unfinished job. Intake names those issues in `waits_for`, and the job goes to `on-hold` until they have merged (see [On hold](#on-hold-intake-found-a-dependency)).
     - **REJECT**: explains why on the issue and removes the `factory` label.
+    - **NEEDS-INFO**, as a last resort: intake can't tell what is being asked for at all, or the work needs a fact it can't reasonably choose (an account, a credential, which of two unrelated things is meant). It asks the author the fewest questions that unblock the work, posts them on the issue and labels it `factory:needs-info`.
 
     For every decision it rates `risk` (`low` / `medium` / `high`) and flags `surfaces` (`ui`, `security`).
   </Accordion>
   <Accordion title="spec: what exactly are we building?" icon="file-lines">
     The spec writer turns intake's scope into `spec.md`, with sections
     Goal, Requirements, Acceptance criteria, Design, Out of scope and
-    Assumptions, plus a PR title under 70 characters. Then round 1 starts.
+    Assumptions, plus a PR title under 70 characters. It writes the spec to
+    the assumptions intake recorded and doesn't reopen them. Then round 1 starts.
   </Accordion>
   <Accordion title="build: implement and commit" icon="hammer">
     Before the builder starts a round (the first one, one for reviewers'
@@ -156,7 +166,9 @@ A few more moves aren't drawn, to keep the diagram readable:
     acceptance criterion itself. It **ESCALATEs** anything touching money,
     auth or permissions, CI or deployment, data migrations, email,
     production data or new dependencies, or anything resting on a product
-    decision. Otherwise it **APPROVEs**.
+    decision that nobody settled. Otherwise it **APPROVEs**. It doesn't
+    escalate over an assumption intake recorded: it names those in its
+    summary, so you see what was chosen.
 
     The approver doesn't wait for the pull request's checks and doesn't
     require them: the merge step does that. It is also told not to escalate
@@ -202,9 +214,9 @@ job has merged, even if it arrived first. The queue doesn't normally start
 such an issue before #N is merged, so this matters for an issue you started
 with **Run**, which ignores dependencies.
 
-If #N's job isn't on its way to merging (it is waiting on a person in
-`needs-info`, `needs-human`, `approved` or `cancelled`, or it stopped with an
-error), the dependent job is set aside instead of holding its place: it goes
+If #N's job isn't on its way to merging (it is in a waiting stage,
+`needs-info`, `on-hold`, `needs-human`, `approved` or `cancelled`, or it
+stopped with an error), the dependent job is set aside instead of holding its place: it goes
 to `approved`, its PR is marked ready, its issue is labelled
 `factory:approved`, and a `### Factory: waiting to merge` comment on the PR
 says which issue it waits for. On the board it waits in the **Merging** column
@@ -336,7 +348,8 @@ runs across pull requests.
 issues, restarts any running jobs that aren't active, and starts new jobs
 until `concurrency` jobs are running. Each time a job stops, it refills. It
 also notices when an issue's author has replied to a `needs-info` question,
-and sends that job back to intake. Like **Refresh queue**, it checks each
+and sends that job back to intake, and it does the same for an `on-hold` job
+once everything its issue depends on has merged. Like **Refresh queue**, it checks each
 `needs-human` or `approved` job's PR for new feedback from you and starts a
 round for it, and ends jobs whose PR was merged or closed on GitHub. A job
 that stopped with an error isn't retried during the same drain.
@@ -397,7 +410,8 @@ slot, so unrelated issues still start. It keeps waiting when #N:
 - is open but not labelled `factory`;
 - can't be read from GitHub.
 
-A `needs-info` job whose issue is blocked isn't sent back to intake either.
+A `needs-info` job whose issue is blocked isn't sent back to intake either,
+and an `on-hold` job goes back only once nothing blocks its issue.
 The queue is shown in start order: prerequisites first, then lowest issue
 number, which is plain issue-number order when nothing declares a
 dependency. If issues require each other in a cycle, the factory shows a
@@ -406,6 +420,76 @@ notice once, ignores those declarations, and runs them in issue-number order.
 When a dependency is merged on GitHub, the waiting issue starts on the next
 **Run queue** or watch check. **Run** on a single issue ignores dependencies:
 the UI asks you to confirm first.
+
+### On hold: intake found a dependency
+
+You don't have to declare every dependency yourself. When intake sees that an
+issue builds on code that isn't on the base yet, because it exists only on the
+branch of another issue's unfinished job, it decides **WAIT** and names those
+issues. It doesn't ask you or the author anything. The orchestrator then:
+
+1. adds a `Depends on #N` line to the end of the issue's description, unless
+   it already declares that dependency. The edit is made with your `gh`
+   account, so it doesn't count as a change after labelling;
+2. posts a `### Factory intake: WAIT` comment on the issue with intake's
+   summary and reasons, and what the job waits for;
+3. records the issues in the job's `requires` and moves the job to `on-hold`.
+
+An `on-hold` job holds no slot and isn't waiting on a person. Its issue shows
+in the board's **Queue** column again, with the usual `blocked by #N` chips
+and the line "On hold: intake found it builds on work that isn't merged yet."
+From there the rules above apply: when everything the issue depends on has
+merged, the next **Run queue**, watch check or freed slot sends the **same
+job** back to intake, and it carries on. The WAIT decision is kept as
+`intake-<k>.md`.
+
+To build it sooner, press **Run** on the issue (the UI asks you to confirm,
+as for any blocked issue), or **Run now, without waiting** in the job view.
+Intake runs again at once and is told not to decide WAIT again, but to judge
+the issue against the code that is on the base now. If the issue is closed or
+loses the `factory` label while its job is on hold, the next queue refresh
+ends the job as `rejected`.
+
+Only work that can still merge is waited for: an open issue in the queue,
+whether or not its job has started, or an open issue that isn't labelled
+`factory`. The factory doesn't build the second kind, so the held issue waits
+until you label that issue too, close it with a merged pull request of your
+own, or press **Run** on the held issue. A dependency whose job is later
+rejected keeps blocking in the same way.
+
+If nothing intake names can still merge (each is already merged, closed or
+rejected, or isn't an issue at all, such as a pull request's number), the job
+isn't put on hold. When that was the job's first WAIT, nothing is posted:
+intake is told so and decides again. Any later WAIT that names nothing to
+wait for, and any WAIT after the third for the same job, is the one case
+where the factory writes a question itself instead of going round again: the job goes to `needs-info` with a
+comment asking what the issue should wait for, or whether to build it as it
+is. Reply on the issue, or **Answer** in the UI, and the job carries on.
+
+### Intake settles open questions itself
+
+A question stops a job until a person comes back to it. That wait usually
+costs more than a choice that turns out wrong, because everything the factory
+builds is reviewed and can be changed or reverted after it merges. So when an
+issue leaves a design or behaviour choice open, intake chooses:
+
+- It takes the reading that the code and the rest of the issue make most
+  sensible. Between two reasonable options it prefers the safer, smaller one
+  that is easier to undo and matches how the project already does similar
+  things.
+- It records each choice in `assumptions`, one line each: the question it
+  would have asked, the answer it chose, and why. They appear in `intake.md`
+  under `## Assumptions` and in the ACCEPT comment on the issue.
+- An assumption picks between readings of what was asked. It never adds work
+  the issue didn't ask for.
+
+The spec writer writes the spec to these assumptions, and the approver
+doesn't escalate over one. You can overrule an assumption with feedback: see
+[Human in the loop](/guides/human-in-the-loop#overruling-an-assumption).
+
+For an [agent-written issue](/security/overview#trust-boundaries) intake
+doesn't ask either. Where such an issue is vague, intake takes the narrowest
+reading that is still worth building and records it, or rejects the issue.
 
 ## Restarts and failures
 

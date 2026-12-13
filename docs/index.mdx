@@ -73,7 +73,7 @@ write code and judge. You watch every session stream live in your browser.
 
 <Steps>
   <Step title="Intake" icon="door-open">
-    Reads the issue and the code, then accepts it (possibly as a smaller first slice), asks the author a question, or rejects it. It rates risk and flags UI or security surfaces, and that choice picks the reviewers.
+    Reads the issue and the code, then accepts it (possibly as a smaller first slice) or rejects it. Where the issue leaves a choice open, it makes the choice and records it as an assumption you can overrule; it asks the author only as a last resort. If the issue builds on another issue's work that isn't merged yet, it puts the job on hold until that work has merged. It rates risk and flags UI or security surfaces, and that choice picks the reviewers.
   </Step>
   <Step title="Spec" icon="file-lines">
     Writes `spec.md`: goal, requirements, acceptance criteria, design, out of scope, assumptions.

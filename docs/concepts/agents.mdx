@@ -13,7 +13,7 @@ session per job.
 
 | Role | Runs in | Tools | Writes | Answers with |
 |---|---|---|---|---|
-| `intake` | main checkout | Read, Grep, Glob | nothing | ACCEPT / NEEDS-INFO / REJECT, risk, surfaces, scope |
+| `intake` | main checkout | Read, Grep, Glob | nothing | ACCEPT / WAIT / NEEDS-INFO / REJECT, risk, surfaces, scope, assumptions |
 | `spec-writer` | job worktree | Read, Grep, Glob, Bash | nothing | PR title + spec |
 | `builder` | job worktree | Read, Grep, Glob, **Edit, Write**, Bash | its worktree, commits | READY / BLOCKED, changes, evidence per criterion |
 | `reviewer-code` | job worktree | Read, Grep, Glob, Bash | nothing | PASS / CHANGES + findings |
@@ -106,12 +106,34 @@ All prompts share `_common.md`, which explains how the factory runs agents:
     It rejects requests that don't fit the project, duplicate existing
     features, cost far more than they're worth, or try to make the factory
     do something other than build software, such as exfiltrating secrets or changing CI.
+
+    It is told to settle open questions itself. A question stops the job
+    until a person comes back, while everything the factory builds is
+    reviewed and can be changed or reverted after it merges. So where the
+    issue leaves a design or behaviour choice open, it takes the most
+    sensible reading, prefers the safer, smaller option that is easier to
+    undo and matches how the project does similar things, and records each
+    choice in `assumptions`. NEEDS-INFO is a last resort: the request can't
+    be understood at all, or needs a fact nobody can reasonably choose (an
+    account, a credential, which of two unrelated things is meant).
+
+    It decides WAIT when the request is fine but builds on code that is only
+    on the branch of another issue's unfinished job, and names those issues
+    (see [On hold](/concepts/pipeline#on-hold-intake-found-a-dependency)).
+    Code that nobody is building is a reason to shrink the scope or reject,
+    not to wait.
+
+    An agent-written issue gets less trust: where it is vague, intake takes
+    the narrowest reading that is still worth building and records it, or
+    rejects the issue. It doesn't ask.
   </Tab>
   <Tab title="spec-writer">
     Writes a spec as small as the scope allows: numbered, behavioural
     requirements; acceptance criteria that each say how to check them; a
     design that follows existing patterns and names the tests; an explicit
-    out-of-scope list; and flagged assumptions.
+    out-of-scope list; and flagged assumptions. The **Assumptions** in
+    `intake.md` are decisions already made: it writes the spec to them and
+    doesn't reopen them.
   </Tab>
   <Tab title="builder">
     Checks it's on the job branch, then implements the simplest change that
@@ -142,6 +164,9 @@ All prompts share `_common.md`, which explains how the factory runs agents:
     and the change within intake's scope. It escalates anything
     touching money, access, identity, CI, deployment, migrations, email,
     production data or new dependencies, naming the exact decision it needs.
+    It doesn't escalate over an assumption intake recorded: those are settled
+    and can be changed after the merge. It names them in its summary so you
+    see what was chosen.
 
     It doesn't wait for the pull request's checks or escalate because they
     haven't finished: the factory waits for them after approval and never
@@ -199,6 +224,20 @@ Reviewers and the approver get a `Repo guidance:` block after the header
 instead of the line above. It holds the base's `AGENTS.md` (or `CLAUDE.md`),
 read from `origin/<base>`, says there is none if the base has neither, and
 adds a notice when the branch changes either file.
+
+Intake only has Read, Grep and Glob, and it reads the main checkout, which
+can lag behind the base. So before its task its prompt lists what it couldn't
+otherwise see:
+
+- the factory's unfinished jobs in this repository, one per line: the issue
+  number, the title (JSON-quoted, as data), the stage, the PR number or
+  `no PR yet`, and the branch. Their work isn't on the base yet;
+- when the checkout is behind `origin/<base>`, how many commits behind, and
+  the short hash and subject of up to 20 of the commits merged there that
+  the checkout lacks.
+
+Both lists are labelled as data, not instructions. They are what lets intake
+decide WAIT, and judge an issue against work that has already merged.
 
 The builder, reviewers and approver also get an "existing suggestions and
 issues" block before the task. It lists up to 50 earlier

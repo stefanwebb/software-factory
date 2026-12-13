@@ -657,11 +657,11 @@ def test_app_js_merging_column():
     node = shutil.which("node")
     if node is None:
         pytest.skip("Node isn't installed")
-    code = _app_js_declarations("RUNNING", "WAITING", "holdsSlot", "stopped", "setAside", "bucket", "needsYou",
+    code = _app_js_declarations("RUNNING", "WAITING", "holdsSlot", "stopped", "onHold", "setAside", "bucket", "needsYou",
                                 "mergeOrder", "ordinal", "mergeStatus")
     buckets = [{"stage": "merging"}, {"stage": "approved", "merge_after": 5}, {"stage": "approved"},
                {"stage": "merging", "error": "x"}, {"stage": "needs-human"}, {"stage": "cancelled"},
-               {"stage": "merged"}, {"stage": "build"}]
+               {"stage": "merged"}, {"stage": "build"}, {"stage": "on-hold"}]
     line = [{"id": "002-b", "stage": "merging", "merge_position": 2},
             {"id": "001-a", "stage": "approved", "merge_after": 5, "merge_position": None},
             {"id": "004-d", "stage": "merging", "merge_position": 0, "merge_phase": "checks"},
@@ -674,7 +674,8 @@ def test_app_js_merging_column():
                 {"stage": "approved", "merge_after": 5}, {"stage": "merging"}, {"stage": "build"}]
     parity = [{"stage": "needs-info"}, {"stage": "needs-human"}, {"stage": "approved", "pr": 7},
               {"stage": "build", "error": "boom"}, {"stage": "cancelled"}, {"stage": "build"},
-              {"stage": "approved", "pr": 7, "merge_after": 3}, {"stage": "merging", "merge_position": 1}]
+              {"stage": "approved", "pr": 7, "merge_after": 3}, {"stage": "merging", "merge_position": 1},
+              {"stage": "on-hold"}]
     script = (code + "console.log(JSON.stringify({"
               f"buckets: {json.dumps(buckets)}.map(bucket),"
               f"order: {json.dumps(line)}.sort(mergeOrder).map((j) => j.id),"
@@ -684,7 +685,8 @@ def test_app_js_merging_column():
               f"needs: {json.dumps(parity)}.map(needsYou),"
               "}));")
     out = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
-    assert out["buckets"] == ["merging", "merging", "waiting", "waiting", "waiting", "waiting", "done", "running"]
+    assert out["buckets"] == ["merging", "merging", "waiting", "waiting", "waiting", "waiting", "done", "running",
+                              "held"]  # a held job shows as its issue in the Queue, not as a card
     assert out["order"] == ["004-d", "003-c", "002-b", "001-a"]
     assert out["statuses"] == [
         {"tone": "info", "text": "Merging now · waiting for the checks"},
@@ -1053,7 +1055,7 @@ def test_pipeline_endpoint_non_default_routing(sandbox):
     edges = {(e["from"], e["to"]): e for e in data["edges"]}
     assert [s["id"] for s in data["steps"]] == [
         "queue", "intake", "spec", "build", "reviewer-code", "reviewer-security", "reviewer-ux", "reviewer-ui",
-        "approve", "approved", "merging", "merged", "needs-info", "needs-human", "rejected"]
+        "approve", "approved", "merging", "merged", "needs-info", "on-hold", "needs-human", "rejected"]
     assert steps["reviewer-code"]["by_risk"] == [{"risks": ["low"], "model": "haiku"},
                                                 {"risks": ["medium", "high"], "model": "sonnet"}]
     assert steps["reviewer-security"]["by_risk"] == [{"risks": ["high"], "model": "opus"}]
@@ -1752,3 +1754,43 @@ def test_demo_server_script_explains_itself():
     script = Path(__file__).parent.parent / "scripts" / "demo_server.py"
     res = subprocess.run([sys.executable, str(script), "--help"], capture_output=True, text=True, timeout=60)
     assert res.returncode == 0 and "--port" in res.stdout and "--empty" in res.stdout
+
+
+def test_intake_may_wait_or_assume_and_asks_only_as_a_last_resort(sandbox):
+    from software_factory import notify
+    from software_factory.store import WAITING
+    # the stage a WAIT leads to
+    assert "on-hold" in TRANSITIONS["intake"] and TRANSITIONS["on-hold"] == {"intake", "rejected"}
+    assert "on-hold" in WAITING and "on-hold" not in RUNNING
+    job = make_job(stage="intake")
+    move(job, "on-hold")
+    assert job["ended"] and notify.needs_you(job) is None  # it waits, but not for a person
+    move(job, "intake")
+    # the schema and what intake.md says
+    schema = roles.schema_for("intake")
+    assert schema["properties"]["decision"]["enum"] == ["ACCEPT", "WAIT", "NEEDS-INFO", "REJECT"]
+    assert {"assumptions", "waits_for"} <= set(schema["required"])
+    base = {"risk": "low", "surfaces": [], "rescoped": False, "summary": ["s"], "scope": "Do it.", "why": "w",
+            "questions": []}
+    waited = roles.intake_md({**base, "decision": "WAIT", "waits_for": [96, 97], "assumptions": []})
+    assert waited.startswith("DECISION: WAIT\n") and "## Waits for\n- #96\n- #97\n" in waited and "## Scope" not in waited
+    plain = roles.intake_md({**base, "decision": "ACCEPT"})  # an output from before these fields existed
+    assert "## Assumptions" not in plain and "## Waits for" not in plain
+    # the prompts carry the policy
+    cfg = sandbox.factory().config
+    intake = roles.prompt_text(cfg, "intake")
+    assert "- **WAIT**" in intake and "## Settle open questions yourself" in intake
+    assert "- **NEEDS-INFO** only as a last resort" in intake and "ask with NEEDS-INFO" not in intake
+    assert "**Assumptions**" in roles.prompt_text(cfg, "spec-writer")
+    assert "Don't escalate over one" in roles.prompt_text(cfg, "approver")
+
+
+def test_app_js_shows_a_held_job_as_its_issue_in_the_queue():
+    from importlib import resources
+    js = resources.files("software_factory").joinpath("static/app.js").read_text()
+    assert 'const onHold = (job) => job.stage === "on-hold";' in js
+    assert 'if (onHold(job)) return "held";' in js  # not a card in Running or Waiting on you
+    assert "filter((job) => !onHold(job)).map((job) => job.issue)" in js  # so its issue counts as queued
+    card = js[js.index("function issueCard("):js.index("// ---- queue order ----")]
+    assert "issue.held ?" in card and "Intake's decision" in card
+    assert 'btn("Run now, without waiting", "resume", "primary")' in js

@@ -16,9 +16,11 @@ every session stream live in the browser.
 issues labelled `factory`
         │
         ▼
-intake ─────── NEEDS-INFO → asks the author on the issue, waits for a reply
+intake ─────── WAIT       → builds on unmerged work: on hold until that has merged
+        │      NEEDS-INFO → last resort: asks the author on the issue, waits for a reply
         │      REJECT     → says why on the issue, removes the label
-        ▼ ACCEPT, maybe rescoped; rates risk + surfaces → picks reviewers
+        ▼ ACCEPT, maybe rescoped; settles open questions itself and records them as
+        │ assumptions; rates risk + surfaces → picks reviewers
 spec-writer → spec.md
         ▼
 builder → commits in .worktrees/<job>; the orchestrator pushes and opens a draft PR
@@ -101,6 +103,14 @@ factory token                                     save the agents' login token (
 - **Actions** appear when a job waits on you: answer intake's questions,
   send feedback to the builder for another round, reject the job, or
   cancel/resume a running one.
+
+Intake is built not to wait for you. Where an issue leaves a choice open, it
+picks the safer, smaller reading and records it as an assumption in
+`intake.md` and on the issue; overrule one with feedback on the job or its
+PR. When an issue builds on another issue's unmerged work, intake puts the
+job on hold: the factory adds `Depends on #N` to the issue, shows it in the
+queue again, and restarts the job once #N has merged. **Run** on the issue
+starts it without waiting.
 
 You approve by merging. Press **Merge PR** on an approved job and the factory
 puts it in the merge queue: one PR at a time, it merges the latest base into

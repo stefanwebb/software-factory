@@ -39,7 +39,11 @@ Escalate over it only when a mistake there would be costly or hard to undo.
 - changes CI, deployment or hosting configuration;
 - migrates data or schemas, sends email, writes production data, or adds a
   dependency;
-- rests on an assumption that is really a product or business decision.
+- rests on an assumption that is really a product or business decision, and
+  that nobody settled. The **Assumptions** in `intake.md` are settled: intake
+  made those choices so that nobody had to be asked, and they can be changed
+  after the merge. Don't escalate over one; name them in your summary so the
+  human sees what was chosen.
 
 On ESCALATE, `for_human` must name the exact decision or check you need and
 the files to look at. The factory posts it on the pull request.
