@@ -41,8 +41,7 @@ flowchart LR
     subgraph top["Top bar"]
         stats["Slots · waiting · tokens · spend"]
         bell["Notifications (bell)"]
-        rq["Refresh queue (icon)"]
-        run["Run queue (icon)"]
+        auto["Auto-refresh (toggle)"]
     end
     subgraph sub["Under it"]
         repos["Repositories"]
@@ -111,18 +110,21 @@ Back button all return there. The logo always goes to the board.
 ### Top bar
 
 - **Stats**: slots in use against `concurrency`, jobs waiting on you (highlighted when there are any; jobs in
-  **Merging**, set-aside ones included, don't count), and total tokens and API-equivalent spend. In
-  [watch mode](/reference/configuration#watch) a further stat shows the interval and the local time of the last
-  successful queue check (`every 60s · watching · checked 14:02:31`). A failed check shows as a notice instead.
+  **Merging**, set-aside ones included, don't count), and total tokens and API-equivalent spend. While
+  **Auto-refresh** is on, a further stat shows the interval and the local time of the last successful queue check
+  (`every 60s · checked 14:02:31`, or `waiting for first check`). A failed check shows as a notice instead.
 - **Notifications** (bell icon): turns [desktop notifications](#notifications) on or off. It shows a plain bell when
   they are on and a struck-through bell when they are off; when the browser blocks them it is greyed out with a dashed border.
-- **Refresh queue** (circular-arrow icon): re-reads open issues labelled `factory`. It also detects PRs merged on GitHub and marks their jobs merged,
-  rejects jobs whose PR was closed without merging, and starts a round for new feedback you left on a waiting job's PR.
-  The page does this by itself each time you open or reload it; the button does it again on demand. A refresh never
-  starts a queued issue.
 - **Settings** (gear icon): opens the machine's [Settings](#settings) (`#/settings`): its repositories and its server settings.
-- **Run queue** (play icon): drains the queue, keeping `concurrency` jobs running until nothing is left to start. While
-  the queue drains, the play icon turns into a slowly spinning arc (still, if your system asks for reduced motion).
+- **Auto-refresh** (circular-arrows icon, struck through when off): turns the shown repository's auto-refresh on or
+  off. While it is on, the factory checks the queue at once, then on a timer
+  ([`[watch] interval`](/reference/configuration#watch), or 60 seconds) and right after a job frees a slot. A check
+  re-reads open issues labelled `factory`, marks jobs whose PR was merged on GitHub merged, rejects jobs whose PR was
+  closed without merging, starts a round for new feedback you left on a waiting job's PR, and starts queued issues up
+  to `concurrency`. It never restarts a job that stopped with an error: **Resume** does that. While it is off, no
+  queued issue starts unless you press **Run** on it; jobs already under way always run to their end. The state is
+  saved per repository, survives a server restart, and every open window shows it. Each time you open or reload the
+  page it re-reads the queue once, without starting anything.
 
 The icon buttons name themselves in a tooltip when you hover them.
 
@@ -174,7 +176,7 @@ A queue card whose issue [depends on another](/concepts/pipeline#dependencies-be
 that isn't merged yet shows a chip for each one: `blocked by #N`, or
 `waiting for you to merge #N` when #N is approved and only needs your merge.
 Hover a chip to see why it blocks, or click or tap it to show the reason in a
-notice. **Run queue** skips these cards. Their **Run** button still works,
+notice. Auto-refresh skips these cards. Their **Run** button still works,
 but first asks you to confirm, naming the blockers (for example `#30 is blocked by #31 (waiting for #31 to be merged).
 Run it anyway?`).
 
@@ -190,8 +192,7 @@ once, after the same confirmation, and intake is told not to wait again.
 
 #### Reordering the queue
 
-The Queue column's order is the order **Run queue**, watch checks and freed
-slots start issues in. To change it:
+The Queue column's order is the order Auto-refresh's checks start issues in. To change it:
 
 - **Drag** a card by its handle (`⠿`, left of the issue number) with the
   mouse, a finger or a pen. The card lifts and a line shows where it will land.
@@ -210,7 +211,7 @@ New issues join the end of a saved order, in default order, and an issue leaves
 the order when it gets a job or leaves the queue.
 
 You can put a card above an issue it depends on. It keeps its place but
-waits there, with its `blocked by #N` chips saying why, and a drain starts the
+waits there, with its `blocked by #N` chips saying why, and a check starts the
 next unblocked card instead. While any queued issue is blocked, the column's
 caption says `blocked issues wait their turn`. The job view's side list and
 the graph show the same order but can't be reordered.
@@ -433,7 +434,7 @@ intake at once, and **Reject…**.
 **Merge PR** asks you to confirm, then sends the job to the merge step: the factory merges the base into the
 branch, waits for the PR's checks, has the merger agent fix a conflict or a failing check, then merges.
 It is refused, with a notice naming who wrote what and when, while the PR has feedback from you that no
-round has used yet; the next **Refresh queue** starts a round for it.
+round has used yet; the next queue read (a page reload, or Auto-refresh's next check) starts a round for it.
 
 <Tabs>
   <Tab title="Live">

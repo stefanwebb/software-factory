@@ -31,7 +31,7 @@ flowchart LR
         ca(["cancelled<br/>you stopped it"])
     end
     ni -->|Answer| intake[intake reruns]
-    ni -.->|author replies on GitHub,<br/>then Run queue| intake
+    ni -.->|author replies on GitHub,<br/>then Auto-refresh checks| intake
     oh -.->|what it depends on merges,<br/>or you press Run| intake
     nh -->|Feedback| build[new build round,<br/>fresh round budget]
     ap -->|Feedback| build
@@ -64,7 +64,7 @@ flowchart LR
     reads that to see what it asked.
 
     You don't have to use the UI. If the issue's author replies on GitHub,
-    the next **Run queue** notices the reply and sends the job back to intake.
+    Auto-refresh's next check notices the reply and sends the job back to intake.
 
     One question is written by the factory, not by intake: "Intake keeps
     deciding to wait for …". It appears when intake has put the same job on
@@ -88,8 +88,8 @@ flowchart LR
     `needs-human` and from `approved`, if you want changes before merging.
 
     You can also give feedback on the PR on GitHub: a conversation comment, a
-    submitted review, or inline review comments. On the next **Refresh queue**
-    or **Run queue**, everything you wrote that no round has used yet is quoted
+    submitted review, or inline review comments. On the next queue read (a page
+    reload, or Auto-refresh's next check), everything you wrote that no round has used yet is quoted
     into one `feedback-<k>.md` and starts the same kind of round. "Yet" is
     measured in GitHub's time from the job's `feedback_since`: when the PR was
     opened, then the newest item the last PR feedback round used, or the
@@ -194,8 +194,8 @@ The factory:
   merged yet." The **Intake's decision** link opens the job.
 
 You don't need to do anything. When everything the issue depends on has
-merged, the next **Run queue**, watch check or freed slot sends the same job
-back to intake, and it carries on from there. No notification is sent for an
+merged, Auto-refresh's next check (on its timer, or when a job frees a slot)
+sends the same job back to intake, and it carries on from there. No notification is sent for an
 on-hold job, because it isn't waiting on you.
 
 What you can do:
