@@ -337,7 +337,7 @@ const COLUMNS = [
   { key: "running", title: "Running", empty: "Nothing running." },
   { key: "merging", title: "Merging", empty: "Nothing merging." },
   { key: "waiting", title: "Waiting on you", empty: "Nothing needs you." },
-  { key: "suggested", title: "Suggested next steps", empty: "No suggestions." },
+  { key: "suggested", title: "Next steps", empty: "No suggestions." },
   { key: "done", title: "Done", empty: "Nothing finished yet." },
 ];
 
@@ -666,7 +666,7 @@ function queueEmpty() {
   return S.queueLoad === "failed" ? "Couldn't load issues. Press Refresh queue to try again." : "Loading issues from GitHub…";
 }
 
-// ---- suggested next steps ----
+// ---- next steps ----
 
 // A <details> whose open state survives re-rendering the board.
 function keptDetails(key, attrs, ...children) {

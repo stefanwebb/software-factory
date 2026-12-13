@@ -53,7 +53,7 @@ flowchart LR
         running["Running"]
         merging["Merging"]
         waiting["Waiting on you"]
-        suggested["Suggested next steps"]
+        suggested["Next steps"]
         done["Done (collapsed to a strip until opened)"]
         queue --- running --- merging --- waiting --- suggested --- done
     end
@@ -149,7 +149,7 @@ keep a minimum width: in a narrow window the board scrolls sideways, and on a ph
 | **Running** | Jobs an agent is working on. The caption shows slots in use: the merging job holds one too, a job waiting for its turn to merge holds none. |
 | **Merging** | Jobs at the merge step, in merge order: the one merging now first, then those waiting for their turn, then approved jobs set aside until another issue merges. One PR merges at a time. |
 | **Waiting on you** | `needs-info`, `needs-human`, `approved` and `cancelled` jobs, and jobs that stopped with an error and need **Resume**, including a stopped merge. An approved job set aside until another issue merges is in **Merging** instead. |
-| **Suggested next steps** | Open follow-ups that agents suggested, across all jobs, newest first. |
+| **Next steps** | Open follow-ups that agents suggested, across all jobs, newest first. |
 | **Done** | Only when opened: the last 30 merged or rejected jobs, newest first, with their total spend. |
 
 A job's card shows its issue number, a link to its PR, the stage, the title,
@@ -215,8 +215,8 @@ next unblocked card instead. While any queued issue is blocked, the column's
 caption says `blocked issues wait their turn`. The job view's side list and
 the graph show the same order but can't be reordered.
 
-A **Suggested next steps** card is work the builder, a reviewer or the
-approver noticed but that isn't part of its job (see
+A **Next steps** card is a follow-up that the builder, a reviewer or the
+approver suggested: work it noticed that isn't part of its job (see
 [follow-ups](/reference/agent-outputs#follow-ups)). It shows the title, the
 agent's role and a link to the job it came from; **Details** expands the
 agent's text. Three buttons act on it:
