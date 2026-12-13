@@ -39,6 +39,7 @@ away; `factory remove` takes it off.
 ```mermaid title="The page"
 flowchart LR
     subgraph top["Top bar"]
+        basepill["main failing (only while the base branch's checks fail)"]
         stats["Tokens · spend"]
         bell["Notifications (bell)"]
         auto["Auto-refresh (toggle)"]
@@ -109,6 +110,12 @@ Back button all return there. The logo always goes to the board.
 
 ### Top bar
 
+- **Base branch pill**: next to the logo, shown only while the shown repository's base branch has failing checks of
+  its own, for example `main failing: CI / tests`. With more than one failure it adds a count (`+2`), and while the
+  base's other checks are still running it adds `· running`. When the last read of the base's checks failed, it shows
+  the failures from the read before in a muted pill: `main: CI / tests failed · stale`. It links to the first failed
+  check, and its tooltip lists them all. It updates by itself, stays in a narrow window, and goes away once nothing
+  on the base fails. While it shows, merges wait for the base and PRs may fail because of it, not their own changes.
 - **Stats**: total tokens and API-equivalent spend. While **Auto-refresh** is on, a further stat shows the interval
   and the local time of the last successful queue check (`every 60s · checked 14:02:31`, or `waiting for first check`).
   With quick checks for new issues on ([`[watch] issues_interval`](/reference/configuration#watch)), it shows both
@@ -593,7 +600,8 @@ is another port. Notification permission follows the same rule.
 The page works on a phone, held upright or turned sideways. Nothing about what it shows or does changes; the
 layout does:
 
-- The top bar keeps to one row: the logo, the connection dot, and the icon buttons.
+- The top bar keeps to one row: the logo, the connection dot, and the icon buttons. While the base branch is
+  failing, a shortened pill (`main failing`) sits by the logo; tap it to open the first failed check.
 - The repositories take one row and the views the next. Each row scrolls sideways and keeps the current one in sight.
 - The board shows one column at a time, with the edge of the next one showing: swipe sideways to move between them.
 - The job view leaves out the list of other jobs and keeps only the back link. Its runs sit in a strip above a
