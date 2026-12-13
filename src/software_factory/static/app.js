@@ -200,6 +200,7 @@ function showRepo(name) {
 
 // The switcher under the top bar, and everything that counts what is waiting across repositories.
 function renderRepos() {
+  const selected = S.view === "settings" ? null : S.repo;  // Settings is the machine's: no repository tab is the current page
   let total = 0;
   $("subbar").hidden = !S.order.length;
   fill($("repos"), S.order.map((name) => {
@@ -207,10 +208,10 @@ function renderRepos() {
     const n = waitingIn(r);
     total += n;
     return h("a", {
-        class: `repo-tab${name === S.repo ? " active" : ""}${r.error ? " broken" : ""}`,
+        class: `repo-tab${name === selected ? " active" : ""}${r.error ? " broken" : ""}`,
         href: here(frontRest(), name),
         title: r.error ? `${r.path}\n${r.error}` : r.path,
-        "aria-current": name === S.repo ? "page" : null,
+        "aria-current": name === selected ? "page" : null,
       },
       name,
       n ? h("span", { class: "badge", title: `${n} waiting on you` }, n) : null,
@@ -758,7 +759,7 @@ const savedView = () => (isFront(recall("factory.view")) ? recall("factory.view"
 const NAMED_VIEWS = [...Object.keys(FRONT_VIEWS).filter((v) => FRONT_VIEWS[v].rest), "denials"].join("|");
 
 function route() {
-  if (location.hash === "#/settings") {  // the machine's, not a repository's: no redirect, and the tabs stay as they are
+  if (location.hash === "#/settings") {  // the machine's, not a repository's: no redirect, and the tabs stay but none is selected
     const opening = S.view !== "settings";
     S.view = document.body.dataset.view = "settings";
     renderRepos();
