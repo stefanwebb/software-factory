@@ -1422,7 +1422,7 @@ const jobFileLink = (job, path, label) => h("a", {
   href: repoPath(`/jobs/${encodeURIComponent(job)}/files/${path.split("/").map(encodeURIComponent).join("/")}`),
   target: "_blank", rel: "noopener" }, label);
 
-// What stands between a change and a merge, and how the gate has gone; fetched each time the view opens.
+// What stands between a change and a merge, and how the gate and reviews have gone; fetched each time the view opens.
 async function renderTests() {
   const el = $("tests");
   fill(el, h("div", { class: "empty" }, "Loading…"));
@@ -1437,7 +1437,9 @@ async function renderTests() {
     return;
   }
   if (document.body.dataset.view !== "tests" || S.repo !== repo) return;  // another view or repository since
-  const { checks, paths, reviewers, merge, history, summary } = data;
+  const { checks, paths, reviewers, merge, history, summary, reviews } = data;
+  const showInvalid = reviews.some((r) => r.invalid > 0);
+  const reviewCols = ["reviewer", "reviews", "passed", "changes", ...(showInvalid ? ["invalid"] : [])];
   const jobLink = (j) => h("a", { href: here(`/job/${encodeURIComponent(j.job)}`) }, j.job);
   const reviewerRows = (part) => part.error ? [h("tr", {}, h("td", { colspan: 2 }, part.error))]
     : part.entries.map((e) => h("tr", {}, h("th", {}, e.name),
@@ -1488,7 +1490,17 @@ async function renderTests() {
         h("td", { class: "n" }, e.seconds === null ? "—" : e.seconds),
         h("td", {}, jobFileLink(e.job, e.md, e.md.split("/").pop()),
           e.log ? [" ", jobFileLink(e.job, e.log, e.log.split("/").pop())] : null)))))
-      : h("div", { class: "empty" }, "No gate runs yet.")));
+      : h("div", { class: "empty" }, "No gate runs yet."),
+    h("h3", {}, "Review history"),
+    reviews.length ? h("table", { class: "usage tests-reviews" },
+      h("thead", {}, h("tr", {}, reviewCols.map((c) => h("th", { class: c === "reviewer" ? null : "n" }, c)))),
+      h("tbody", {}, reviews.map((r) => h("tr", {},
+        h("td", {}, r.reviewer),
+        h("td", { class: "n" }, r.reviews),
+        h("td", { class: "n" }, h("span", { class: "pill ok" }, r.passed)),
+        h("td", { class: "n" }, h("span", { class: "pill bad" }, r.changes)),
+        showInvalid ? h("td", { class: "n" }, r.invalid) : null))))
+      : h("div", { class: "empty" }, "No reviews yet.")));
 }
 
 // ---- settings ----------------------------------------------------------------------------
