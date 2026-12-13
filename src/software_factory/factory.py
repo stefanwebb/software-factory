@@ -1780,9 +1780,17 @@ class Factory:
                 raise Refused(f"follow-up {fid} was already filed as issue #{item['issue']}")
             if item["status"] != "open":
                 raise Refused(f"follow-up {fid} is {item['status']}, not open; restore it first")
+            title = item["title"][:followups.MAX_TITLE]
             try:
-                created = await self.gh.create_issue(item["title"][:followups.MAX_TITLE],
-                                                     followups.issue_body(job, item), self.config.labels["queue"])
+                queued = await self.gh.list_issues(self.config.labels["queue"])
+            except Exception as e:  # noqa: BLE001 - shown to the operator; nothing was recorded
+                raise Refused("Couldn't check GitHub for an issue already filed from this suggestion, "
+                              f"so nothing was filed; try again: {e}") from e
+            if duplicate := followups.filed_already(title, queued):
+                raise Refused(f"Issue #{duplicate['number']} is already queued with this title and came from a "
+                              "suggested follow-up; if it is this suggestion, dismiss the card instead of filing it again.")
+            try:
+                created = await self.gh.create_issue(title, followups.issue_body(job, item), self.config.labels["queue"])
             except Exception as e:  # noqa: BLE001 - shown to the operator; nothing was recorded
                 raise Refused(f"Couldn't create the issue on GitHub: {e}") from e
             number = created["number"]

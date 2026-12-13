@@ -5,6 +5,7 @@
 `issue list --state all` without `--label` lists every issue as {number, title, state, stateReason, updatedAt}:
 `stateReason` is the issue's `state_reason` (default null, or COMPLETED when closed) and `updatedAt` its
 `updated_at` (default 2026-01-01T00:00:00Z). With `issue_list_fails` set in the state, that call alone fails.
+With `queue_list_fails` set, `issue list --label` (the open queued issues) fails instead.
 
 `pr view --json headRefOid,statusCheckRollup` plays the PR's checks, from the state's `ci`:
   absent or "auto"  two Actions jobs, `lint` (passes) and `tests`, which passes when the pushed head has a
@@ -229,6 +230,9 @@ elif group == "issue":
         save()
         print(url)
     elif cmd == "list":
+        if state.get("queue_list_fails"):
+            print("fake gh: queue list failed", file=sys.stderr)
+            sys.exit(1)
         label = opt("--label")
         out([{"number": i["number"], "title": i["title"], "url": i["url"], "author": i["author"], "body": i["body"],
               "updatedAt": "2026-01-01T00:00:00Z", "labels": [{"name": l} for l in i["labels"]]}

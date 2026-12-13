@@ -228,7 +228,9 @@ agent's text. Three buttons act on it:
   Intake treats such an issue as
   [agent-written and less trusted](/security/overview#trust-boundaries).
   The card leaves the column. If GitHub refuses the issue, a message says why
-  and the card stays.
+  and the card stays. If an open queued issue already has the same title and
+  came from a suggestion (for example, one you submitted through Open issue),
+  File issue refuses and names it; dismiss the card if it's this one.
 - **Open issue** opens GitHub's new-issue page in a new tab, pre-filled with
   the same title, text and label, so you can edit it before deciding whether
   to submit. Nothing is filed until you submit that page, and the card stays:
