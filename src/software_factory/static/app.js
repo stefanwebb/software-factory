@@ -25,7 +25,8 @@ const S = {
   actionKey: null,
   queueLoad: "idle",  // idle | loading | failed | ok: the last queue refresh from GitHub
   deps: { edges: [], cycles: [] },  // `requires` edges between issues, and the cycles left out of them
-  view: "board",  // board | graph | job | denials | blank (no repository to show)
+  view: "board",  // board | graph | job | denials | blank (no repository to show) | settings (the machine's)
+  settings: null,  // the last GET /api/settings, while the Settings view is open
   front: "board",  // board | graph: the front view last shown, where the job view's back link goes
   openSuggestions: new Set(),  // `jobId/id` of suggestion Details left open, and "handled" for the disclosure
 };
@@ -704,6 +705,7 @@ function renderGraph() {
 
 // The address says what is showing: #/r/<repo> is that repository's board, #/r/<repo>/graph its
 // dependency graph, #/r/<repo>/job/<id> one of its jobs, and #/r/<repo>/denials every refused tool call in it.
+// #/settings belongs to no repository: the machine's list of repositories and its config.toml.
 function selectJob(id) {
   location.hash = id ? here(`/job/${encodeURIComponent(id)}`) : frontHash();
 }
@@ -716,6 +718,14 @@ const frontHash = () => here(frontRest());
 const savedView = () => (recall("factory.view") === "graph" ? "graph" : "board");
 
 function route() {
+  if (location.hash === "#/settings") {  // the machine's, not a repository's: no redirect, and the tabs stay as they are
+    const opening = S.view !== "settings";
+    S.view = document.body.dataset.view = "settings";
+    renderRepos();
+    if (opening) renderSettings();
+    else renderSettingsRepos();
+    return;
+  }
   let name = null;
   let id = null;
   let view = null;
@@ -1133,6 +1143,130 @@ async function renderDenials() {
         h("td", { class: "example" }, h("code", { title: g.example }, short(g.example)),
           g.example_job ? h("div", { class: "fine" }, h("a", { href: here(`/job/${encodeURIComponent(g.example_job)}`) }, g.example_job)) : null),
         h("td", { class: "suggestion" }, g.suggestion || "—"))))) : h("div", { class: "empty" }, "No denials recorded.")));
+}
+
+// ---- settings ----------------------------------------------------------------------------
+
+const LOCAL_HOSTS = ["localhost", "127.0.0.1", "::1"];
+
+// The machine's list of repositories and its config.toml, fetched each time the view opens. Only a page on the
+// computer the server runs on may change them; the server checks that too, and says so in `writable`.
+async function renderSettings() {
+  S.settings = null;
+  fill($("settings"), h("div", { class: "pane" },
+    h("h2", {}, "Settings"),
+    h("p", { class: "notice", id: "settings-notice", hidden: true },
+      "Settings can only be changed from the computer the factory server runs on."),
+    h("h3", {}, "Repositories"),
+    h("div", { id: "settings-repos" }),
+    h("h3", {}, "Server and notifications"),
+    h("div", { id: "settings-server" }, h("p", { class: "fine" }, "Loading…"))));
+  renderSettingsRepos();
+  let data;
+  try {
+    data = await api("GET", "/api/settings");
+  } catch (e) {
+    if (S.view === "settings") fill($("settings-server"), h("p", { class: "why" }, `Couldn't load the settings: ${e.message}`));
+    return;
+  }
+  if (S.view === "settings") showSettings(data);
+}
+
+function showSettings(data) {
+  S.settings = data;
+  $("settings-notice").hidden = data.writable;
+  renderSettingsRepos();
+  renderServerSettings();
+}
+
+// The list as the hub last sent it; drawn again on every hub event while the view is open.
+function renderSettingsRepos() {
+  const el = $("settings-repos");
+  if (!el) return;
+  const off = !(S.settings && S.settings.writable);
+  const typed = $("repo-path") ? $("repo-path").value : "";
+  const add = h("button", { type: "submit", class: "primary", disabled: off }, "Add");
+  fill(el,
+    S.order.length ? S.order.map((name) => {
+      const r = S.repos[name];
+      return h("div", { class: "repo-row" },
+        h("div", { class: "what" },
+          h("strong", {}, name),
+          h("div", { class: "fine" }, r.path),
+          r.error ? h("div", { class: "why" }, r.error) : h("div", { class: "fine" }, "loaded")),
+        h("button", { class: "danger small", disabled: off, onclick: (e) => removeRepo(e.currentTarget, name) }, "Remove"));
+    }) : h("p", { class: "fine" }, "No repositories on this machine's list yet."),
+    h("form", { onsubmit: (e) => { e.preventDefault(); act(add, addRepo); } },
+      h("input", { type: "text", id: "repo-path", class: "path", value: typed, disabled: off, spellcheck: "false",
+                   placeholder: "/full/path/to/a/repository", "aria-label": "Repository path" }),
+      add));
+}
+
+async function addRepo() {
+  const res = await api("POST", "/api/repos", { path: $("repo-path").value });  // the event stream updates the tabs
+  $("repo-path").value = "";
+  toast(res.added ? `Added ${res.name}` : `${res.name} is already on the list`, "info");
+}
+
+function removeRepo(button, name) {
+  if (!window.confirm(`Take ${name} off this machine's list? Its factory/ folder and jobs are untouched.`)) return;
+  act(button, async () => {
+    const res = await api("POST", "/api/repos/remove", { name });
+    const still = res.repos.find((r) => r.name === name);
+    if (still && still.error) toast(still.error);  // it still has jobs running
+    else toast(`Removed ${name}`, "info");
+  });
+}
+
+function renderServerSettings() {
+  const data = S.settings;
+  const off = !data.writable;
+  const { host, port } = data.settings.server;
+  const { native } = data.settings.notify;
+  const about = (key, s) => h("span", { class: "fine" }, `default ${s.default}`,
+    s.flag !== null && s.flag !== undefined ? [", overridden by ", h("code", {}, `factory serve --${key} ${s.flag}`)] : null);
+  const save = h("button", { type: "submit", class: "primary", disabled: off }, "Save");
+  fill($("settings-server"),
+    h("form", { onsubmit: (e) => { e.preventDefault(); saveSettings(save); } },
+      h("div", { class: "grid" },
+        h("label", { for: "set-host" }, "host"),
+        h("label", {}, h("input", { type: "text", id: "set-host", value: host.value, disabled: off, spellcheck: "false" }),
+          about("host", host)),
+        h("label", { for: "set-port" }, "port"),
+        h("label", {}, h("input", { type: "number", id: "set-port", min: 1, max: 65535, value: port.value, disabled: off }),
+          about("port", port)),
+        h("label", { for: "set-native" }, "native"),
+        h("label", {}, h("input", { type: "checkbox", id: "set-native", checked: !!native.value, disabled: off }),
+          "desktop notifications when no page is open ", h("span", { class: "fine" }, `default ${native.default}`))),
+      save),
+    h("ul", { class: "notes" },
+      h("li", {}, "host and port take effect the next time ", h("code", {}, "factory serve"), " starts. An installed app "
+        + "and its notification permission belong to the old address."),
+      h("li", {}, "native takes effect at once."),
+      h("li", {}, "Saving rewrites config.toml without its comments.")),
+    h("p", { class: "fine" }, "Machine folder: ", h("code", {}, data.home)),
+    h("p", { class: "fine" }, data.token_saved ? "login token saved" : "no login token saved"));
+}
+
+function saveSettings(button) {
+  const { server, notify } = S.settings.settings;
+  const changes = {};
+  const host = $("set-host").value.trim();
+  const port = $("set-port").value.trim();
+  const native = $("set-native").checked;
+  if (host !== String(server.host.value)) changes.host = host;
+  if (port !== String(server.port.value)) changes.port = Number(port);  // the server refuses anything but 1–65535
+  if (native !== !!notify.native.value) changes.native = native;
+  if (!Object.keys(changes).length) {
+    toast("Nothing changed.", "info");
+    return;
+  }
+  if ("host" in changes && !LOCAL_HOSTS.includes(host) && !window.confirm(
+    `Listen on ${host}? This page has no login: anyone who can reach that address can drive the factory.`)) return;
+  act(button, async () => {
+    showSettings(await api("POST", "/api/settings", changes));
+    toast("Settings saved.", "info");
+  });
 }
 
 // ---- live updates ------------------------------------------------------------------------

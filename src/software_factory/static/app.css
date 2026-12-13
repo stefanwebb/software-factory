@@ -155,8 +155,10 @@ textarea {
 .conn.live { color: var(--ok); }
 .conn.live::after { content: "live"; }
 
-/* ---- the views: board, graph, job, denials, blank ---- */
-.kanban, .graph, .layout, .denials, .blank { flex: 1; min-height: 0; }
+/* ---- the views: board, graph, job, denials, blank, settings ---- */
+.kanban, .graph, .layout, .denials, .blank, .settings { flex: 1; min-height: 0; }
+body:not([data-view="settings"]) .settings, body[data-view="settings"] .kanban, body[data-view="settings"] .layout,
+body[data-view="settings"] .view-toggle { display: none; }
 body[data-view="board"] .layout, body[data-view="job"] .kanban { display: none; }
 body:not([data-view="denials"]) .denials, body[data-view="denials"] .kanban, body[data-view="denials"] .layout { display: none; }
 body:not([data-view="graph"]) .graph, body[data-view="graph"] .kanban, body[data-view="graph"] .layout { display: none; }
@@ -187,6 +189,32 @@ table.denials-table td { vertical-align: top; }
 table.denials-table td.example, table.denials-table td.suggestion { white-space: normal; }
 table.denials-table td.example code { word-break: break-all; }
 table.denials-table td.example .fine { margin: 4px 0 0; }
+
+/* ---- settings ---- */
+.settings { display: flex; flex-direction: column; overflow: hidden; }
+.settings .pane { max-width: 820px; }
+.settings h2 { font-size: 16px; }
+.settings h3 { font-size: 14px; margin: 22px 0 8px; }
+.settings .notice { color: var(--warn); }
+.settings .why { color: var(--bad); white-space: pre-wrap; }
+.settings code { font: 12.5px var(--mono); }
+.settings ul.notes { color: var(--muted); font-size: 12px; margin: 10px 0 0; padding-left: 18px; }
+.repo-row { display: flex; align-items: flex-start; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.repo-row .what { flex: 1; min-width: 0; }
+.repo-row .fine { margin: 2px 0 0; word-break: break-all; }
+.settings form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 10px; }
+.settings label { display: flex; align-items: center; gap: 8px; }
+.settings label .fine { margin: 0; }
+.settings input[type="text"], .settings input[type="number"] {
+  font: inherit;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+}
+.settings input.path { flex: 1; min-width: 260px; }
+.settings .grid { width: 100%; display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; align-items: center; margin-top: 10px; }
 
 /* ---- kanban board ---- */
 .kanban {
