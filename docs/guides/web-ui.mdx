@@ -39,9 +39,9 @@ away; `factory remove` takes it off.
 flowchart LR
     subgraph top["Top bar"]
         stats["Slots · waiting · tokens · spend"]
-        bell["Notify me"]
-        rq["Refresh queue"]
-        run["Run queue"]
+        bell["Notifications (bell)"]
+        rq["Refresh queue (icon)"]
+        run["Run queue (icon)"]
     end
     subgraph sub["Under it"]
         repos["Repositories"]
@@ -112,12 +112,17 @@ Back button all return there. The logo always goes to the board.
 - **Stats**: slots in use against `concurrency`, jobs waiting on you (highlighted when there are any), and total tokens and API-equivalent spend. In
   [watch mode](/reference/configuration#watch) a further stat shows the interval and the local time of the last
   successful queue check (`every 60s · watching · checked 14:02:31`). A failed check shows as a notice instead.
-- **Refresh queue**: re-reads open issues labelled `factory`. It also detects PRs merged on GitHub and marks their jobs merged,
+- **Notifications** (bell icon): turns [desktop notifications](#notifications) on or off. It shows a plain bell when
+  they are on and a struck-through bell when they are off; when the browser blocks them it is greyed out with a dashed border.
+- **Refresh queue** (circular-arrow icon): re-reads open issues labelled `factory`. It also detects PRs merged on GitHub and marks their jobs merged,
   rejects jobs whose PR was closed without merging, and starts a round for new feedback you left on a waiting job's PR.
   The page does this by itself each time you open or reload it; the button does it again on demand. A refresh never
   starts a queued issue.
 - **Settings**: opens the machine's [Settings](#settings) (`#/settings`): its repositories and its server settings.
-- **Run queue**: drains the queue, keeping `concurrency` jobs running until nothing is left to start.
+- **Run queue** (play icon): drains the queue, keeping `concurrency` jobs running until nothing is left to start. While
+  the queue drains, the play icon turns into a slowly spinning arc (still, if your system asks for reduced motion).
+
+The icon buttons name themselves in a tooltip when you hover them.
 
 In a narrow window the top bar's buttons wrap onto a second line, kept on the right.
 
@@ -413,11 +418,11 @@ approver escalated, a PR is approved and waiting for your merge, or a job
 stopped with an error. It does so for every repository, not only the one on
 screen.
 
-- **While a page is open:** press **Notify me** in the top bar and allow
+- **While a page is open:** press the bell in the top bar and allow
   notifications when the browser asks. From then on the page shows a desktop
   notification, and clicking it opens the job. If you are looking at the page
-  when it happens, you get a message in the page instead. Press the button
-  again (**Notifying**) to turn it off.
+  when it happens, you get a message in the page instead. The bell is
+  struck through while notifications are off and plain while they are on; press it again to turn them off.
 - **While no page is notifying:** the server sends the notification itself,
   so closing the window doesn't cost you the news. On macOS it uses
   `terminal-notifier` when that is installed (clicking then opens the job)
