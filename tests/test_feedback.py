@@ -99,23 +99,6 @@ def test_replay_reaches_verdict_without_github_or_push(sandbox, replay_env, caps
     assert_cleaned_up(sandbox, replay)
 
 
-@pytest.mark.extended
-def test_replay_records_no_follow_ups(sandbox, replay_env):
-    job = asyncio.run(approved_job(sandbox))
-    sandbox.scenario(builder=[{"follow_ups": [{"title": "Add retries", "body": "In the replay."}]}])
-    before = len(sandbox.gh_calls())
-    assert cli.main(["replay", job["id"], "--repo", str(sandbox.repo)]) == 0
-
-    folder = sandbox.repo / "factory" / "replays" / f"{job['id']}-1"
-    replay = json.loads((folder / "job.json").read_text())
-    assert replay["stage"] == "approved", replay.get("error")
-    assert any(c["role"] == "builder" and "follow_ups" in c["schema"]["required"] for c in sandbox.calls())
-    assert replay["follow_ups"] == [] and not (folder / "follow-ups.md").exists()
-    assert not any(c[:4] == ["issue", "list", "--state", "all"] for c in sandbox.gh_calls()[before:])
-    replay_prompts = [c["prompt"] for c in sandbox.calls() if f"Job: {job['id']}-1 " in c["prompt"]]
-    assert replay_prompts and not any(EXISTING_BEGIN in p for p in replay_prompts)
-
-
 def test_replay_without_base_sha_is_refused(sandbox, replay_env, capsys):
     job = asyncio.run(approved_job(sandbox))
     path = sandbox.repo / "factory" / "jobs" / job["id"] / "job.json"
@@ -155,18 +138,24 @@ async def test_replay_stops_where_a_job_would_wait(sandbox, replay_env):
 
 
 @pytest.mark.extended
-async def test_replay_never_merges_with_auto_merge(sandbox, replay_env):
+async def test_replay_records_no_follow_ups_and_never_merges_with_auto_merge(sandbox, replay_env):
     from software_factory.replay import run_replay
 
     job = await approved_job(sandbox)
-    gh_calls = len(sandbox.gh_calls())
+    sandbox.scenario(builder=[{"follow_ups": [{"title": "Add retries", "body": "In the replay."}]}])
+    before = len(sandbox.gh_calls())
     config = config_mod.load(sandbox.repo)
     config.data["auto_merge"] = True
 
     result = await run_replay(config, job["id"])
     assert result.job["stage"] == "approved", result.job.get("error")
+    assert any(c["role"] == "builder" and "follow_ups" in c["schema"]["required"] for c in sandbox.calls())
+    assert result.job["follow_ups"] == [] and not (result.folder / "follow-ups.md").exists()
+    assert not any(c[:4] == ["issue", "list", "--state", "all"] for c in sandbox.gh_calls()[before:])
+    replay_prompts = [c["prompt"] for c in sandbox.calls() if f"Job: {job['id']}-1 " in c["prompt"]]
+    assert replay_prompts and not any(EXISTING_BEGIN in p for p in replay_prompts)
     assert "merge_pr" not in {e["action"] for e in skipped(result.folder)}
-    assert len(sandbox.gh_calls()) == gh_calls
+    assert len(sandbox.gh_calls()) == before
     assert_cleaned_up(sandbox, result.job)
 
 
@@ -185,7 +174,7 @@ async def wait_for_builder_call(sandbox, count: int) -> None:
     raise TimeoutError("the builder never started")
 
 
-async def test_pr_comment_starts_a_feedback_round(sandbox):
+async def test_pr_comment_and_reviews_start_a_feedback_round_with_inline_paths(sandbox):
     sandbox.add_issue(40, "Feedback from the PR")
     f = sandbox.factory()
     job = await f.run_issue(40)
@@ -194,6 +183,9 @@ async def test_pr_comment_starts_a_feedback_round(sandbox):
     assert sandbox.gh()["prs"][str(job["pr"])]["comments"][-1]["body"].startswith(MARKER)
     assert job["feedback_since"] == sandbox.gh()["prs"][str(job["pr"])]["createdAt"]
 
+    sandbox.pr_review_as(job["pr"], "operator", inline=[("feature.txt", 1, "Say hello here."),
+                                                         ("feature.txt", None, "The whole file is odd.")])
+    sandbox.pr_review_as(job["pr"], "operator", body="Overall nearly there.", state="CHANGES_REQUESTED")
     hello = sandbox.pr_comment_as(job["pr"], "operator", "Please also say hello.")
     await f.refresh_issues()
     await settle(f)
@@ -218,22 +210,7 @@ async def test_pr_comment_starts_a_feedback_round(sandbox):
     assert len(replies) == 1 and replies[0].startswith(MARKER) and "Built it." in replies[0]
     assert job["pr_feedback_reply_round"] is None
 
-
-async def test_pr_review_inline_comments_appear_with_path_and_line(sandbox):
-    sandbox.add_issue(41, "Inline review")
-    f = sandbox.factory()
-    job = await f.run_issue(41)
-    await settle(f)
-    assert job["stage"] == "approved", job.get("error")
-
-    sandbox.pr_review_as(job["pr"], "operator", inline=[("feature.txt", 1, "Say hello here."),
-                                                         ("feature.txt", None, "The whole file is odd.")])
-    sandbox.pr_review_as(job["pr"], "operator", body="Overall nearly there.", state="CHANGES_REQUESTED")
-    await f.refresh_issues()
-    await settle(f)
-
-    assert job["round"] == 2 and builder_calls(sandbox) == 2
-    feedback = (f.job_dir(job) / "feedback-1.md").read_text()
+    # Reviews: inline comments carry their path and line, and come before the review body.
     assert "`feature.txt:1`\n\n> Say hello here." in feedback
     assert "`feature.txt`\n\n> The whole file is odd." in feedback
     assert feedback.count("review (") == 1  # the empty-bodied review adds no section of its own
