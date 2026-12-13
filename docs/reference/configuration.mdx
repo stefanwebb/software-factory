@@ -371,6 +371,7 @@ list of strings without `--setting-sources` (as its own argument or as
 ```toml
 [watch]
 interval = 0          # seconds; 0 starts Auto-refresh off, otherwise at least 30
+issues_interval = 0   # seconds between quick checks for new issues; 0 is off, otherwise at least 5
 ```
 
 `[watch] interval` sets the default state and the timer of the repository's
@@ -392,6 +393,24 @@ runs as usual.
 Any value other than `0` or a whole number of at least 30 seconds stops
 `factory serve` with an error. `factory serve --watch [SECONDS]` overrides both
 this setting and the saved state for one run, without saving anything.
+
+A full check reads every open PR, its feedback and the base branch's checks, so
+it costs many GitHub API calls, and its minimum stays 30 seconds to spare the
+rate limit. A newly labelled issue would wait for the next one.
+`issues_interval` adds **quick checks** between full checks: one call that
+lists the open issues labelled for the queue, rebuilds the Queue column from
+them and starts jobs for new issues up to `concurrency`. A quick check looks up
+a required issue outside the queue only the first time it sees it, and leaves
+everything else to the next full check: PRs merged or closed on GitHub, PR
+feedback, `needs-info` and `on-hold` jobs, and the base branch's checks. With
+nothing new it publishes nothing. The full check still runs every `interval`
+seconds: the last wait before it is shortened so it isn't delayed.
+
+`issues_interval` is `0` (off, the default) or a whole number of at least 5
+seconds; anything else stops `factory serve` with an error. A value at or above
+the full interval is accepted but has no effect. After a failed check of either
+kind, quick checks pause until a check succeeds, and a failing quick check
+shows one notice per run of failures. `--watch` sets only the full interval.
 
 ## The machine's settings
 

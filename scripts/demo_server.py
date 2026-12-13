@@ -19,6 +19,9 @@ read nor changed. Ctrl-C (or SIGTERM) stops it.
 The page is at http://127.0.0.1:<port>/ and the demo repository is `repo`:
 its views are #/r/repo, #/r/repo/graph, #/r/repo/pipeline, #/r/repo/usage,
 #/r/repo/tests and #/r/repo/feedback; #/settings is the machine's.
+
+--issues-interval SECONDS sets the demo repository's [watch] issues_interval,
+so the Auto-refresh stat shows both intervals once Auto-refresh is turned on.
 """
 
 from __future__ import annotations
@@ -116,6 +119,8 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=5100, help="the port to serve on (default 5100)")
     parser.add_argument("--dir", type=Path, help="where to build the scratch data (default: a temporary folder)")
     parser.add_argument("--empty", action="store_true", help="serve the scratch repository with no jobs or issues")
+    parser.add_argument("--issues-interval", type=int, default=0, metavar="SECONDS",
+                        help="[watch] issues_interval for the served repository (default 0: no quick checks)")
     args = parser.parse_args()
 
     folder = (args.dir or Path(tempfile.mkdtemp(prefix="factory-demo-"))).resolve()
@@ -128,10 +133,11 @@ def main() -> int:
     os.environ.update(FACTORY_HOME=str(home), FACTORY_NOTIFY=str(FAKE_BIN / "notify"),
                       FAKE_NOTIFY_LOG=str(folder / "notifications.jsonl"))
     sandbox = build_sandbox(folder, os.environ.__setitem__)
-    factory = sandbox.factory()
+    served = {"watch": {"interval": 0, "issues_interval": args.issues_interval}} if args.issues_interval else {}
+    factory = sandbox.factory(**served)
     if not args.empty:
         asyncio.run(populate(sandbox, factory))
-        factory = sandbox.factory()  # a fresh one for the server's own event loop
+        factory = sandbox.factory(**served)  # a fresh one for the server's own event loop
         # The base's own tests fail, and so does every PR's `CI / tests` that has that base merged in.
         sandbox.set_base_ci({"*": {"lint": "pass", "tests": "fail"}}, ci_from_base=True)
         asyncio.run(factory.refresh_issues())  # so the queue and the base's checks show without a click on Refresh

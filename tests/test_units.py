@@ -673,7 +673,7 @@ def test_page_load_refresh_reads_queue_without_starting_jobs(sandbox):
         assert r.status_code == 200
         state = r.json()
         assert [i["number"] for i in state["issues"]] == [1] and state["issues_at"]
-        assert state["jobs"] == [] and state["auto"] == {"on": False, "interval": 60, "checked_at": None}
+        assert state["jobs"] == [] and state["auto"] == {"on": False, "interval": 60, "issues_interval": 0, "checked_at": None}
 
 
 def test_queue_auto_endpoint_turns_auto_refresh_on_and_off(sandbox):
@@ -2003,6 +2003,19 @@ def test_watch_interval_below_minimum_is_refused(sandbox, capsys):
         sandbox.factory(watch={"interval": 10})
     assert cli.main(["serve", "--repo", str(sandbox.repo), "--watch", "10"]) == 1
     assert "factory: [watch] interval must be 0 (off) or at least 30 seconds, got 10" in capsys.readouterr().err
+
+
+def test_issues_interval_below_minimum_is_refused(sandbox):
+    from software_factory.config import ConfigError, check_issues_interval
+    for bad in (3, -1, 2.5, True, "7"):
+        with pytest.raises(ConfigError):
+            check_issues_interval(bad)
+    assert [check_issues_interval(v) for v in (0, 5, 600)] == [0, 5, 600]
+    with pytest.raises(ConfigError, match=r"\[watch\] issues_interval"):
+        sandbox.factory(watch={"interval": 60, "issues_interval": 3})
+    f = sandbox.factory(watch={"interval": 30, "issues_interval": 60})
+    assert f.issues_interval == 0 and f.auto_state()["issues_interval"] == 0
+    assert sandbox.factory(watch={"interval": 60, "issues_interval": 7}).auto_state()["issues_interval"] == 7
 
 
 def test_resolve_watch(tmp_path):

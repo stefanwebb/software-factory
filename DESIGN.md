@@ -573,6 +573,22 @@ always run to their end. Turning it off doesn't interrupt a check in progress
 (it finishes, then the loop exits); a sleeping loop is cancelled at once, and
 there is never more than one loop. Jobs cancelled by `shutdown` start no check.
 
+A full check costs many GitHub calls, so its interval can't shrink far enough
+for a newly labelled issue to start promptly. `[watch] issues_interval` (0:
+off, at least 5) adds **quick checks** to the same loop, between full checks:
+`_quick_fill`, under the same lock, makes one call (the queued issue list),
+rebuilds the queue with `_rebuild_queue` (shared with `refresh_issues`) and
+starts jobs for issues that have none. It reads no PRs, takes no feedback,
+touches no `needs-info` or `on-hold` job, restarts nothing and doesn't move
+`checked_at`; with nothing new it publishes nothing. Answers about required
+issues outside the queue are kept in `_outside` between checks: a full check
+reads them afresh, a quick check looks up only ones it hasn't seen. The loop
+measures the full interval from the end of its own full check on
+`watch_clock` (monotonic), so quick checks never delay a full one: the last
+wait is shortened. A failed check of either kind pauses quick checks until
+one succeeds, and a failing quick check gives one notice per run of failures.
+An interval at or above the full one has no effect and shows as 0 in `auto`.
+
 The state is per repository, in `factory/auto-refresh.json` (`{"on": bool}`,
 written atomically, gitignored), so it survives a restart and every window
 agrees: each change and each successful check publishes an `auto` event. With
