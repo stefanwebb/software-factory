@@ -223,6 +223,12 @@ def tell_server() -> None:
         print("The running server picked up the change.")
 
 
+def print_shared(name: str, flush: bool = False) -> None:
+    print(f"  https://{name}/ (on your tailnet)", flush=flush)
+    print("  warning: anyone your tailnet lets reach this machine can use this page; "
+          "it has no login of its own", flush=flush)
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
 
@@ -270,10 +276,16 @@ def cmd_serve(args: argparse.Namespace) -> int:
     try:
         listed = machine.repos()
         print(f"Software factory\n  {url}")
-        if share:
-            print(f"  https://{share.name}/ (on your tailnet)")
-            print("  warning: anyone your tailnet lets reach this machine can use this page; "
-                  "it has no login of its own")
+        shared = bool(share and (share.shared or not share.proc))
+        said = share.output_lines() if share and not shared else []
+        if shared:
+            print_shared(share.name)
+        elif share and said:
+            print("  tailnet: not shared yet:")
+            for line in said:
+                print(f"    {line}")
+        elif share:
+            print("  tailnet: not shared yet: tailscale serve hasn't said it's serving")
         elif not_shared:
             print(f"  tailnet: not shared: {not_shared}")
         if not listed:
@@ -290,7 +302,29 @@ def cmd_serve(args: argparse.Namespace) -> int:
                   url=url, notify=bool(settings["notify"]["native"]))
         app = create_app(hub)
         app.state.allow_remote = remote
-        app.state.tailnet_host = share.name if share else None
+        app.state.tailnet_locked = bool(share)  # settings stay read-only while a share exists, even a pending one
+        app.state.tailnet_host = share.name if shared else None
+        # The page shows where sharing stands (hub.tailnet) as a banner, since a page opened later misses notices.
+        if share and not shared:
+            hub.set_tailnet({"state": "pending", "lines": said})
+            hub.announce("Not shared on your tailnet yet" + (f". Tailscale says: {' '.join(said)}" if said else
+                                                             ": tailscale serve hasn't said it's serving"), "error")
+        elif share:
+            hub.set_tailnet({"state": "shared", "url": f"https://{share.name}/"})
+        if share:
+            def on_shared() -> None:
+                print_shared(share.name, flush=True)
+                app.state.tailnet_host = share.name
+                hub.set_tailnet({"state": "shared", "url": f"https://{share.name}/"})
+                hub.announce(f"Shared on your tailnet: https://{share.name}/")
+
+            def on_ended(reason: str) -> None:
+                print(f"  tailnet: not shared: tailscale serve stopped: {reason}", flush=True)
+                app.state.tailnet_host = None
+                hub.set_tailnet({"state": "stopped", "reason": reason})
+                hub.announce(f"Not shared on your tailnet any more: tailscale serve stopped: {reason}", "error")
+
+            share.watch(on_shared, on_ended)
         app.state.flags = {"host": args.host, "port": args.port}  # the Settings view says what they override
         if args.open:
             webbrowser.open(url)

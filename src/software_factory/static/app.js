@@ -1704,8 +1704,9 @@ function showSettings(data) {
   S.settings = data;
   $("settings-notice").hidden = data.writable;
   if (data.tailnet) {
-    $("settings-notice").textContent = "Settings can't be changed here while factory serve --tailnet shares this "
-      + "page. Use factory add and factory remove, or edit config.toml in the machine's folder.";
+    $("settings-notice").textContent = "Settings can't be changed here while the server runs with factory serve "
+      + "--tailnet, whether Tailscale shares this page yet or not. Use factory add and factory remove, or edit "
+      + "config.toml in the machine's folder.";
   }
   renderSettingsRepos();
   renderServerSettings();
@@ -1817,6 +1818,30 @@ function saveSettings(button) {
 
 // ---- live updates ------------------------------------------------------------------------
 
+// While `factory serve --tailnet` isn't sharing the page: what Tailscale said (with its link to enable Serve), or
+// why its `tailscale serve` stopped. Nothing once it's shared, or without --tailnet. Rebuilt only when it changes,
+// so a screen reader doesn't hear it again on every hub update.
+function showTailnet(status) {
+  const el = $("tailnet");
+  const shown = status && ["pending", "stopped"].includes(status.state) ? JSON.stringify(status) : "";
+  if (el.dataset.shown === shown) return;
+  el.dataset.shown = shown;
+  el.hidden = !shown;
+  if (!shown) return;
+  el.classList.toggle("pending", status.state === "pending");
+  if (status.state === "stopped") {
+    fill(el, `Not shared on your tailnet any more: tailscale serve stopped: ${status.reason}. `,
+      "Start ", h("code", {}, "factory serve --tailnet"), " again to share this page.");
+    return;
+  }
+  const lines = status.lines || [];
+  fill(el, lines.length ? "Not shared on your tailnet yet. Tailscale says:" :
+    "Not shared on your tailnet yet: tailscale serve hasn't said it's serving.",
+    lines.map((line) => h("div", { class: "said" }, /^https:\/\/\S+$/.test(line)
+      ? h("a", { href: line, target: "_blank", rel: "noopener" }, line) : line)),
+    h("div", {}, "This page is shared by itself once Tailscale serves it."));
+}
+
 // The server's list of repositories with each one's state: sent when the stream opens (so also
 // after every reconnect) and whenever the list changes.
 function applyHub(hub) {
@@ -1836,6 +1861,7 @@ function applyHub(hub) {
   S.repos = repos;
   S.order = hub.repos.map((r) => r.name);
   S.booted = true;
+  showTailnet(hub.tailnet);
   route();
   if (S.selected && document.body.dataset.view === "job") {
     if (!$("d-title")) buildDetail();  // opened on a job's address before the state arrived

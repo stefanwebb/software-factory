@@ -35,7 +35,8 @@ routes that change the machine (POST /api/repos, /api/repos/remove and /api/sett
 also refuse anything that doesn't come from this computer, by both its Host header and
 its peer address: they decide where the server listens and which folders agents run in,
 and `--host` lets a remote client send any Host it likes. While the page is shared on the
-tailnet they refuse everything, because Tailscale's proxy makes every request look local.
+tailnet, or `factory serve --tailnet` has a `tailscale serve` that hasn't started sharing yet, they refuse
+everything, because Tailscale's proxy makes every request look local.
 """
 
 from __future__ import annotations
@@ -74,7 +75,8 @@ class FollowUpStatus(BaseModel):
     status: str = ""
 
 
-NOT_WHILE_SHARED = ("Settings can't be changed from the page while `factory serve --tailnet` shares it. Use "
+NOT_WHILE_SHARED = ("Settings can't be changed from the page while the server runs with `factory serve --tailnet`, "
+                    "shared on the tailnet yet or not. Use "
                     "`factory add` and `factory remove`, or edit config.toml in the machine's folder.")
 
 
@@ -87,13 +89,18 @@ def _host(request: Request) -> str:
     return (request.headers.get("host") or "").rsplit(":", 1)[0].strip("[]")
 
 
+def _tailnet_locked(app: FastAPI) -> bool:
+    """Whether `factory serve --tailnet` shares the page, or has a `tailscale serve` that may start sharing it."""
+    return bool(getattr(app.state, "tailnet_host", None) or getattr(app.state, "tailnet_locked", False))
+
+
 def is_local(request: Request) -> bool:
     """Whether the request names this computer in its Host header and also comes from it.
 
     While `factory serve --tailnet` shares the page, no request does: `tailscale serve` is a proxy on this
     computer, so what comes from the tailnet arrives from a loopback address too, with any Host its sender chose.
     """
-    if getattr(request.app.state, "tailnet_host", None):
+    if _tailnet_locked(request.app):
         return False
     if _host(request) not in LOOPBACK or request.client is None:
         return False
@@ -161,6 +168,7 @@ def create_app(target: Hub | Factory) -> FastAPI:
     app = FastAPI(title="Software factory", lifespan=lifespan)
     app.state.hub = hub
     app.state.tailnet_host = None  # the machine's tailnet name while `factory serve --tailnet` shares the page
+    app.state.tailnet_locked = False  # True once `factory serve --tailnet` has a share, pending or not (cli.py)
     app.state.flags = {"host": None, "port": None}  # `factory serve --host/--port`, when given (cli.py)
     app.mount("/static", StaticFiles(directory=str(static)), name="static")
 
@@ -198,7 +206,7 @@ def create_app(target: Hub | Factory) -> FastAPI:
 
     @app.exception_handler(NotLocal)
     async def not_local(request: Request, exc: NotLocal):
-        if getattr(app.state, "tailnet_host", None):
+        if _tailnet_locked(app):
             return JSONResponse({"error": NOT_WHILE_SHARED}, status_code=403)
         return JSONResponse({"error": "Settings can only be changed from the computer the factory server runs on."},
                             status_code=403)
@@ -272,7 +280,7 @@ def create_app(target: Hub | Factory) -> FastAPI:
             "home": str(machine.home()),
             "token_saved": (machine.home() / "oauth-token").is_file(),
             "writable": is_local(request),
-            "tailnet": bool(getattr(app.state, "tailnet_host", None)),  # shared on the tailnet: never writable
+            "tailnet": _tailnet_locked(app),  # shared on the tailnet, or about to be: never writable
         }
 
     @app.get("/api/settings")

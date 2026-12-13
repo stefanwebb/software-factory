@@ -80,9 +80,13 @@ It refuses a watch interval that isn't `0` or a whole number of at least 30 seco
   `tailscale serve <port>` while the server is up and stopping it on exit (never `tailscale funnel`). A port that is
   already served is left alone. The binding and `--host` don't change; the `Host` check accepts this machine's tailnet
   name as well. If Tailscale is missing, disconnected or fails, it prints one `tailnet: not shared: <reason>` line and
-  serves locally. It also refuses to share while Tailscale Funnel is on for this machine, and the server refuses
-  requests that arrive over Funnel. While the page is shared, the [Settings](/guides/web-ui#settings) page can't
-  change anything, from this machine either. With a server already running it only prints a hint. See
+  serves locally. The page counts as shared only once `tailscale serve status` lists the port. Until then (for
+  example, while Serve isn't enabled on the tailnet) it prints `tailnet: not shared yet:` followed by what Tailscale
+  said, including any link to enable Serve, and answers only locally. Once Tailscale serves the port, it prints the
+  address; if `tailscale serve` exits later, it prints `tailnet: not shared: tailscale serve stopped: <reason>`. It
+  also refuses to share while Tailscale Funnel is on for this machine, and the server refuses requests that arrive
+  over Funnel. While a `tailscale serve` is involved, shared yet or not, the [Settings](/guides/web-ui#settings)
+  page can't change anything, from this machine either. With a server already running it only prints a hint. See
   [Remote access](/guides/web-ui#on-your-tailnet).
 </ParamField>
 <ParamField path="--watch" type="number">
