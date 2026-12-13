@@ -50,10 +50,16 @@ BEHIND_SHOWN = 20  # commits the main checkout lacks that intake is told about
 SYNCED_KINDS = ("initial", "changes", "feedback")  # build rounds that start by merging the latest base
 ONCE_MORE = "once more, as the base's checks pass now"  # the re-run after a hold, outside `[ci] reruns`
 FAILED_LOG_LINES = 400  # of each failed check's output kept in round-N/ci-<k>-failed.log
+FILED_KEEP = 300  # seconds a filed issue stays queued while GitHub's list of queued issues doesn't show it yet
+LABEL_TIME_GRACE = 120  # seconds a just-filed issue's unknown label time is retried quietly before it blocks
 
 
 class Unapproved(Refused):
     """An issue whose current text the label doesn't approve: edited after labelling, or the label time unknown."""
+
+
+class LabelPending(Refused):
+    """A just-filed issue whose label time GitHub hasn't recorded yet: the next check tries again, quietly."""
 
 
 def _sync_conflict(reason: dict) -> dict | None:
@@ -107,6 +113,9 @@ class Factory:
         self.dependencies: dict = {"edges": [], "cycles": []}
         self._cycles_seen: set[frozenset[int]] = set()
         self._outside: dict[int, dict | None] = {}  # required issues outside the queue, as the last check read them
+        self._listed: list[dict] = []  # the queued issues GitHub's list last gave `_rebuild_queue`
+        self._unlisted: dict[int, dict] = {}  # filed issues the list hasn't shown yet: {"issue": {...}, "at": clock}
+        self._filed_at: dict[int, float] = {}  # issues filed in this session → when, on `watch_clock`
         self.blocked: dict[int, str] = {}  # issue number → why `_create` refused it as unapproved
         self.merge_queue: list[str] = []  # jobs at the merge step, in order of arrival; one merges at a time
         self.merge_holder: str | None = None  # the job whose turn it is
@@ -265,9 +274,28 @@ class Factory:
         await self._read_base_checks()
         await self.sync_checkout()
 
-    async def _rebuild_queue(self, issues: list[dict], outside: dict[int, dict | None]) -> None:
-        """Set the queue and its dependencies from the queued issues GitHub listed. `outside` holds what is known
-        about required issues outside the queue; one it has no answer for is looked up and added."""
+    async def _rebuild_queue(self, issues: list[dict], outside: dict[int, dict | None], *, lookup: bool = True) -> None:
+        """Set the queue and its dependencies from the queued issues GitHub listed, then the issues filed here that
+        the list doesn't show yet. `outside` holds what is known about required issues outside the queue; one it
+        has no answer for is looked up and added, or with `lookup` False counts as unknown and isn't added."""
+        self._listed = issues
+        listed = [i["number"] for i in issues]
+        clock = self.watch_clock()
+        kept = []
+        for n, filed in list(self._unlisted.items()):
+            if n in listed:
+                del self._unlisted[n]  # from now on the list alone decides
+            elif clock - filed["at"] < FILED_KEEP:
+                kept.append(filed["issue"])
+            else:
+                del self._unlisted[n]
+                if self.store.by_issue(n) is None:
+                    self.notice(f"Issue #{n} was filed but GitHub's list of {self.config.labels['queue']} issues "
+                                "still doesn't show it after 5 minutes; it was probably closed or unlabelled, "
+                                "so it has left the queue.")
+        self._filed_at = {n: at for n, at in self._filed_at.items()
+                          if clock - at < max(FILED_KEEP, LABEL_TIME_GRACE)}
+        issues = issues + kept
         entries = {}
         for i in issues:
             job = self.store.by_issue(i["number"])
@@ -284,8 +312,9 @@ class Factory:
         for number, entry in entries.items():
             requires = sorted(n for a, n in edges if a == number)
             entry["requires"] = requires
-            entry["blocked_by"] = [b for n in requires if (b := await self._blocker(n, entries, outside))]
-        self._entries, self._default_order = entries, deps.start_order(sorted(entries), edges)
+            entry["blocked_by"] = [b for n in requires if (b := await self._blocker(n, entries, outside, lookup))]
+        self._entries = entries
+        self._default_order = deps.start_order(sorted(listed), edges) + [i["number"] for i in kept]
         self.issues = self._ordered()
         self.dependencies = {"edges": [{"issue": a, "requires": n} for a, n in sorted(edges)], "cycles": found}
 
@@ -407,8 +436,10 @@ class Factory:
         self.issues = self._ordered()
         self._publish_issues()
 
-    async def _blocker(self, n: int, queued: dict[int, dict], outside: dict[int, dict | None]) -> dict | None:
-        """Why a required issue #n isn't satisfied yet, or None once it is merged. `outside` caches lookups."""
+    async def _blocker(self, n: int, queued: dict[int, dict], outside: dict[int, dict | None],
+                       lookup: bool = True) -> dict | None:
+        """Why a required issue #n isn't satisfied yet, or None once it is merged. `outside` caches lookups;
+        with `lookup` False, an issue it has no answer for counts as unknown and isn't looked up."""
         job = self.store.by_issue(n)
         if job and job["stage"] == "merged":
             return None
@@ -419,6 +450,8 @@ class Factory:
                 return {"issue": n, "kind": "approved", "reason": f"#{n} is approved and waiting for you to merge "
                                                                   f"PR #{job['pr']}"}
             return {"issue": n, "kind": "waiting", "reason": f"waiting for #{n} to be merged"}
+        if n not in outside and not lookup:
+            return {"issue": n, "kind": "unknown", "reason": f"couldn't read #{n}"}
         if n not in outside:
             try:
                 outside[n] = await self.gh.issue_status(n)
@@ -474,6 +507,8 @@ class Factory:
         before = self.blocked.get(number)
         try:
             await self._create(number)
+        except LabelPending:
+            return False  # a just-filed issue: a later check tries again
         except Unapproved as e:
             if str(e) != before:
                 self.notice(str(e))
@@ -495,22 +530,27 @@ class Factory:
                 return False
             before = (self.issues, self.dependencies)
             await self._rebuild_queue(issues, self._outside)
-            started = False
-            free = self.config.concurrency - self.slots_used()
-            for issue in self.issues:
-                if free <= 0:
-                    break
-                if issue["blocked_by"] or self.store.by_issue(issue["number"]) is not None:
-                    continue
-                if await self._start_issue(issue["number"]):
-                    started = True
-                    free -= 1
+            started = await self._start_queued()
             if started or (self.issues, self.dependencies) != before:
                 self.issues_at = now()
                 self._publish_issues()
                 self.bus.publish({"type": "state", "state": self.snapshot()})
             self._quick_ok, self._quick_failure_said = True, False
             return True
+
+    async def _start_queued(self) -> bool:
+        """Start jobs for queued issues without one, in queue order, while slots are free; True if one started."""
+        started = False
+        free = self.config.concurrency - self.slots_used()
+        for issue in self.issues:
+            if free <= 0:
+                break
+            if issue["blocked_by"] or self.store.by_issue(issue["number"]) is not None:
+                continue
+            if await self._start_issue(issue["number"]):
+                started = True
+                free -= 1
+        return started
 
     def _quick_failed(self, error: Exception) -> None:
         """Pause quick checks until a check succeeds; say so once per run of failures."""
@@ -608,6 +648,10 @@ class Factory:
             history = await self.gh.issue_history(number, label)
         except Exception as e:  # noqa: BLE001
             raise self._block(number, f"couldn't check when issue #{number} was labelled {label}: {e}") from e
+        filed = self._filed_at.get(number)
+        if history["labelled_at"] is None and filed is not None and self.watch_clock() - filed < LABEL_TIME_GRACE:
+            raise LabelPending(f"GitHub hasn't recorded when issue #{number} was labelled {label} yet; "
+                               "try again in a minute")
         if history["labelled_at"] is None:
             raise self._block(number, f"couldn't find when issue #{number} was labelled {label}, "
                                       "so it won't be built; re-apply the label")
@@ -2130,8 +2174,9 @@ class Factory:
         return job
 
     async def file_follow_up(self, job_id: str, fid: str) -> dict:
-        """File an open follow-up as an issue labelled for the queue; with auto-refresh on, then run a check,
-        so its job starts when a slot is free. Allowed at any stage of the source job."""
+        """File an open follow-up as an issue labelled for the queue and put it last in the queue at once, from
+        what was sent; with auto-refresh on, then start what the queue allows, with no further GitHub read.
+        Checks keep it queued until GitHub's list shows it (`FILED_KEEP`). Allowed at any stage of the source job."""
         async with self.filing:
             job = self.store.get(job_id)
             item = followups.get(job, fid)
@@ -2149,25 +2194,32 @@ class Factory:
                 raise Refused(f"Issue #{duplicate['number']} is already queued with this title and came from a "
                               "suggested follow-up; if it is this suggestion, dismiss the card instead of filing it again.")
             try:
-                created = await self.gh.create_issue(title, followups.issue_body(job, item), self.config.labels["queue"])
+                author = await self.gh.login()
+            except Exception as e:  # noqa: BLE001 - shown to the operator; nothing was recorded
+                raise Refused("Couldn't read the GitHub account running the factory, so nothing was filed; "
+                              f"try again: {e}") from e
+            body = followups.issue_body(job, item)
+            try:
+                created = await self.gh.create_issue(title, body, self.config.labels["queue"])
             except Exception as e:  # noqa: BLE001 - shown to the operator; nothing was recorded
                 raise Refused(f"Couldn't create the issue on GitHub: {e}") from e
             number = created["number"]
+            at = self.watch_clock()
+            self._unlisted[number] = {"issue": {"number": number, "title": title, "url": created["url"],
+                                                "author": {"login": author}, "body": body}, "at": at}
+            self._filed_at[number] = at
             item.update(status="filed", issue=number, issue_url=created["url"], filed_at=now())
             self._write_follow_ups(job)
             self.note(job, f"follow-up {fid} filed as issue #{number}")
-        if not self.auto_on or self._stopping:
-            return job
-        try:
-            read = await self._fill()
-        except Exception as e:  # noqa: BLE001 - the issue is filed; the next check can still start it
-            self.notice(f"Issue #{number} was filed but its job couldn't start: {e}")
-            return job
-        if read:
-            self.auto_checked_at = now()
-            self._publish_auto()
-            if not any(i["number"] == number for i in self.issues):
-                self.notice(f"Issue #{number} was filed but isn't in the queue yet; the next check picks it up.")
+        async with self.lock:
+            try:
+                await self._rebuild_queue(self._listed, self._outside, lookup=False)
+                self._publish_issues()
+                if self.auto_on and not self._stopping and await self._start_queued():
+                    self._publish_issues()
+                    self.bus.publish({"type": "state", "state": self.snapshot()})
+            except Exception as e:  # noqa: BLE001 - the issue is filed; the next check can still start it
+                self.notice(f"Issue #{number} was filed but its job couldn't start: {e}")
         return job
 
     async def shutdown(self) -> None:
