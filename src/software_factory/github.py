@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -187,6 +188,18 @@ class GitHub:
     async def close_pr(self, number: int) -> None:
         await self._gh("pr", "close", str(number))
 
+    async def pr_checks(self, number: int) -> dict:
+        """The PR's head commit and that commit's checks (Actions jobs and commit statuses), as `check_state`s."""
+        data = await self._json("pr", "view", str(number), "--json", "headRefOid,statusCheckRollup")
+        return {"head": data["headRefOid"], "checks": [check_state(c) for c in data.get("statusCheckRollup") or []]}
+
+    async def failed_log(self, url: str | None) -> str | None:
+        """The failed steps' output of the Actions run behind a check's link; None when the link isn't a run's."""
+        m = RUN_URL.search(url or "")
+        if not m:
+            return None
+        return await self._gh("run", "view", m.group(1), "--log-failed")
+
     async def pr_comments(self, number: int) -> list[dict]:
         return await self._api_list(f"repos/{{owner}}/{{repo}}/issues/{number}/comments")
 
@@ -195,6 +208,32 @@ class GitHub:
 
     async def pr_review_comments(self, number: int) -> list[dict]:
         return await self._api_list(f"repos/{{owner}}/{{repo}}/pulls/{number}/comments")
+
+
+RUN_URL = re.compile(r"/actions/runs/(\d+)")
+CHECK_PASSED = {"SUCCESS": "pass", "NEUTRAL": "pass", "SKIPPED": "skip"}
+
+
+def check_state(check: dict) -> dict:
+    """One statusCheckRollup entry as {name, state, url}; state is pass, skip, fail or pending."""
+    if check.get("__typename") == "StatusContext":
+        raw = check.get("state")
+        state = "pass" if raw == "SUCCESS" else "pending" if raw in ("PENDING", "EXPECTED") else "fail"
+        return {"name": check.get("context") or "status", "state": state, "url": check.get("targetUrl")}
+    workflow, name = check.get("workflowName"), check.get("name") or "check"
+    if check.get("status") != "COMPLETED":
+        state = "pending"
+    else:
+        state = CHECK_PASSED.get(check.get("conclusion"), "fail")
+    return {"name": f"{workflow} / {name}" if workflow else name, "state": state, "url": check.get("detailsUrl")}
+
+
+def checks_verdict(checks: list[dict]) -> str:
+    """NONE without checks, PENDING while any is unfinished, else FAIL if any failed, else PASS."""
+    if not checks:
+        return "NONE"
+    states = {c["state"] for c in checks}
+    return "PENDING" if "pending" in states else "FAIL" if "fail" in states else "PASS"
 
 
 def quote(text: str) -> str:

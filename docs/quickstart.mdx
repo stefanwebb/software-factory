@@ -42,7 +42,7 @@ icon: "rocket"
     This writes:
 
     - `factory/config.toml`, the configuration, with your default branch detected.
-    - `factory/checks.sh`, your checks, guessed from `pyproject.toml`, `package.json`, `Cargo.toml`, `go.mod` or a `Makefile`.
+    - `.github/workflows/ci.yml`, a starter GitHub Actions workflow that runs your checks on every pull request, guessed from `pyproject.toml`, `package.json`, `Cargo.toml`, `go.mod` or a `Makefile`. A repository that already has a workflow keeps its own, and no `ci.yml` is written.
     - `.gitignore` entries for `/factory/jobs/` and `/.worktrees/`, the runtime state.
     - The GitHub labels `factory`, `factory:needs-info`, `factory:needs-human` and `factory:approved`.
 
@@ -51,27 +51,29 @@ icon: "rocket"
   </Step>
 
   <Step title="Make your checks real">
-    Open `factory/checks.sh` and make sure it runs your real lint, typecheck,
-    test and build commands, and exits non-zero on any failure. It must
-    pass on your default branch:
-
-    ```bash
-    bash factory/checks.sh
-    ```
-
-    The gate trusts this script completely. See [Writing checks](/guides/writing-checks).
+    Open `.github/workflows/ci.yml` and make sure it runs your real lint,
+    typecheck, test and build commands. These are the pull request's checks:
+    the factory merges a job's PR only after every one of them has passed, and
+    a PR with no checks at all goes to you. See [Writing checks](/guides/writing-checks).
   </Step>
 
   <Step title="Commit and push">
     ```bash
-    git add factory .gitignore
+    git add factory .github/workflows .gitignore
     git commit -m "Add the software factory"
     git push
+    ```
+
+    The starter workflow also runs on pushes to your default branch, so this
+    push is its first run. It must pass there before any job can merge:
+
+    ```bash
+    gh run list --limit 1
     ```
   </Step>
 
   <Step title="Install the sandbox runtime">
-    Agents and checks run inside Anthropic's sandbox runtime, `srt`. It's on by default:
+    Agents run inside Anthropic's sandbox runtime, `srt`. It's on by default:
 
     ```bash
     npm install -g @anthropic-ai/sandbox-runtime
@@ -118,6 +120,7 @@ icon: "rocket"
     ok    claude CLI: 2.1.341 (Claude Code)
     ok    gh authenticated
     ok    origin/main exists
+    ok    [ci] PR checks: required; 1 workflow(s) in .github/workflows/
     ok    sandbox runtime: 0.0.83
     ok    agents' Claude login: CLAUDE_CODE_OAUTH_TOKEN
     ok    sandbox can't list your home folder
@@ -157,8 +160,10 @@ icon: "rocket"
   <Step title="Merge">
     When the approver approves, the PR is marked ready and the issue is
     labelled `factory:approved`. Review it and merge it on GitHub, or press
-    **Merge PR** in the UI: the factory syncs the branch with your base
-    branch, runs the checks again, then merges.
+    **Merge PR** in the UI: the factory merges your base branch into the
+    job's branch, waits for the PR's checks to pass, then merges. If the
+    branch conflicts or a check fails, a merger agent fixes it first. A merge
+    you make on GitHub yourself doesn't go through that wait.
   </Step>
 </Steps>
 

@@ -13,8 +13,7 @@ from .factory import MERGE_ATTEMPTS
 from .roles import REVIEWERS
 from .store import TRANSITIONS
 
-AGENTS = (("intake", "intake", "Intake", "intake"), ("spec", "spec", "Spec writer", "spec-writer"),
-          ("build", "build", "Builder", "builder"))
+AGENTS = (("intake", "intake", "Intake", "intake"), ("spec", "spec", "Spec writer", "spec-writer"))
 
 
 def known_reviewers(config: Config) -> list[str]:
@@ -50,16 +49,17 @@ def describe(config: Config) -> dict[str, Any]:
     rounds = config.max_rounds
     auto_merge = bool(config["auto_merge"])
     escalate = bool(config.escalate_paths)
+    ci, fixes = config.ci, config.merge_fix_attempts
     settings = {"queue_label": labels["queue"], "max_rounds": rounds, "auto_merge": auto_merge,
-                "merge_method": config["merge_method"], "escalate_paths": escalate, "merge_attempts": MERGE_ATTEMPTS}
+                "merge_method": config["merge_method"], "escalate_paths": escalate, "merge_attempts": MERGE_ATTEMPTS,
+                "ci_required": ci["required"], "fix_attempts": fixes}
 
     def step(id: str, kind: str, stage: str | None, label: str, **extra: Any) -> dict[str, Any]:
         return {"id": id, "kind": kind, "stage": stage, "label": label, "group": None, **extra}
 
     steps = [step("queue", "start", None, "GitHub issue", queue_label=labels["queue"])]
     steps += [step(id, "agent", stage, label, role=role, model=config.model(role)) for id, stage, label, role in AGENTS]
-    steps.append(step("gate", "gate", "gate", "Gate", checks="factory/checks.sh",
-                      checks_timeout=int(config["checks_timeout"]),
+    steps.append(step("build", "agent", "build", "Builder", role="builder", model=config.model("builder"),
                       protected_paths=len(config["protected_paths"]), forbidden_paths=len(config.forbidden_paths)))
     steps += [_reviewer(config, name) for name in known_reviewers(config)]
     steps.append(step("approve", "agent", "approve", "Approver", role="approver", model=config.model("approver"),
@@ -68,7 +68,8 @@ def describe(config: Config) -> dict[str, Any]:
         steps.append(step("approved", "wait", "approved", "Approved", label_name=labels["approved"]))
     steps += [
         step("merging", "end", "merging", "Merging", merge_method=config["merge_method"],
-             merge_attempts=MERGE_ATTEMPTS, conflict_rounds=1),
+             merge_attempts=MERGE_ATTEMPTS, ci_required=ci["required"], ci_timeout=ci["timeout"],
+             fix_attempts=fixes, role="merger", model=config.model("merger")),
         step("merged", "end", "merged", "Merged"),
         step("needs-info", "wait", "needs-info", "Needs info", label_name=labels["needs_info"]),
         step("needs-human", "wait", "needs-human", "Needs human", label_name=labels["needs_human"]),
@@ -85,11 +86,8 @@ def describe(config: Config) -> dict[str, Any]:
         edge("intake", "rejected", "exit", "REJECT"),
         edge("needs-info", "intake", "loop", "author replied"),
         edge("spec", "build", "next", "spec.md"),
-        edge("build", "gate", "next", "committed, pushed"),
+        edge("build", "review", "next", "committed, pushed"),
         edge("build", "needs-human", "exit", "BLOCKED"),
-        edge("gate", "review", "next", "PASS"),
-        edge("gate", "build", "loop", f"FAIL, rounds left (max {rounds})"),
-        edge("gate", "needs-human", "exit", f"FAIL in round {rounds}"),
         edge("review", "approve", "next", "all PASS"),
         edge("review", "build", "loop", f"CHANGES, rounds left (max {rounds})"),
         edge("review", "needs-human", "exit", f"CHANGES in round {rounds}"),
@@ -103,9 +101,12 @@ def describe(config: Config) -> dict[str, Any]:
         edges += [edge("approve", "approved", "next", "APPROVE: PR ready"),
                   edge("approved", "merging", "next", "you press Merge")]
     edges += [
-        edge("merging", "merged", "next", f"synced, gate PASS, merged ({config['merge_method']})"),
-        edge("merging", "build", "loop", "conflict (once)"),
-        edge("merging", "needs-human", "exit", f"second conflict, gate FAIL or base moved during {MERGE_ATTEMPTS} gates"),
+        edge("merging", "merged", "next", f"base merged in, {'checks pass, ' if ci['required'] else ''}"
+                                         f"merged ({config['merge_method']})"),
+        edge("merging", "build", "loop", "PR feedback not yet built"),
+        edge("merging", "needs-human", "exit",
+             (f"still conflicting or failing after {fixes} merger fix{'es' if fixes != 1 else ''}" if fixes
+              else "conflict or failing checks") + (", or no checks" if ci["required"] else "")),
     ]
     groups = [{"id": "review", "label": "Reviewers", "stage": "review"}]
 

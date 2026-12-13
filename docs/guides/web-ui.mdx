@@ -68,7 +68,7 @@ flowchart LR
     end
     subgraph testsview["Tests (…/tests)"]
         setup["What is set up<br/>checks · path rules · reviewers · after approval"]
-        gone["How it has gone<br/>summary · every gate run · review history"]
+        gone["How it has gone<br/>summary · every wait for PR checks · review history"]
     end
     subgraph feedbackview["Feedback (…/feedback)"]
         dens["Denials"]
@@ -142,14 +142,18 @@ and shows its count. Done is hidden until you press **Show done**, which adds it
 | Column | Shows |
 |---|---|
 | **Queue** | Labelled issues without a job yet, in the order they will start, each with a **Run** button to start just that one. You can [reorder it](#reordering-the-queue). |
-| **Running** | Jobs an agent or the gate is working on. The caption shows slots in use. |
+| **Running** | Jobs an agent is working on, and jobs at the merge step. The caption shows slots in use; a job waiting for its turn to merge holds none. |
 | **Waiting on you** | `needs-info`, `needs-human`, `approved` and `cancelled` jobs, and jobs that stopped with an error and need **Resume**. |
 | **Suggested next steps** | Open follow-ups that agents suggested, across all jobs, newest first. |
 | **Done** | Only when shown: the last 30 merged or rejected jobs, newest first, with their total spend. |
 
 A job's card shows its issue number, a link to its PR, the stage, the title,
-round, risk, gate and review verdicts, cost and elapsed time. The strip under
-the title has one segment per step (intake, spec, build, gate, review,
+round, risk, the review verdicts, cost and elapsed time. Once the merge step
+has waited for the PR's checks, a `checks` pill shows the last verdict it saw
+(`✓` for PASS, `✗` for FAIL, `?` when there were no checks or they didn't
+finish in time). A job waiting for its turn to merge shows `merge queue: N`,
+its place in the [merge queue](/concepts/pipeline). The strip under
+the title has one segment per step (intake, spec, build, review,
 approve, merge): finished steps are filled and the current one is coloured.
 A card in **Waiting on you** also says what it needs: the first line of the
 approver's question, that the PR is ready to merge, or the error it stopped
@@ -250,22 +254,26 @@ live, like the board.
 
 The **Pipeline** tab (`#/r/<repo>/pipeline`) shows how this repository's `factory/config.toml` sets the
 [pipeline](/concepts/pipeline) up, left to right: the GitHub issue (with the
-queue label), intake, the spec writer, the builder, the gate, the reviewers,
-the approver, then merging and merged. The waiting and ended states
+queue label), intake, the spec writer, the builder, the reviewers,
+the approver, then merging and merged. The builder leads straight to the
+reviewers. The waiting and ended states
 (`needs-info`, `needs-human`, rejected) sit in a row underneath, below the
 first step that leads to them.
 
-- **Boxes** show each step's settings: the model of each agent, the gate's
-  `factory/checks.sh`, its timeout and how many protected and forbidden path
-  patterns there are (not the patterns), whether `escalate_paths` is on for
-  the approver, the merge method, the one conflict round and the number of
-  merge gates on merging, and the GitHub label of each waiting state.
+- **Boxes** show each step's settings: the model of each agent; on the
+  builder, that it merges the base in first and how many protected and
+  forbidden path patterns there are (not the patterns); whether
+  `escalate_paths` is on for the approver; and the GitHub label of each
+  waiting state. The merging box shows the merge method, `one PR at a time,
+  base merged in`, whether it waits for the PR's checks and for how long
+  (`[ci] timeout`), and the merger's model with its number of fixes
+  (`merger: opus, up to 2 fixes`, or `merger off`).
 - **Reviewers** sit together in one frame, one box each. A box lists the
   risk levels that run that reviewer, grouped by model (`low: haiku`,
   `medium, high: sonnet`), and the surfaces that add it (`+ ui surface: haiku`).
   A reviewer that no risk level or surface runs is faded and reads `off`.
 - **Arrows** carry the rule that takes a job along them, such as `ACCEPT`,
-  `FAIL, rounds left (max 3)` or `all PASS`. Solid arrows go forward, dashed
+  `CHANGES, rounds left (max 3)` or `all PASS`. Solid arrows go forward, dashed
   ones loop back to an earlier step, and arrows to a waiting or ended state
   use the warning colour. With `auto_merge` off, the approver leads to
   **Approved**, which waits for you to press Merge; with it on, it leads
@@ -283,15 +291,17 @@ wall-clock time. Choose **All time**, **Last 7 days** or **Last 30 days**; a run
 counts when it started inside the period. The period resets to all time when
 you reload the page.
 
-At the top are the totals: API-equivalent cost, tokens, runs, agent and gate
+At the top are the totals: API-equivalent cost, tokens, runs, agent and checks
 time, and how many runs have no price. Below them are four tables, each with
 a bold total row:
 
-- **By step**: intake, spec, build, gate, one row per reviewer, approve and
-  merge-gate. Gate rows have time but no tokens or cost.
+- **By step**: intake, spec, build, one row per reviewer, approve, `ci` (the
+  waits for a PR's checks) and `merge` (the merger's runs). `ci` rows have
+  time but no tokens or cost. Jobs from when the factory ran the checks itself
+  also have `gate` and `merge-gate` rows, with time only.
 - **By model**: tokens and cost go to each model a run used; runs and time go
-  to the model it was launched with. Gate runs, which use no model, are
-  **no model (gate)**.
+  to the model it was launched with. Waits for PR checks, which use no model,
+  are **no model (checks)**.
 - **By round**: before round 1 (intake and spec), round 1, and round 2 and
   later.
 - **By job**: issue, title (a link to the job), stage, rounds, tokens, cost,
@@ -305,7 +315,7 @@ median time of its finished runs. Every breakdown adds up to the total.
 Runs that were cancelled or failed before finishing report tokens but no price;
 rows with such runs say **N without price**. Prices are Claude Code's API list
 prices: on a subscription plan this measures usage, not your bill. Time counts
-agent and gate runs only, not time a job spent waiting on you (needs info,
+agent runs and waits for PR checks only, not time a job spent waiting on you (needs info,
 needs you, approved), and a run still in progress counts toward time once it
 ends.
 
@@ -317,30 +327,46 @@ figures are served by
 ## Tests
 
 The Tests view shows what stands between an agent's change and a merge, and how
-the [gate](/guides/writing-checks) and the reviews have gone so far. It only reads: nothing on the
+the [pull request's checks](/guides/writing-checks) and the reviews have gone so far. It only reads: nothing on the
 page runs checks or changes a setting. It loads each time you open it, so
-reopen it (or switch repository and back) to see new gate runs.
+reopen it (or switch repository and back) to see new entries.
 
 **What is set up**
 
-- **Checks**: the `checks_timeout`, the commands in the main checkout's
-  `factory/checks.sh` (every line that isn't blank or a comment) and the whole
-  file. Without the file, the view says the gate has nothing to run.
+- **Checks**: that the repo's checks run on each pull request on GitHub and a
+  PR merges only after every check on its head commit has passed, with how
+  long the factory waits for them (`[ci] timeout`); or, with
+  `[ci] required = false`, that the factory merges without looking at them.
+  Below that is each workflow file in the main checkout's
+  `.github/workflows/`, with its name and the ids of its jobs. Without any,
+  the view says there is no workflow. The list comes from the files, not from
+  GitHub, so it doesn't show checks that something else reports. A `[ci]`
+  table that isn't valid in `factory/config.toml` shows its error instead of
+  the first sentence.
 - **Path rules**: the `protected_paths`, `forbidden_paths` and `escalate_paths`
   patterns, each with what it does. A list that isn't valid in
   `factory/config.toml` shows its error instead.
 - **Reviewers**: the reviewers and models for each risk level (`[routing]`) and
   each surface (`[surface_reviewers]`).
-- **After approval**: whether auto-merge is on, and the merge method. Either
-  way, merging through the factory syncs with the base and re-runs the gate first.
+- **After approval**: whether auto-merge is on (with it off, the **Merge**
+  button sends the job to the merge step), that jobs merge one at a time, each
+  with the latest base merged in and after its PR's checks, how many times per
+  merge the merger agent (with its model) gets a conflict or a failing check
+  before it goes to you, or that the merger is off, and the merge method.
 
 **How it has gone**
 
 A summary (runs, pass rate, median duration and the jobs that failed most)
-above a table of every gate run, newest first: each job's `round-N/checks.md`
-(kind `build`) and `round-N/merge-checks.md` (kind `merge`). Each row links to
-the job, shows the round, the verdict and the seconds `checks.sh` took, and
-opens `checks.md` and `checks.log` in a new tab.
+above a table of every wait for a PR's checks, newest first: each job's
+`round-N/ci-<k>.md` (kind `ci`). Each row links to the job, shows the round,
+the verdict (`PASS`, `FAIL`, `NONE` or `TIMEOUT`) and the seconds the factory
+waited, and opens `ci-<k>.md`, and `ci-<k>-failed.log` when checks failed, in
+a new tab. Before any, it says "No PR checks waited for yet."
+
+Jobs from when the factory ran the checks itself keep their rows: each
+`round-N/checks.md` (kind `build`) and `round-N/merge-checks.md` (kind
+`merge`), with the seconds the script took and links to the `.md` and `.log`
+files.
 
 Below it, **Review history** has one row per reviewer, by name: how many reviews
 it has written across every job and round (`round-N/review-<reviewer>.md`), how
@@ -367,12 +393,14 @@ with their models. A banner shows what needs your attention: a step's error,
 the approver's question from `decision.md`, intake's questions to the author,
 or a reminder that an approved PR is ready to merge. The buttons below it are
 the actions for the job's current stage ([Human in the loop](/guides/human-in-the-loop)).
-**Merge PR** is refused, with a notice naming who wrote what and when, while the PR has feedback from you that no
+**Merge PR** asks you to confirm, then sends the job to the merge step: the factory merges the base into the
+branch, waits for the PR's checks, has the merger agent fix a conflict or a failing check, then merges.
+It is refused, with a notice naming who wrote what and when, while the PR has feedback from you that no
 round has used yet; the next **Refresh queue** starts a round for it.
 
 <Tabs>
   <Tab title="Live">
-    Every run of the job, agents and gate, with status, model, verdict, tokens
+    Every run of the job, agents and waits for the PR's checks (`ci`), with status, model, verdict, tokens
     and cost. Select one to watch its console: assistant text, thinking, each tool call
     with its input, each tool result, the structured output, and the final
     line (turns, cost, duration, permission denials). A live run streams as it
@@ -380,8 +408,9 @@ round has used yet; the next **Refresh queue** starts a round for it.
   </Tab>
   <Tab title="Files">
     Every Markdown and log file the job wrote: `issue.md`, `intake.md`,
-    `spec.md`, `build.md`, each round's `checks.md`, `checks.log` and reviews,
-    `decision.md` and feedback.
+    `spec.md`, `build.md`, each round's reviews, `ci-<k>.md` (what the PR's
+    checks said), `ci-<k>-failed.log` and `merge-fix-<k>.md`, `decision.md`
+    and feedback.
   </Tab>
   <Tab title="Usage">
     Token usage and API-equivalent cost per run and per model: input,

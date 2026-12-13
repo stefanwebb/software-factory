@@ -1,32 +1,33 @@
 ---
 title: "Build rounds"
-description: "How build, gate and review loop, how the builder remembers earlier rounds, and when a human is asked."
+description: "How build and review loop, how each round starts from the latest base, how the builder remembers earlier rounds, and when a human is asked."
 icon: "arrows-rotate"
 ---
 
-A **round** is one pass of build → gate → review. A job gets `max_rounds`
-rounds (3 by default). A failed gate or a CHANGES review starts the next
-round. When rounds run out, the job goes to `needs-human` with a precise
-explanation.
+A **round** is one pass of build → review. A job gets `max_rounds`
+rounds (3 by default). A CHANGES review starts the next round. When rounds
+run out, the job goes to `needs-human` with a precise explanation.
+
+The repo's lint and tests aren't part of the loop. They run as the pull
+request's checks on GitHub from the moment a round is pushed, and the
+[merge step](/concepts/pipeline#the-merge-step) waits for them after approval.
 
 ```mermaid title="The round loop"
 flowchart TD
     start([spec written]) --> r["round N starts"]
-    r --> build["builder<br/>(resumed session)"]
+    r --> sync["orchestrator merges the<br/>latest base into the branch"]
+    sync -->|"clean, or a conflict<br/>for the builder to resolve"| build["builder<br/>(resumed session)"]
     build -->|BLOCKED| human([needs-human])
     build -->|problems left| fix["one fix-up turn"]
     fix -->|still broken| err(["error: job stops"])
     fix --> push
-    build -->|clean, committed| push["orchestrator pushes,<br/>opens/updates PR"]
-    push --> gate{"gate"}
-    gate -->|PASS| review{"reviewers"}
-    gate -->|FAIL| left1{"rounds left?"}
+    build -->|"clean, committed,<br/>path rules kept"| push["orchestrator pushes,<br/>opens/updates PR"]
+    push --> review{"reviewers"}
+    push -.->|"on GitHub, not waited for"| ci["the PR's checks start"]
     review -->|all PASS| approve([approve])
-    review -->|CHANGES| left2{"rounds left?"}
-    left1 -->|yes| r
-    left2 -->|yes| r
-    left1 -->|no| human
-    left2 -->|no| human
+    review -->|CHANGES| left{"rounds left?"}
+    left -->|yes| r
+    left -->|no| human
 ```
 
 ## Why each round runs
@@ -36,13 +37,40 @@ keeps it in `job.json` as `build_reason`:
 
 | Reason | When | What the builder is told |
 |---|---|---|
-| `initial` | Round 1 | Implement `spec.md`, run the checks, verify the acceptance criteria, commit. |
-| `gate` | The gate failed | Read `round-<N>/checks.md` and `checks.log`, fix the cause, commit. |
+| `initial` | Round 1 | Implement `spec.md`, test what you changed, verify the acceptance criteria, commit. |
 | `changes` | A reviewer asked for changes | Read every `review-*.md` in `round-<N>/` and address each finding in reviews whose verdict is CHANGES. |
-| `feedback` | You gave feedback, in the UI or on the PR | Read `feedback-<k>.md` (it overrides the spec and reviews) and `decision.md`. |
-| `conflict` | Merging hit a conflict with the base (once) | Run `git merge origin/<base>`, resolve the listed files keeping both sides' changes, run the checks, commit the merge. Report BLOCKED if both can't be kept. |
-| `fixup` | The builder left problems | Fix exactly these: wrong branch, uncommitted changes, no commits. |
+| `feedback` | You gave feedback, in the UI or on the PR | Read `feedback-<k>.md` (it overrides the spec and reviews) and `decision.md`, address it, test what you changed. |
+| `fixup` | The builder left problems | Fix exactly these: wrong branch, uncommitted changes, no commits, a change to a protected or forbidden path, or a base merge it didn't finish. |
 | `resume` | Interrupted mid-round | Check `git status` and `git log`, then finish this round. |
+
+The builder is told to run the linter and the tests that cover what it
+changed, not the whole suite (unless the suite takes about a minute, or the
+change touches shared helpers, fixtures or configuration). The pull
+request's checks run everything on GitHub.
+
+## The base is merged in first
+
+Before an `initial`, `changes` or `feedback` round, the orchestrator fetches
+`origin/<base>` and merges it into the job branch, so every round builds on
+current code and a conflict shows up while the builder is already at work.
+
+- **Clean merge.** The branch gets a merge commit (or nothing, if the base
+  hasn't moved). The builder has nothing to do about it.
+- **Conflict.** The orchestrator aborts its own merge and adds the conflict
+  to the round's task (`build_reason` gets a `sync` entry with the base and
+  the conflicting paths). The builder runs `git merge origin/<base>`,
+  resolves every file so that both the job's change and the base's changes
+  survive, commits the merge, and then does the round's work. If the two
+  sides can't both be kept without someone choosing, it reports BLOCKED and
+  the job goes to `needs-human` with the conflict in `decision.md`.
+
+A `fixup` or `resume` round doesn't merge the base again, and neither does a
+round whose worktree holds uncommitted work. A
+[replay](/reference/cli#factory-replay) never does: it stays on the commit the
+original job started from.
+
+A branch that falls behind after its last round is brought up to date in the
+merge step, where a conflict goes to the merger agent instead of the builder.
 
 ## One builder, many rounds
 
@@ -55,27 +83,26 @@ so a review finding costs a small follow-up, not a rebuild.
 sequenceDiagram
     participant O as Orchestrator
     participant B as Builder session
-    participant G as Gate
     participant R as Reviewers
 
     O->>B: --session-id S · "Build round 1: implement spec.md"
     B-->>O: READY (commits)
-    O->>G: checks.sh
-    G-->>O: FAIL
-    O->>B: --resume S · "Round 2: the gate failed, read round-1/checks.md"
-    B-->>O: READY (fix committed)
-    O->>G: checks.sh
-    G-->>O: PASS
-    O->>R: review round 2
+    O->>R: review round 1
     R-->>O: CHANGES (reviewer-code)
-    O->>B: --resume S · "Round 3: address review-code.md"
-    B-->>O: READY
+    O->>O: merge origin/main into the branch (conflict in app.py)
+    O->>B: --resume S · "Build round 2: address review-code.md. First, resolve the conflict in app.py"
+    B-->>O: READY (merge and fixes committed)
+    O->>R: review round 2
+    R-->>O: PASS
 ```
 
 Session files live in the job folder (`factory/jobs/<job>/claude/`), not your
 `~/.claude`. If a session can't be resumed (say its transcript is gone), the
 factory starts a fresh builder and tells it to read `git log` to see how far it
 got.
+
+The merger agent, which fixes a conflict or a failing check in the merge
+step, keeps a session of its own per job (`merger_session`) in the same way.
 
 Usage is counted once. A resumed session reports cumulative usage, so the
 factory records only the part used by this run.
@@ -84,11 +111,12 @@ factory records only the part used by this run.
 
 <CardGroup cols={2}>
   <Card title="Rounds run out" icon="battery-empty">
-    The last round's gate failed, or reviewers still want changes. `decision.md`
-    names the failing round and the outstanding reviewers.
+    Reviewers still want changes in the last round. `decision.md` names the
+    round and the outstanding reviewers.
   </Card>
   <Card title="The builder is blocked" icon="hand">
-    The spec contradicts itself, a human decision is needed, or the environment fails.
+    The spec contradicts itself, a human decision is needed, the environment
+    fails, or a conflict with the base can't keep both sides.
     The builder's explanation goes on the PR, or on the issue if there's no PR yet.
   </Card>
   <Card title="The approver escalates" icon="user-tie">
@@ -96,9 +124,11 @@ factory records only the part used by this run.
     product call. The question is posted on the PR.
   </Card>
   <Card title="Merging hits trouble" icon="code-merge">
-    The gate fails after syncing, or the branch conflicts with the base again
-    after the builder's one `conflict` round. That round runs even when rounds
-    are used up, but grants no extra ones.
+    The branch still conflicts with the base, or the PR's checks still fail,
+    after the merger's attempts (`[merge] fix_attempts`); the merger is
+    blocked; the PR has no checks, or they didn't finish in time; or the base
+    kept moving while the checks ran. The merger's attempts aren't rounds and
+    don't use the round budget.
   </Card>
 </CardGroup>
 

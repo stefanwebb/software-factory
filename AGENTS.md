@@ -1,42 +1,61 @@
 # software-factory
 
 An issue-driven software factory: a Python orchestrator (FastAPI) that runs
-headless Claude Code agents through intake → spec → build → gate → review →
-approve and opens one PR per GitHub issue. This repo is also built by the
-factory itself. Read `DESIGN.md` for how it works and why.
+headless Claude Code agents through intake → spec → build → review → approve
+→ merge and opens one PR per GitHub issue. The repo's lint and tests run as
+the PR's checks on GitHub; approved jobs merge one at a time, and a merger
+agent fixes a branch that conflicts or whose checks fail. This repo is also
+built by the factory itself. Read `DESIGN.md` for how it works and why.
 
 ## Setup and checks
 
 - Fresh checkout: `uv sync`
-- All checks (what the gate runs): `bash factory/checks.sh`
-  - `uv run ruff check src tests --select F,E9`
-  - `uv run pytest -q`
-- Hostile-input tests (skipped by default; run before a release):
-  `uv run pytest -q --hostile tests/test_hostile.py`
+- Lint: `uv run ruff check src tests --select F,E9`
+- Tests for what you changed: `uv run pytest -q tests/test_<area>.py`, or one test with `-k <name>`.
+  The whole suite takes minutes (`uv run pytest -q`), so run it only for a wide change (shared helpers,
+  `conftest.py`, the fake CLIs). Every pull request runs all of it on GitHub (`.github/workflows/ci.yml`):
+  lint, and one job per group of tests, in parallel. `tests/conftest.py` (`GROUPS`) says which file is in
+  which group, and `uv run pytest -q --group merge` runs one group. A new test file that isn't listed runs
+  with `units`; a new group needs its own job in the workflow (a test checks that they match).
+- Tests marked `@pytest.mark.extended` are slower edge cases: CI runs them on main, nightly and on request,
+  not on pull requests. Mark a test that way only when a faster test covers the core of what it checks.
+- Look at a UI change in a real page: `uv run python scripts/demo_server.py --port <your port>` serves the
+  web UI on throwaway data (a scratch repo, the fake CLIs, its own `$FACTORY_HOME`). Then load
+  `http://127.0.0.1:<port>/#/r/repo` (and `/graph`, `/pipeline`, `/usage`, `/tests`, `/feedback`,
+  `#/settings`) in the headless browser your prompt gives you: take a screenshot and open it. The page keeps
+  an event stream open, so `--dump-dom` never finishes on it; use screenshots. Stop the server when done.
 - Run the UI: `uv run factory serve`. One server serves every repository on the machine's list
   (`factory repos`); started inside a repo, it adds that repo first. Don't point a second server at a
-  repo another server is running jobs for: starting up marks its running jobs as interrupted.
+  repo another server is running jobs for: starting up marks its running jobs as interrupted. To check
+  the UI, use `scripts/demo_server.py` instead.
 
 ## Layout
 
-- `src/software_factory/factory.py`: the orchestrator and pipeline steps
+- `src/software_factory/factory.py`: the orchestrator and pipeline steps, the merge queue and the wait for
+  a PR's checks
 - `store.py`: `job.json` and the legal stage transitions
 - `claude.py`: building and streaming the `claude -p` command; turning
   events into display items; usage
 - `roles.py`: per-role tools, permission rules, JSON schemas, Markdown renderers
 - `prompts/*.md`: the agent prompts (`_common.md` goes into every agent)
-- `sandbox.py`: per-run `srt` sandbox profiles and environments for agents and the gate
+- `sandbox.py`: per-run `srt` sandbox profiles and environments for agents; local ports and the headless
+  browser for the roles in `[sandbox] loopback`
+- `pathrules.py`: protected, forbidden and escalate paths
 - `machine.py`: what belongs to the machine, not a repo: the list of repositories and the server's settings
 - `hub.py`: one `Factory` per listed repository, on one event bus; `notify.py`: desktop notifications
 - `deps.py`: `Depends on #N` declarations between queued issues, cycles, start order
 - `followups.py`: agents' suggested follow-ups: recording, de-duplication, `follow-ups.md`, the new-issue link
-- `gate.py`, `gitops.py`, `github.py`, `costs.py`, `server.py`, `cli.py`
+- `gitops.py`, `github.py`, `costs.py`, `server.py`, `cli.py`, `verifications.py` (the Tests view's data)
+- `.github/workflows/ci.yml`: this repo's checks. A job can't change it (`protected_paths`)
+- `scripts/demo_server.py`: the web UI on throwaway data, for looking at a UI change
 - `static/`: the vanilla-JS UI (no build step, no frameworks), installable as an app: `manifest.webmanifest`,
   `sw.js` (only ever serves `offline.html` when the server is down) and `icons/` (drawn by `scripts/make_icons.py`)
-- `templates/`: what `factory init` writes into a target repo
+- `templates/`: what `factory init` writes into a target repo (its config, and a starter CI workflow)
 - `docs/`: the Mintlify documentation site (`cd docs && npx mint dev` to preview);
   update it when behaviour it describes changes
-- `tests/`: pytest; `tests/fake_bin/{claude,gh}` simulate the CLIs, and
+- `tests/`: pytest; end-to-end runs are in `test_pipeline.py` (intake to approval), `test_merge.py` (the
+  merge step), `test_feedback.py`, `test_queue.py` and `test_followups.py`; `tests/fake_bin/{claude,gh}`
+  simulate the CLIs (the fake `gh` also plays a PR's checks: see its docstring), and
   `conftest.py` builds a sandbox repo with a local bare `origin` and gives each test its own machine folder;
   `fake_bin/srt` records each sandbox profile and runs the command unsandboxed, and `fake_bin/notify` records
   desktop notifications instead of showing them; `fake_bin/tailscale` records its calls and plays connected,
@@ -50,9 +69,10 @@ factory itself. Read `DESIGN.md` for how it works and why.
   call that changes state goes through `gitops.py`. Agents never push:
   `roles.DENY` denies `git push` and `gh` in every permission mode.
 - Stage changes go through `store.move`; add new transitions to `TRANSITIONS`.
-- New behaviour gets a test. Pipeline behaviour is tested end to end in
-  `tests/test_pipeline.py` with the fake CLIs. Extend `fake_bin/claude`'s
-  scenario options instead of mocking internals.
+- New behaviour gets a test. Pipeline behaviour is tested end to end with
+  the fake CLIs, in the file for its area (see Layout). Extend the fakes'
+  options (`fake_bin/claude`'s scenario, `fake_bin/gh`'s `ci` settings)
+  instead of mocking internals.
 - UI code builds DOM with `h()`/`fill()`; never `innerHTML` with data (issue
   titles are untrusted).
 - Agent prompts are original text under MIT; don't paste text from other

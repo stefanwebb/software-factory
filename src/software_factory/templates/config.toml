@@ -3,10 +3,10 @@
 # Anything you leave out falls back to the package defaults shown here.
 
 # How many jobs run at once. Every job between intake and merge holds a slot;
-# jobs waiting on a human or an issue author don't.
+# jobs waiting on a human, on an issue author or for their turn to merge don't.
 concurrency = 2
 
-# Build rounds (build -> gate -> review) per job before a human is asked.
+# Build rounds (build -> review) per job before a human is asked.
 max_rounds = 3
 
 # The branch every job starts from and its PR targets.
@@ -15,29 +15,32 @@ base_branch = "main"
 # How `gh pr merge` merges: "merge", "squash" or "rebase".
 merge_method = "squash"
 
-# When true, an APPROVE from the approver syncs the branch with the base,
-# re-runs the gate and merges the PR. When false, the PR is marked ready and
-# labelled for you to merge.
+# When true, an APPROVE from the approver sends the job to the merge step: one
+# job at a time, the branch gets the latest base, the PR's checks must pass
+# (see [ci]) and the PR is merged. When false, the PR is marked ready and
+# labelled for you; the Merge button then starts the same merge step.
 auto_merge = false
 
 # Files no job may modify or delete (fnmatch patterns; `*` also matches `/`).
-# The gate fails a branch that touches one. Adding new files is fine (a job
-# may add an agent under factory/agents/); see forbidden_paths for files a
-# branch may not even add.
+# The factory won't push a branch that touches one. Adding new files is fine
+# (a job may add an agent under factory/agents/); see forbidden_paths for
+# files a branch may not even add.
 protected_paths = [
-    "factory/checks.sh",
     "factory/config.toml",
     "factory/agents/*",
     "factory/mcp.json",
 ]
 
 # Files no job may add, modify, delete or rename (fnmatch patterns; `*` also
-# matches `/`). The gate fails a branch that touches one in any way. A new
+# matches `/`). The factory won't push a branch that touches one in any way. A new
 # .claude/settings.json on a branch could carry hooks and permission rules,
 # so unlike protected_paths, adding one fails too. The bare `.claude` entries
 # catch a `.claude` symlink, and matching ignores case (`.Claude/` counts), as
-# macOS's filesystem does. `[]` turns this off.
-forbidden_paths = [".claude", ".claude/*", "*/.claude", "*/.claude/*"]
+# macOS's filesystem does. The workflows are here because they are the checks
+# a branch is judged by, and because GitHub runs a workflow as soon as a
+# branch that has it is pushed, new ones included: before anyone has looked.
+# `[]` turns this off.
+forbidden_paths = [".claude", ".claude/*", "*/.claude", "*/.claude/*", ".github/workflows/*"]
 
 # Files that always need a human (fnmatch patterns; `*` also matches `/`).
 # A job may add, change, delete or rename them, but if its branch touches one
@@ -57,8 +60,34 @@ escalate_paths = [
     "migrations/*", "*/migrations/*",
 ]
 
-# Seconds before factory/checks.sh is killed.
-checks_timeout = 1800
+# The repo's lint, type checks and tests run as the pull request's checks on
+# GitHub (Actions workflows, or any commit status), not on this machine. The
+# merge step waits for them on the commit it is about to merge.
+[ci]
+# true: a PR merges only after every check on its head commit has passed, and
+# a PR with no checks goes to a human. false: merge without looking at checks.
+required = true
+# Seconds between looks at the PR's checks.
+poll = 15
+# Seconds to wait for the checks to finish before a human is asked.
+timeout = 1800
+# Seconds to wait for a first check to appear before deciding the PR has none.
+none_after = 120
+# The checks that must have reported before a pass counts, by the name the PR
+# shows: "<workflow> / <job>" for an Actions job, e.g. "CI / checks". Another
+# app's check (a docs preview, a bot) can report and pass before a workflow's
+# own checks even exist; naming yours closes that gap. A named check that never
+# reports ends in a timeout, so keep the names in step with the workflows.
+wait_for = []
+# With no names in wait_for: seconds after the merge step pushes a new commit
+# before a pass counts, to give every check time to appear.
+settle = 30
+
+[merge]
+# When an approved job's branch conflicts with the base, or its PR's checks
+# fail, the merger agent fixes the branch and the merge step tries again. This
+# is how many times per merge before a human is asked; 0 turns the merger off.
+fix_attempts = 2
 
 [labels]
 queue = "factory"
@@ -72,6 +101,7 @@ intake = "fable"
 spec-writer = "opus"
 builder = "opus"
 approver = "opus"
+merger = "opus"
 
 # Intake rates each job's risk; this picks the code reviewer's model for it.
 [routing]
@@ -94,12 +124,12 @@ security = { security = "opus" }
 #               action that isn't pre-approved below. No prompts, few stalls.
 #   "dontAsk" - strict allowlist: anything not pre-approved below is denied.
 # Either way, denials show on the run in the UI, the `deny` rules always win,
-# and each role keeps its tool set (intake, spec writer, reviewers and approver
-# have no Edit or Write tools).
+# and each role keeps its tool set (only the builder and the merger have Edit
+# and Write tools).
 mode = "auto"
-# Pre-approved for everyone: read-only tools. For the builder also: edits in
-# its worktree, git add/commit/status/diff/log/show/restore/rm/mv, checks.sh,
-# and these extra Bash patterns, e.g. "uv run *", "npm *", "pytest *".
+# Pre-approved for everyone: read-only tools. For the builder and the merger
+# also: edits in the worktree, git add/commit/status/diff/log/show/restore/rm/
+# mv/merge, and these extra Bash patterns, e.g. "uv run *", "npm *", "pytest *".
 builder_bash = []
 # Extra rules pre-approved for every agent, for tools it already has, e.g.
 # "Bash(make *)". This doesn't give an agent new tools: for MCP tools see [mcp].
@@ -109,11 +139,11 @@ extra_tools = []
 deny = []
 
 [sandbox]
-# Run every agent, and the gate's checks.sh, inside Anthropic's sandbox runtime
-# (`srt`; install: npm install -g @anthropic-ai/sandbox-runtime). It uses
-# Seatbelt on macOS and bubblewrap on Linux. Sandboxed, they can't read your
-# home folder (except the repo and the `read` paths below), the builder writes
-# only its worktree and the git objects it commits, other agents write nothing,
+# Run every agent inside Anthropic's sandbox runtime (`srt`; install:
+# npm install -g @anthropic-ai/sandbox-runtime). It uses Seatbelt on macOS
+# and bubblewrap on Linux. Sandboxed, they can't read your home folder (except
+# the repo and the `read` paths below), the builder and the merger write only
+# the worktree and the git objects they commit, other agents write nothing,
 # and the network reaches only Anthropic's API and `allowed_domains`: no
 # GitHub, so nothing can push. The orchestrator itself stays outside.
 # Agents log in with a token from `claude setup-token` (save it with
@@ -123,16 +153,34 @@ deny = []
 enabled = true
 binary = "srt"
 token_file = "~/.software-factory/oauth-token"
-# Hosts agents and checks may reach besides Anthropic's API, e.g. package registries.
+# Hosts agents may reach besides Anthropic's API, e.g. package registries.
 allowed_domains = ["pypi.org", "files.pythonhosted.org", "registry.npmjs.org"]
 # Paths in your home folder they may read: toolchains. Missing ones are skipped.
 # The claude binary's own folder is added automatically.
 read = ["~/.local/bin", "~/.local/share/uv", "~/.cache/uv", "~/.cargo", "~/.rustup", "~/.nvm", "~/.pyenv",
         "~/.npm", "~/.bun", "~/go"]
-# Paths the builder and checks may also write: package caches.
+# Paths every agent may also write: package caches.
 write = ["~/.cache/uv", "~/.npm", "~/.cargo/registry", "~/go/pkg"]
 # Environment variables passed through; every other one is dropped.
 env = []
+# Roles whose sandbox may use local ports: bind a dev server, and connect to
+# anything listening on this machine's loopback (a headless browser's debug
+# port, an editor's local bridge such as Blender's or Unity's). Needed to
+# check a UI change in a real page: e.g. ["builder", "reviewer-ux",
+# "reviewer-ui"]. It can't be narrowed to one port, so a listed role can reach
+# every local service, this factory's own server included; see
+# docs/security/sandbox.mdx before turning it on. Empty: no role.
+loopback = []
+# The headless browser the `loopback` roles get, to load pages from their dev
+# server: a Chromium-family binary (a path, or a name on PATH). Empty: the
+# chrome-headless-shell that Playwright installs (`npx playwright install
+# chromium`), if there is one; without a browser those roles just get the
+# ports. It runs inside the agent's sandbox as one process, so it reaches
+# only what the agent does: local pages, not the internet or your files.
+browser = ""
+# Unix socket paths every role may connect to (macOS; Linux can't filter by
+# path), e.g. a tool's control socket.
+unix_sockets = []
 
 [mcp]
 # MCP servers agents may use: a file in Claude Code's .mcp.json format

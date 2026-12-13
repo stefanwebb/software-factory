@@ -1,0 +1,211 @@
+---
+title: "Browser checks and local apps"
+description: "Let chosen roles start a dev server and load its pages in a headless browser, or talk to an app running on this machine such as Blender or Unity."
+icon: "display"
+---
+
+By default a sandboxed agent can't bind a port or connect to `localhost`, so
+it can't start a dev server, load a page or talk to an app on this machine.
+This page shows how to open that up for chosen roles. Everything here is set
+per repository, in that repo's `factory/config.toml` and `factory/mcp.json`.
+
+<Warning>
+  Every recipe on this page puts a role in `[sandbox] loopback`. That can't be
+  narrowed to one port: a listed role can connect to **every** service
+  listening on this machine's loopback, including the factory's own server,
+  whose API accepts writes from loopback. An agent in a listed role could
+  start, merge or reject jobs, change settings, or reach a local database or
+  dev tool. Read [Local ports](/security/sandbox#local-ports) before you turn
+  it on.
+</Warning>
+
+The headless browser below has been checked on macOS with `srt` 0.0.83. The
+Blender and Unity recipes have **not been tested**.
+
+## A headless browser for UI changes
+
+With this on, the builder and the UX and UI reviewers can start the app on a
+port of their own, load the changed pages, read the rendered DOM and look at
+a screenshot.
+
+<Steps>
+  <Step title="Install a browser">
+    The factory uses the `chrome-headless-shell` that Playwright installs, if
+    there is one (the newest, when there are several):
+
+    ```bash
+    npx playwright install chromium
+    ```
+
+    To use another Chromium-family binary, name it in `[sandbox] browser`: a
+    path, or a name on `PATH`.
+  </Step>
+  <Step title="List the roles">
+    ```toml factory/config.toml
+    [sandbox]
+    loopback = ["builder", "reviewer-ux", "reviewer-ui"]
+    browser = ""   # empty: Playwright's chrome-headless-shell
+    ```
+
+    These three roles are the ones the factory gives a port for a dev server:
+    `[ports] base` + `step` × the job's number, plus 0 for the builder, 1 for
+    `reviewer-ux` and 2 for `reviewer-ui`. The packaged prompts of those three
+    roles tell them to use the browser when they have one.
+  </Step>
+  <Step title="Say how to run the app">
+    Agents start the app the way the repo guidance says, so put the command in
+    `AGENTS.md`, with the port as a parameter. This repository's guidance
+    points at a script that serves the web UI on throwaway data:
+
+    ```bash
+    uv run python scripts/demo_server.py --port <port>
+    ```
+
+    When the guidance gives no safe way to run the app, the builder says in
+    its report that the page wasn't loaded, and a reviewer that couldn't look
+    at the running app says so in its notes.
+  </Step>
+  <Step title="Check it">
+    ```bash
+    factory doctor
+    ```
+    ```text
+    ok    [sandbox] loopback roles: builder, reviewer-ux, reviewer-ui
+    note  [sandbox] loopback: builder, reviewer-ux, reviewer-ui can reach every service on this machine's loopback, this factory's own server included
+    note  headless browser for those roles: /Users/you/Library/Caches/ms-playwright/chromium_headless_shell-…/chrome-headless-shell
+    ```
+  </Step>
+</Steps>
+
+### What the agent gets
+
+For a role in `loopback`, the factory writes a script at
+`<job folder>/sandbox/browser`, pre-approves it, and puts two commands in the
+agent's prompt:
+
+```bash
+# A picture of the page, which the agent then opens with Read:
+<job folder>/sandbox/browser --timeout=8000 --window-size=1280,900 --screenshot=$TMPDIR/page.png <url>
+
+# The page's DOM after its scripts ran:
+<job folder>/sandbox/browser --virtual-time-budget=3000 --dump-dom <url>
+```
+
+The script starts Chromium as one process inside the agent's own sandbox.
+Chromium's usual helper processes can't start there, which is why a normal
+Chrome or a Playwright test run won't work in the sandbox and this does.
+[Local ports](/security/sandbox#local-ports) has the details.
+
+### Limits
+
+- **It loads a URL and reports.** It can't click or type. To check
+  what happens after an interaction, the agent has to reach that state by
+  URL, or read the code.
+- **`--dump-dom` never finishes on a page that keeps a connection open**, such
+  as an event stream or a websocket. Use the screenshot for those pages.
+- **Each call is killed after 60 seconds.**
+- **Local pages only.** The browser reaches what the agent's sandbox reaches:
+  pages served from this machine, not the internet, and not your home folder.
+- **No browser, ports only.** When no browser is found, the listed roles
+  still get local ports (a dev server and `curl` work) but no script and no
+  browser commands in their prompt.
+- **The sandbox must be on.** With `[sandbox] enabled = false` the factory
+  writes no browser script.
+
+What was checked, on macOS with `srt` 0.0.83: a listed role binding a port,
+loading a page from its own dev server, taking a screenshot, and failing to
+reach the internet or the home folder through the browser. Linux hasn't been
+checked.
+
+A change whose page nobody loaded can still be approved. The approver is told
+that a manual check nobody ran isn't by itself a reason to escalate: it
+approves and puts the check in a follow-up, unless a mistake there would be
+costly or hard to undo.
+
+## Blender, through an MCP server
+
+<Note>
+  **Not tested.** This is how the pieces are meant to fit, from how the
+  sandbox and [MCP tools](/guides/mcp) work. Check the MCP server's own README
+  for its command, its tools and the port its add-on listens on.
+</Note>
+
+Blender is driven through an MCP server such as `blender-mcp`. The server is
+a local (stdio) process that the agent starts, so it runs inside the agent's
+sandbox. It talks to an add-on inside Blender over a socket on `localhost`
+(port 9876 by default). Blender itself runs **outside** the sandbox: you start
+it and turn the add-on's server on before the job runs.
+
+```json factory/mcp.json
+{
+  "mcpServers": {
+    "blender": {
+      "command": "uvx",
+      "args": ["blender-mcp"]
+    }
+  }
+}
+```
+
+```toml factory/config.toml
+[mcp]
+config = "factory/mcp.json"
+
+[mcp.tools]
+builder = ["mcp__blender"]
+
+[sandbox]
+# The MCP server connects to Blender's add-on on localhost.
+loopback = ["builder"]
+```
+
+`uvx` and its cache are covered by the default `[sandbox] read` and `write`
+paths, and PyPI by the default `allowed_domains`, so the server can be
+downloaded inside the sandbox. If your `uvx` lives somewhere else under your
+home folder, add its folder to `[sandbox] read`.
+
+## Unity, through its command line
+
+<Note>
+  **Not tested.** Check the Unity CLI's own documentation for its commands and
+  for how it connects to the Editor.
+</Note>
+
+Unity's command-line tool drives an Editor that is **already running**
+outside the sandbox. The agent runs the CLI as an ordinary Bash command, so
+there is no MCP server to configure. The role needs:
+
+- **Local ports**, to reach the running Editor: list it in `[sandbox]
+  loopback`. If the CLI connects through a Unix socket path instead, list
+  that path in `[sandbox] unix_sockets` (macOS only; Linux can't filter Unix
+  sockets by path).
+- **The CLI binary readable** inside the sandbox. Anything outside your home
+  folder already is. If it is under your home folder, add its folder to
+  `[sandbox] read`.
+- **The command pre-approved**, so the agent doesn't spend turns on refusals:
+  a `builder_bash` pattern for the builder and the merger, or an
+  `extra_tools` rule for every agent.
+
+```toml factory/config.toml
+[permissions]
+builder_bash = ["unity *"]
+
+[sandbox]
+loopback = ["builder"]
+read = ["~/.local/bin", "~/path/to/unity-cli"]   # keep the defaults you need
+unix_sockets = []                                 # the CLI's socket path, if it uses one
+```
+
+<Note>
+  Setting `read` replaces the default list, so copy the default entries you
+  still need from [Configuration](/reference/configuration).
+</Note>
+
+## What isn't expected to work
+
+- **Starting Blender or the Unity Editor inside the sandbox.** They are
+  multi-process desktop apps, and are expected to fail to start for the same
+  reason a normal Chromium does. Start them yourself, outside the sandbox.
+- **Pointing the app at the job.** The factory doesn't start these apps or
+  tell them which project or file to open. One running Editor or Blender
+  serves every job whose agents connect to it.

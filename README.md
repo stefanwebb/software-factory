@@ -3,9 +3,10 @@
 An issue-driven software factory for any GitHub repository. Label an issue
 `factory`, press **Run queue** in the web UI, and a pipeline of headless
 Claude Code agents decides whether the issue is worth building, writes a
-spec, builds it in its own git worktree, runs your checks, reviews it, and
-opens a pull request that closes the issue. Every PR description carries a
-live table of the job's token usage and API-equivalent spend.
+spec, builds it in its own git worktree, reviews it, and opens a pull request
+that closes the issue. Your lint and tests run as the pull request's checks on
+GitHub, and the factory merges a PR only after they pass. Every PR description
+carries a live table of the job's token usage and API-equivalent spend.
 
 The orchestrator is plain Python: a FastAPI server that runs the pipeline as a
 state machine and starts one `claude -p` process per agent step. You watch
@@ -21,13 +22,14 @@ intake ─────── NEEDS-INFO → asks the author on the issue, waits 
 spec-writer → spec.md
         ▼
 builder → commits in .worktrees/<job>; the orchestrator pushes and opens a draft PR
-        ▼            ▲
-gate ──── FAIL ──────┤  your factory/checks.sh, plus protected and forbidden path checks
-        ▼ PASS       │
-reviewers ─ CHANGES ─┘  code (+ ux & ui for UI changes, + security), in parallel
-        ▼ all PASS
+        ▼            ▲  (each round starts with the latest base merged into the branch)
+reviewers ─ CHANGES ─┘  code (+ ux & ui for UI changes, + security), in parallel,
+        ▼ all PASS      while GitHub runs the PR's checks
 approver ── APPROVE  → PR ready + labelled factory:approved (or auto-merge)
-         └─ ESCALATE → PR ready, question posted, labelled factory:needs-human
+        │   ESCALATE → PR ready, question posted, labelled factory:needs-human
+        ▼ you press Merge (or auto-merge)
+merge → one PR at a time: the latest base merged in, the PR's checks passed, then merged;
+        a merger agent fixes a conflict or a failing check
 ```
 
 ## Requirements
@@ -46,9 +48,8 @@ approver ── APPROVE  → PR ready + labelled factory:approved (or auto-merge
 ```bash
 cd your-project
 uv tool install git+https://github.com/stefanwebb/software-factory   # or: uv add --dev ...
-factory init            # writes factory/config.toml, factory/checks.sh, labels, .gitignore
-bash factory/checks.sh  # must pass on your default branch
-git add factory .gitignore && git commit -m "Add the software factory" && git push
+factory init            # writes factory/config.toml, a starter .github/workflows/ci.yml, labels, .gitignore
+git add factory .github/workflows .gitignore && git commit -m "Add the software factory" && git push
 claude setup-token      # once: a login token for the sandboxed agents
 factory token           # paste it; saved to ~/.software-factory/oauth-token (0600)
 factory doctor          # prerequisites, plus a self-test of the sandbox
@@ -60,9 +61,12 @@ list, and every repository on the list shows up in the same page, which you
 can install as a desktop app. It notifies you when a job needs you.
 
 `factory init` guesses your checks from `pyproject.toml`, `package.json`,
-`Cargo.toml`, `go.mod` or a `Makefile`. Edit `factory/checks.sh` until it runs
-your real lint, typecheck, test and build commands and exits non-zero on any
-failure. Then label an issue `factory` and press **Run queue**.
+`Cargo.toml`, `go.mod` or a `Makefile` and writes them into a starter GitHub
+Actions workflow, `.github/workflows/ci.yml`. A repository that already has a
+workflow keeps its own. Edit the workflow until it runs your real lint,
+typecheck, test and build commands on every pull request: the factory merges a
+PR only after its checks pass. Then label an issue `factory` and press
+**Run queue**.
 
 `factory init --agents` also copies the agent prompts into `factory/agents/`
 so you can tailor them (say, what the security reviewer should watch for in
@@ -76,7 +80,7 @@ factory init [--agents] [--force] [--no-labels]   set up the current repo
 factory serve [--port N] [--open]                 this machine's one server and its web UI
 factory add [PATH] | remove NAME | repos          the repositories that server serves
 factory status                                    jobs, stages, tokens and cost
-factory doctor [--checks]                         check claude, gh, origin, config, sandbox
+factory doctor                                    check claude, gh, origin, config, PR checks, sandbox
 factory token                                     save the agents' login token (stdin or prompt)
 ```
 
@@ -86,20 +90,24 @@ factory token                                     save the agents' login token (
   time, and resumes jobs that were interrupted. Each queued issue also has
   its own **Run** button.
 - **Live** shows every run of the selected job: intake, spec writer, each
-  build round, gate, every reviewer, the approver. Click one to stream its
+  build round, every reviewer, the approver, each wait for the PR's checks
+  and any merger run. Click one to stream its
   output: assistant text, tool calls and results, the structured verdict,
   denied permissions, and the final cost line. "Follow latest" jumps to each
   new run.
 - **Files** shows what each step wrote: `intake.md`, `spec.md`, `build.md`,
-  `round-N/checks.md`, `round-N/review-*.md`, `decision.md`.
+  `round-N/review-*.md`, `decision.md`, `round-N/ci-*.md`.
 - **Usage** breaks tokens and cost down per run and model.
 - **Actions** appear when a job waits on you: answer intake's questions,
   send feedback to the builder for another round, reject the job, or
   cancel/resume a running one.
 
-You approve by merging the PR on GitHub. The factory notices on the next
-queue refresh and marks the job merged; closing the PR without merging
-rejects the job. You can also give feedback on the PR itself: comments,
+You approve by merging. Press **Merge PR** on an approved job and the factory
+puts it in the merge queue: one PR at a time, it merges the latest base into
+the branch, waits for the PR's checks and merges. A merger agent fixes a
+conflict or a failing check, and what it can't fix comes back to you. Or merge
+the PR on GitHub yourself: the factory notices on the next queue refresh and
+marks the job merged; closing the PR without merging rejects the job. You can also give feedback on the PR itself: comments,
 reviews and inline comments from your own `gh` login start another round on
 the next refresh, and the factory replies on the PR once it's pushed.
 
@@ -110,25 +118,32 @@ the next refresh, and the factory replies on the PR once it's pushed.
 | Key | Default | |
 |---|---|---|
 | `concurrency` | 2 | jobs running at once |
-| `max_rounds` | 3 | build → gate → review rounds before a human is asked |
+| `max_rounds` | 3 | build → review rounds before a human is asked |
 | `base_branch` | detected | branch jobs start from and PRs target |
-| `merge_method` | `squash` | for auto-merge |
-| `auto_merge` | `false` | merge APPROVEd PRs (after syncing and re-gating) |
-| `protected_paths` | checks, config, agents | files no job may modify |
-| `forbidden_paths` | `.claude/` | files no job may add, modify, delete or rename |
-| `[models]` | fable / opus | model per fixed role |
+| `merge_method` | `squash` | how the merge step merges |
+| `auto_merge` | `false` | send APPROVEd PRs to the merge step without waiting for you |
+| `protected_paths` | config, agents, MCP servers | files no job may modify or delete |
+| `forbidden_paths` | `.claude/`, `.github/workflows/*` | files no job may add, modify, delete or rename |
+| `[ci] required` | `true` | merge only after every check on the PR's head commit has passed; a PR with no checks goes to a human |
+| `[ci] timeout` | 1800 | seconds to wait for the checks before a human is asked (also `poll`, `none_after`, `settle`) |
+| `[ci] wait_for` | `[]` | check names that must have reported before a pass counts, e.g. `"CI / checks"`; name yours when other apps post checks on your PRs |
+| `[merge] fix_attempts` | 2 | merger agent attempts per merge at a conflict or failing checks; 0 turns the merger off |
+| `[models]` | fable / opus | model per fixed role (intake, spec-writer, builder, approver, merger) |
 | `[routing]`, `[surface_reviewers]` | | reviewers and their models by risk and surface |
 | `[budget]` | none | per-role `--max-budget-usd` cap |
 | `[permissions] mode` | `auto` | `auto` (classifier) or `dontAsk` (strict allowlist) |
-| `[permissions] builder_bash` | `[]` | extra Bash patterns pre-approved for the builder, e.g. `"npm *"` |
+| `[permissions] builder_bash` | `[]` | extra Bash patterns pre-approved for the builder and the merger, e.g. `"npm *"` |
 | `[permissions] extra_tools` | `[]` | extra rules pre-approved for every agent, for tools it already has, e.g. `"Bash(make *)"` |
 | `[permissions] deny` | `[]` | extra rules denied for every agent |
 | `[mcp] config` | none | MCP servers file for agents (`.mcp.json` format), read from the main checkout |
 | `[mcp.tools]` | none | MCP tools per role, e.g. `builder = ["mcp__context7"]`; listed tools are pre-approved |
-| `[sandbox] enabled` | `true` | run agents and checks inside `srt` |
+| `[sandbox] enabled` | `true` | run agents inside `srt` |
 | `[sandbox] allowed_domains` | PyPI, npm | hosts reachable besides Anthropic's API |
 | `[sandbox] read`, `write` | toolchains, caches | home-folder paths sandboxed processes may read / write |
 | `[sandbox] env` | `[]` | environment variables passed through; all others are dropped |
+| `[sandbox] loopback` | `[]` | roles that may bind local ports and connect to this machine's loopback (a dev server, a headless browser); see Safety |
+| `[sandbox] browser` | Playwright's, if installed | the headless Chromium those roles get |
+| `[sandbox] unix_sockets` | `[]` | Unix socket paths every role may connect to |
 
 ## Cost
 
@@ -149,23 +164,32 @@ cancelled or crash before finishing report tokens without a price.
   for a strict allowlist instead. Intake, spec writer, reviewers and approver
   have no Edit/Write tools. `git push` and `gh` are denied for every agent in
   either mode: the orchestrator does those.
-- Agents and the gate's checks run inside Anthropic's sandbox runtime. They
-  can't read your home folder beyond the repo and toolchains. The builder
-  writes only its worktree and the git objects it commits, and other agents
+- Agents run inside Anthropic's sandbox runtime. They can't read your home
+  folder beyond the repo and toolchains. The builder and the merger write
+  only the job's worktree and the git objects they commit, and other agents
   write nothing. The network reaches only Anthropic's API and package
   registries (no GitHub). Each gets a clean environment and its own Claude
   config in the job folder. A branch whose commits contain the agents' token
   is never pushed. Without `srt` or the token, the factory refuses to run
   agents rather than run them unsandboxed.
+- `[sandbox] loopback` is off by default. A role listed there can bind local
+  ports and reach every service listening on this machine's loopback, not
+  just its own dev server. That includes the factory's own server, whose API
+  accepts writes from loopback, so an agent in such a role could start, merge
+  or reject jobs or change settings. It can't be narrowed to one port. Read
+  `docs/security/sandbox.mdx` before turning it on.
 - Agents get only the MCP servers in `[mcp] config`, and only the roles and
   tools `[mcp.tools]` names. `--strict-mcp-config` is always passed, so a
   `.mcp.json` committed on a branch, or your own MCP setup, never loads.
   Local servers run inside the agent's sandbox. A remote server's host is
   opened only for the roles that use it.
-- The gate runs the main checkout's `checks.sh`, so a branch can't weaken
-  the checks it's judged by, and fails any branch touching `protected_paths`
-  or `forbidden_paths`. Reviewers and the approver take repo guidance from
-  the base, and no agent loads project or local Claude Code settings.
+- Your lint and tests run as the pull request's checks on GitHub, and the
+  factory merges a PR only after every check on the commit it is about to
+  merge has passed. It won't push a branch that touches `protected_paths`
+  or `forbidden_paths`. The workflows are forbidden paths, so a branch can't
+  add or change the workflows it's judged by. Reviewers and the approver take repo
+  guidance from the base, and no agent loads project or local Claude Code
+  settings.
 - The server binds to localhost and refuses cross-origin or non-JSON writes.
 
 See [DESIGN.md](DESIGN.md) for how it works and why, and the full documentation in
@@ -175,7 +199,9 @@ See [DESIGN.md](DESIGN.md) for how it works and why, and the full documentation 
 
 ```bash
 uv sync
-uv run pytest        # runs the whole pipeline against fake claude/gh CLIs and a local git origin
+uv run ruff check src tests --select F,E9
+uv run pytest -q                 # everything: the whole pipeline against fake claude/gh CLIs and a local git origin
+uv run pytest -q --group merge   # one group; CI runs each group as its own job (.github/workflows/ci.yml)
 ```
 
 ## License

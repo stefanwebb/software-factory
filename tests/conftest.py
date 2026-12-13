@@ -28,6 +28,13 @@ intake = "haiku"
 spec-writer = "haiku"
 builder = "sonnet"
 approver = "haiku"
+merger = "haiku"
+
+[ci]
+poll = 0.02
+none_after = 0.2
+timeout = 10
+settle = 0
 
 [sandbox]
 enabled = true
@@ -36,13 +43,6 @@ env = ["FAKE_CLAUDE_DIR"]
 """
 
 TOKEN = "sk-ant-oat01-test-token-0123456789"
-
-CHECKS = """#!/usr/bin/env bash
-set -euo pipefail
-test -f feature.txt
-! grep -q bad feature.txt
-"""
-
 
 def sh(cwd: Path, *cmd: str) -> str:
     return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout
@@ -126,6 +126,15 @@ class Sandbox:
         state["offline"] = flag
         self.gh_state.write_text(json.dumps(state))
 
+    def set_ci(self, mode: str | None = None, **fields) -> None:
+        """How the fake gh plays PR checks: `mode` is auto, pass, fail, none or status; `fields` are
+        ci_late, ci_pending, ci_stale, ci_base_moves or ci_log (see fake_bin/gh)."""
+        state = self.gh()
+        if mode is not None:
+            state["ci"] = mode
+        state.update(fields)
+        self.gh_state.write_text(json.dumps(state))
+
     def set_issue_list_fails(self, flag: bool) -> None:
         """Make `gh issue list --state all` (the read of every issue) fail, and no other call."""
         state = self.gh()
@@ -202,19 +211,40 @@ class Sandbox:
         return f
 
 
+# Which CI job runs each test file (.github/workflows/ci.yml has one job per group, all in parallel). A file
+# that isn't listed runs with "units", so a new test file is never left out. Tests marked `extended` are the
+# "extended" group whatever their file: slower edge cases that run on main, nightly and on request, not on
+# every pull request.
+GROUPS = {
+    "test_pipeline": "pipeline",
+    "test_merge": "merge",
+    "test_feedback": "feedback",
+    "test_queue": "queue",
+    "test_followups": "followups",
+    "test_machine": "server",
+    "test_hostile": "hostile",
+}
+ALL_GROUPS = ("units", *dict.fromkeys(GROUPS.values()), "extended")
+
+
+def group_of(item) -> str:
+    if item.get_closest_marker("extended"):
+        return "extended"
+    return GROUPS.get(Path(str(item.fspath)).stem, "units")
+
+
 def pytest_addoption(parser) -> None:
-    parser.addoption("--hostile", action="store_true",
-                     help="also run the hostile-input tests (tests/test_hostile.py), e.g. before a release")
+    parser.addoption("--group", action="append", choices=ALL_GROUPS, default=[],
+                     help="run only this group of tests (repeatable); without it, every test runs")
 
 
 def pytest_collection_modifyitems(config, items) -> None:
-    """Hostile-input tests are slow pipeline runs: they run only on request, not in every job's gate."""
-    if config.getoption("--hostile"):
+    wanted = set(config.getoption("--group"))
+    if not wanted:
         return
-    skip = pytest.mark.skip(reason="hostile-input tests run only with --hostile")
-    for item in items:
-        if "hostile" in item.keywords:
-            item.add_marker(skip)
+    keep = [item for item in items if group_of(item) in wanted]
+    config.hook.pytest_deselected(items=[item for item in items if group_of(item) not in wanted])
+    items[:] = keep
 
 
 @pytest.fixture(autouse=True)
@@ -230,8 +260,9 @@ def machine_home(tmp_path: Path, monkeypatch) -> Path:
     return home
 
 
-@pytest.fixture
-def sandbox(tmp_path: Path, monkeypatch) -> Sandbox:
+def build_sandbox(tmp_path: Path, setenv) -> Sandbox:
+    """A scratch repository with a bare `origin`, set up for the fake CLIs; `setenv(name, value)` sets the
+    environment they read. The `sandbox` fixture uses it, and so does scripts/demo_server.py."""
     origin, repo = tmp_path / "origin.git", tmp_path / "repo"
     sh(tmp_path, "git", "init", "-q", "--bare", "-b", "main", str(origin))
     sh(tmp_path, "git", "clone", "-q", str(origin), str(repo))
@@ -240,7 +271,6 @@ def sandbox(tmp_path: Path, monkeypatch) -> Sandbox:
     (repo / "factory").mkdir()
     (repo / "factory" / "config.toml").write_text(CONFIG.format(auto_merge="false",
                                                                 token_file=tmp_path / "no-token-file"))
-    (repo / "factory" / "checks.sh").write_text(CHECKS)
     (repo / ".gitignore").write_text("/factory/jobs/\n/factory/replays/\n/factory/queue-order.json\n/.worktrees/\n")
     (repo / "README.md").write_text("demo\n")
     sh(repo, "git", "add", ".")
@@ -252,14 +282,19 @@ def sandbox(tmp_path: Path, monkeypatch) -> Sandbox:
     claude_dir.mkdir()
     gh_state = tmp_path / "gh.json"
     gh_state.write_text(json.dumps({"login": "operator", "issues": {}, "prs": {}}))
-    monkeypatch.setenv("FAKE_CLAUDE_DIR", str(claude_dir))
-    monkeypatch.setenv("FAKE_GH_STATE", str(gh_state))
-    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", TOKEN)
-    monkeypatch.setenv("GIT_AUTHOR_NAME", "Factory Test")
-    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "factory@example.com")
-    monkeypatch.setenv("GIT_COMMITTER_NAME", "Factory Test")
-    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "factory@example.com")
+    setenv("FAKE_CLAUDE_DIR", str(claude_dir))
+    setenv("FAKE_GH_STATE", str(gh_state))
+    setenv("CLAUDE_CODE_OAUTH_TOKEN", TOKEN)
+    setenv("GIT_AUTHOR_NAME", "Factory Test")
+    setenv("GIT_AUTHOR_EMAIL", "factory@example.com")
+    setenv("GIT_COMMITTER_NAME", "Factory Test")
+    setenv("GIT_COMMITTER_EMAIL", "factory@example.com")
     return Sandbox(repo.resolve(), origin, claude_dir, gh_state)
+
+
+@pytest.fixture
+def sandbox(tmp_path: Path, monkeypatch) -> Sandbox:
+    return build_sandbox(tmp_path, monkeypatch.setenv)
 
 
 async def settle(factory: Factory, timeout: float = 60) -> None:

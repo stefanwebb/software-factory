@@ -17,20 +17,21 @@ const PIPE_PAD = 16;
 // A step's settings, one string per line of its box.
 function pipelineLines(step) {
   if (step.kind === "start") return [`label: ${step.queue_label}`];
-  if (step.kind === "gate") {
-    return [step.checks, `timeout ${step.checks_timeout}s`,
-      `${step.protected_paths} protected`, `${step.forbidden_paths} forbidden patterns`];
-  }
   if (step.kind === "reviewer") {
     if (step.off) return ["off"];
     return [...step.by_risk.map((r) => `${r.risks.join(", ")}: ${r.model}`),
       ...step.by_surface.map((s) => `+ ${s.surface} surface: ${s.model}`)];
   }
   if (step.id === "merging") {
-    return [`merge method: ${step.merge_method}`, `${step.conflict_rounds} conflict round`, `up to ${step.merge_attempts} gates`];
+    return [`merge method: ${step.merge_method}`, "one PR at a time, base merged in",
+      step.ci_required ? `waits for the PR's checks (${step.ci_timeout}s)` : "PR checks not required",
+      step.fix_attempts ? `merger: ${step.model}, up to ${step.fix_attempts} fix${step.fix_attempts === 1 ? "" : "es"}` : "merger off"];
   }
   const lines = [];
   if (step.model) lines.push(`model: ${step.model}`);
+  if (step.id === "build") {
+    lines.push("merges the base in first", `${step.protected_paths} protected, ${step.forbidden_paths} forbidden`);
+  }
   if (step.escalate_paths !== undefined) lines.push(`escalate_paths ${step.escalate_paths ? "on" : "off"}`);
   if (step.label_name) lines.push(`label: ${step.label_name}`);
   return lines;

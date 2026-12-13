@@ -1,29 +1,31 @@
 ---
 title: "Sandbox"
-description: "Every agent and every gate run is wrapped in Anthropic's sandbox runtime, with a profile written for its role."
+description: "Every agent run is wrapped in Anthropic's sandbox runtime, with a profile written for its role."
 icon: "box"
 ---
 
 Permission rules match tool calls and command patterns, which leaves gaps: a
-command can be spelled many ways, and the gate runs tests the builder wrote.
-So, by default, every agent run and every gate run happens inside
+command can be spelled many ways, and the builder and the merger run tests
+that an agent wrote. So, by default, every agent run happens inside
 **Anthropic's sandbox runtime** (`srt`). It uses Seatbelt on macOS and
 bubblewrap on Linux, and routes all network traffic through a proxy with a
 domain allowlist. The orchestrator itself stays outside.
+
+The repo's full lint and test suite doesn't run on this machine: it runs as
+the pull request's checks on GitHub's runners (see
+[Writing checks](/guides/writing-checks)). What runs here is what the builder
+and the merger choose to run, inside their sandbox.
 
 ```mermaid title="What each process can reach"
 flowchart LR
     subgraph outside["Outside the sandbox"]
         orch["Orchestrator<br/>git push · gh"]
     end
-    subgraph b["builder sandbox"]
-        builder["claude -p builder"]
+    subgraph b["writer sandbox"]
+        builder["claude -p builder · merger"]
     end
     subgraph r["reader sandbox"]
         reader["intake · spec · reviewers · approver"]
-    end
-    subgraph g["gate sandbox"]
-        gate["checks.sh"]
     end
 
     anthropic(["api.anthropic.com"])
@@ -34,22 +36,26 @@ flowchart LR
 
     builder -->|read + write| wt
     reader -->|read only| wt
-    gate -->|read + write| wt
     builder & reader --> anthropic
-    builder & reader & gate --> registries
+    builder & reader --> registries
     orch --> github
-    builder & reader & gate -.-x|blocked| github
-    builder & reader & gate -.-x|blocked| home
+    builder & reader -.-x|blocked| github
+    builder & reader -.-x|blocked| home
 ```
 
 ## What each process may do
 
-| | builder | other agents | gate |
-|---|---|---|---|
-| **Read** in your home folder | the repo, toolchains (`[sandbox] read`), the `claude` binary | the same | the same, minus Claude |
-| **Write** | its worktree; the shared git dir's `objects`, `refs`, `logs`, `packed-refs`; its worktree's git dir; caches (`[sandbox] write`) | only its own Claude config and `$TMPDIR` | the worktree, caches, `$TMPDIR` |
-| **Network** | Anthropic's API + `allowed_domains` | Anthropic's API + `allowed_domains` | `allowed_domains` only |
-| **Login token** | yes | yes | no |
+| | builder, merger | other agents |
+|---|---|---|
+| **Read** in your home folder | the repo, toolchains (`[sandbox] read`), the `claude` binary | the same |
+| **Write** | the job's worktree; the shared git dir's `objects`, `refs`, `logs`, `packed-refs`; the worktree's git dir; caches (`[sandbox] write`); its own Claude config and `$TMPDIR` | its own Claude config, `$TMPDIR` and the caches in `[sandbox] write`; nothing in the repo or a worktree |
+| **Network** | Anthropic's API + `allowed_domains` | Anthropic's API + `allowed_domains` |
+| **Local ports** | none, unless the role is in `[sandbox] loopback` | the same |
+| **Login token** | yes | yes |
+
+The merger runs with the builder's profile: it works in the same worktree,
+on the same branch, when an approved job's branch conflicts with the base or
+its pull request's checks fail.
 
 Outside your home folder (`/usr`, `/opt/homebrew`, system files)
 everything stays readable, because that's how `srt` works. Your main repo's
@@ -66,7 +72,7 @@ reachable, so `git push` and `gh` fail at the network, however they're spelled.
 </ResponseField>
 <ResponseField name="Its own Claude config">
   `CLAUDE_CONFIG_DIR=factory/jobs/<job>/claude`. Session files for the
-  builder's `--resume` live with the job, and nothing can plant hooks or
+  builder's and the merger's `--resume` live with the job, and nothing can plant hooks or
   settings in your own `~/.claude`.
 </ResponseField>
 <ResponseField name="A login">
@@ -86,6 +92,77 @@ reachable, so `git push` and `gh` fail at the network, however they're spelled.
 
 Each run's profile is saved as `factory/jobs/<job>/sandbox/<run>.json`, so you
 can see exactly what any run was allowed.
+
+## Local ports
+
+By default no agent can bind a port or connect to anything on this machine's
+loopback (`localhost`, `127.0.0.1`), so no agent can start a dev server or
+load a page. Three per-repository settings in `[sandbox]` change that:
+
+```toml factory/config.toml
+[sandbox]
+# Roles whose sandbox may bind local ports and connect to the machine's loopback.
+loopback = ["builder", "reviewer-ux", "reviewer-ui"]
+# The headless browser those roles get: a Chromium-family binary (a path, or
+# a name on PATH). Empty: the chrome-headless-shell that Playwright installs.
+browser = ""
+# Unix socket paths every role may connect to.
+unix_sockets = []
+```
+
+<Warning>
+  **`loopback` opens every local service to the listed roles, the factory's
+  own server included.** It can't be narrowed to one port. An agent in a
+  listed role can connect to anything listening on this machine's loopback.
+  That includes the factory's web server, whose API accepts writes from
+  loopback: such an agent could call it to start, merge or reject jobs, or to
+  change settings. It also includes any local database, dev server or
+  developer tool that trusts connections from `localhost`. It is off by
+  default (`loopback = []`). This repository turns it on for `builder`,
+  `reviewer-ux` and `reviewer-ui`, the roles that check its web UI in a page.
+  List a role only if you accept that.
+</Warning>
+
+What a role in `loopback` gets:
+
+- **Local ports.** Its profile has `allowLocalBinding` set, so it can bind a
+  server to `127.0.0.1` and connect to `localhost`. The agent's prompt says so.
+  The builder and the UX and UI reviewers are also given a port of their own
+  for a dev server (see `[ports]` in [Configuration](/reference/configuration)).
+- **A headless browser, when one is installed.** `browser` names a
+  Chromium-family binary. When it is empty, the factory looks for the
+  `chrome-headless-shell` that Playwright installs (`npx playwright install
+  chromium`) and uses the newest one. The factory writes a script at
+  `<job folder>/sandbox/browser` that starts it, pre-approves that script for
+  the role, makes the browser's folder readable, and puts the two commands to
+  use in the agent's prompt. Without a browser the role gets the ports only.
+  [Browser checks and local apps](/guides/local-apps) shows how agents use it.
+
+The script starts Chromium as **one process** (`--headless --no-sandbox
+--single-process --no-zygote --in-process-gpu --disable-gpu
+--hide-scrollbars`, with its profile in `$TMPDIR`). Chromium normally starts
+helper processes that find each other through a Mach service on macOS, or a
+user namespace on Linux, and the sandbox refuses both. As one process it needs
+neither, so it starts inside the agent's own sandbox and is held to the same
+profile. `--no-sandbox` turns off Chromium's own sandbox, not `srt`. Each call
+is killed after 60 seconds.
+
+The browser can reach only what the agent can. It loads pages from this
+machine; the internet and your home folder stay unreachable through it.
+
+`unix_sockets` is separate from `loopback`: the socket paths it lists are
+open to **every** role, not only the listed ones. Filtering by path works on
+macOS only; Linux can't filter Unix sockets by path.
+
+<Note>
+  Checked on macOS with `srt` 0.0.83: a listed role binding a port, loading a
+  page from its own dev server in the browser, and taking a screenshot, with
+  the internet and the home folder still unreachable through the browser.
+  Nothing else here has been checked, Linux included.
+</Note>
+
+`factory doctor` reports the listed roles, repeats the warning above, and says
+which browser it found.
 
 ## Setup
 
@@ -115,10 +192,14 @@ allowed_domains = ["pypi.org", "files.pythonhosted.org", "registry.npmjs.org"]
 # Home-folder paths sandboxed processes may read: toolchains. Missing ones are skipped.
 read = ["~/.local/bin", "~/.local/share/uv", "~/.cache/uv", "~/.cargo", "~/.rustup",
         "~/.nvm", "~/.pyenv", "~/.npm", "~/.bun", "~/go"]
-# Home-folder paths the builder and checks may also write: package caches.
+# Home-folder paths agents may also write: package caches. Missing ones are skipped.
 write = ["~/.cache/uv", "~/.npm", "~/.cargo/registry", "~/go/pkg"]
 # Environment variables passed through. Agents can read them.
 env = []
+# See "Local ports" above before changing these three.
+loopback = []
+browser = ""
+unix_sockets = []
 ```
 
 <AccordionGroup>
@@ -131,12 +212,14 @@ env = []
     `static.crates.io` for Rust, or `proxy.golang.org` and `sum.golang.org` for Go.
     Add its cache to `write`.
   </Accordion>
-  <Accordion title="A check needs a service" icon="database">
-    Local Unix sockets (such as Docker's) are blocked. Prefer tests that don't
-    need external services, or run them outside the factory.
+  <Accordion title="A test needs a service" icon="database">
+    Local ports and Unix sockets (such as Docker's) are blocked unless you open
+    them: see [Local ports](#local-ports) for what that costs. Prefer tests
+    that don't need external services, or leave them to the pull request's
+    checks, which run on GitHub.
   </Accordion>
   <Accordion title="Turning it off" icon="toggle-off">
-    `enabled = false` runs agents and checks with your full privileges,
+    `enabled = false` runs agents with your full privileges,
     using your own `~/.claude` login. `factory doctor` notes it. Only do this
     on a disposable machine or VM.
   </Accordion>

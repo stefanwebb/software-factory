@@ -13,10 +13,10 @@ so jobs can't change it.
 
 <ParamField path="concurrency" type="integer" default="2">
   How many jobs run at once. Every job in a running stage holds a slot. Jobs
-  waiting on a human or an issue author don't.
+  waiting on a human, on an issue author or for their turn to merge don't.
 </ParamField>
 <ParamField path="max_rounds" type="integer" default="3">
-  Build rounds (build → gate → review) per job before a human is asked.
+  Build rounds (build → review) per job before a human is asked.
   Feedback grants this many more.
 </ParamField>
 <ParamField path="base_branch" type="string" default="detected">
@@ -26,32 +26,40 @@ so jobs can't change it.
   How PRs are merged: `merge`, `squash` or `rebase`.
 </ParamField>
 <ParamField path="auto_merge" type="boolean" default="false">
-  When true, an APPROVE syncs the branch with the base, re-runs the gate and
-  merges the PR. When false, the PR is marked ready and labelled for you to merge.
+  When true, an APPROVE sends the job to the merge step: one job at a time,
+  the branch gets the latest base, the pull request's checks must pass (see
+  [`[ci]`](#ci)) and the PR is merged. When false, the PR is marked ready and
+  labelled for you; the **Merge** button then starts the same merge step.
 </ParamField>
 <ParamField path="protected_paths" type="string[]">
   Files no job may modify or delete. `fnmatch` patterns, where `*` also matches `/`.
-  The gate fails a branch that touches one. Adding new files is fine, so a job
-  can add an agent under `factory/agents/`; use `forbidden_paths` for files a
-  branch may not even add.
-  Default: `["factory/checks.sh", "factory/config.toml", "factory/agents/*", "factory/mcp.json"]`.
+  The factory won't push a branch that touches one. The builder (or the merger) gets one more turn
+  to put the files back; if the branch still touches one, the job stops with an
+  error (the builder) or goes to `needs-human` (the merger). Adding new files is
+  fine, so a job can add an agent under `factory/agents/`; use `forbidden_paths`
+  for files a branch may not even add.
+  Default: `["factory/config.toml", "factory/agents/*", "factory/mcp.json"]`.
 </ParamField>
 <ParamField path="forbidden_paths" type="string[]">
   Files no job may add, modify, delete or rename. `fnmatch` patterns, where `*`
-  also matches `/`. The gate fails a branch that touches one in any way, with
-  rename detection off so a move in or out counts. Matching ignores case, so
+  also matches `/`. The factory won't push a branch that touches one in any
+  way, with rename detection off so a move in or out counts; it handles a hit
+  as it does for `protected_paths`. Matching ignores case, so
   `.Claude/settings.json` counts too: macOS's default filesystem treats it as
-  `.claude/settings.json`. `checks.md` lists the hits under `## Forbidden paths`.
-  `[]` turns this off; anything but a list of strings stops the job at the gate
-  and fails `factory doctor`.
-  Default: `[".claude", ".claude/*", "*/.claude", "*/.claude/*"]`, since a new
-  `.claude/settings.json` could carry hooks and permission rules. The bare
+  `.claude/settings.json`. The job's activity log lists the hits.
+  `[]` turns this off; anything but a list of strings stops the job at the
+  build step and fails `factory doctor`.
+  Default: `[".claude", ".claude/*", "*/.claude", "*/.claude/*", ".github/workflows/*"]`.
+  A new `.claude/settings.json` could carry hooks and permission rules. The bare
   `.claude` entries catch a branch that adds `.claude` as a symlink to another
-  folder.
+  folder. The workflows are here because they are the checks a branch is judged
+  by, and because GitHub runs a workflow as soon as a branch that has it is
+  pushed, new ones included: before anyone has looked. So a job can't add,
+  change, delete or rename a workflow.
 </ParamField>
 <ParamField path="escalate_paths" type="string[]">
   Files that always need a human. `fnmatch` patterns, where `*` also matches `/`.
-  A job may add, change, delete or rename them (the gate doesn't mind), but if
+  A job may add, change, delete or rename them (the branch is still pushed), but if
   its branch touches one, the job goes to `needs-human` at the approve step
   whatever the approver decides, even with `auto_merge = true`. `decision.md`
   and the PR comment list the matching files and keep the approver's own view.
@@ -77,8 +85,59 @@ so jobs can't change it.
   doesn't match a `uv.lock` at the repo root. `.github/*` is root only, as
   GitHub reads only the root `.github`.
 </ParamField>
-<ParamField path="checks_timeout" type="integer" default="1800">
-  Seconds before `factory/checks.sh` is killed (the gate then fails with exit 124).
+
+## [ci]
+
+The repo's lint, type checks and tests run as the pull request's checks on
+GitHub (GitHub Actions workflows, or any commit status), not on this machine.
+The merge step waits for them on the commit it is about to merge. See
+[Writing checks](/guides/writing-checks).
+
+<ParamField path="required" type="boolean" default="true">
+  `true`: a PR merges only after every check on its head commit has passed
+  (a skipped check counts as passed), and a PR with no checks goes to
+  `needs-human`. `false`: the factory merges without looking at checks.
+</ParamField>
+<ParamField path="poll" type="number" default="15">
+  Seconds between looks at the PR's checks.
+</ParamField>
+<ParamField path="timeout" type="number" default="1800">
+  Seconds to wait for the checks to finish before the job goes to `needs-human`.
+</ParamField>
+<ParamField path="none_after" type="number" default="120">
+  Seconds to wait for a first check to appear before deciding the PR has none.
+</ParamField>
+<ParamField path="wait_for" type="string[]" default="[]">
+  The checks that must have reported on the commit before a pass counts, by
+  the name the PR shows: `"<workflow> / <job>"` for an Actions job, e.g.
+  `"CI / checks"` (a job with a `name:` shows that name, e.g.
+  `"CI / tests (units)"`). Another app's check (a docs preview, a bot) can
+  report and pass before a workflow's own checks even exist, so "every
+  reported check passed" can be true too early; naming yours closes that gap.
+  A job that is skipped still reports, as skipped, so it counts as reported.
+  A named check that never reports ends the wait as a timeout: `ci-<k>.md`
+  lists it under `## Never reported` and the job goes to `needs-human`. Keep
+  the names in step with the workflows.
+</ParamField>
+<ParamField path="settle" type="number" default="30">
+  Used only when `wait_for` is empty. After the merge step pushes a new commit
+  (the base merged in, or a merger fix), a pass counts only once this many
+  seconds have gone by, to give every check time to appear. There is no delay
+  when the commit was already on GitHub from the build round.
+</ParamField>
+
+`required` must be `true` or `false`, `poll`, `timeout`, `none_after` and
+`settle` a number of seconds, 0 or more, and `wait_for` a list of non-empty
+strings. Anything else fails `factory doctor` (`FAIL  [ci] / [merge]`) and
+stops the job with an error when it reaches the merge step.
+
+## [merge]
+
+<ParamField path="fix_attempts" type="integer" default="2">
+  When an approved job's branch conflicts with the base, or its PR's checks
+  fail, the merger agent fixes the branch and the merge step tries again. This
+  is how many times per merge before the job goes to `needs-human`. `0` turns
+  the merger off. It must be a whole number, 0 or more.
 </ParamField>
 
 ## [labels]
@@ -103,7 +162,11 @@ intake = "fable"
 spec-writer = "opus"
 builder = "opus"
 approver = "opus"
+merger = "opus"
 ```
+
+The merger runs only when an approved job's branch conflicts with the base or
+its PR's checks fail (see [`[merge]`](#merge)).
 
 ## [routing] and [surface_reviewers]
 
@@ -139,7 +202,7 @@ reviewer-code = 1.0
   pre-approved. `dontAsk`: anything not pre-approved is denied.
 </ParamField>
 <ParamField path="builder_bash" type="string[]" default="[]">
-  Extra Bash patterns pre-approved for the builder, such as `"uv run *"` or `"npm *"`.
+  Extra Bash patterns pre-approved for the builder and the merger, such as `"uv run *"` or `"npm *"`.
 </ParamField>
 <ParamField path="extra_tools" type="string[]" default="[]">
   Extra rules pre-approved for every agent, for tools it already has, such as
@@ -152,7 +215,7 @@ reviewer-code = 1.0
 ## [sandbox]
 
 <ParamField path="enabled" type="boolean" default="true">
-  Run every agent and the gate's `checks.sh` inside Anthropic's sandbox runtime.
+  Run every agent inside Anthropic's sandbox runtime.
   See [Sandbox](/security/sandbox).
 </ParamField>
 <ParamField path="binary" type="string" default="srt">
@@ -162,7 +225,7 @@ reviewer-code = 1.0
   Where `factory token` saves the agents' login. Unreadable inside the sandbox.
 </ParamField>
 <ParamField path="allowed_domains" type="string[]">
-  Hosts agents and checks may reach besides Anthropic's API.
+  Hosts agents may reach besides Anthropic's API, such as package registries.
   Default: `["pypi.org", "files.pythonhosted.org", "registry.npmjs.org"]`.
 </ParamField>
 <ParamField path="read" type="string[]">
@@ -171,12 +234,41 @@ reviewer-code = 1.0
   Default: `~/.local/bin`, `~/.local/share/uv`, `~/.cache/uv`, `~/.cargo`, `~/.rustup`, `~/.nvm`, `~/.pyenv`, `~/.npm`, `~/.bun`, `~/go`.
 </ParamField>
 <ParamField path="write" type="string[]">
-  Paths in your home folder the builder and checks may also write: package caches.
+  Paths in your home folder every agent may also write: package caches.
   Default: `~/.cache/uv`, `~/.npm`, `~/.cargo/registry`, `~/go/pkg`.
 </ParamField>
 <ParamField path="env" type="string[]" default="[]">
   Environment variables passed through to sandboxed processes. Every other one
   is dropped. Agents can read these.
+</ParamField>
+<ParamField path="loopback" type="string[]" default="[]">
+  Roles whose sandbox may use local ports: bind a dev server, and connect to
+  anything listening on this machine's loopback. Needed to check a UI change in
+  a real page, for example `["builder", "reviewer-ux", "reviewer-ui"]`. Empty:
+  no role. It must be a list of strings; `factory doctor` fails on a name that
+  isn't a role. See [Browser checks and local apps](/guides/local-apps).
+</ParamField>
+
+<Warning>
+  `loopback` can't be narrowed to one port. A listed role can reach every
+  service listening on this machine's loopback, including the factory's own
+  server, whose API accepts writes from loopback. An agent in a listed role
+  could call that API (start, merge or reject jobs, change settings) or reach a
+  local database or dev tool. Read [Local ports](/security/sandbox#local-ports)
+  before turning it on.
+</Warning>
+
+<ParamField path="browser" type="string" default='""'>
+  The headless browser the `loopback` roles get, to load pages from their dev
+  server: a Chromium-family binary, as a path or a name on `PATH`. Empty: the
+  `chrome-headless-shell` that Playwright installs (`npx playwright install
+  chromium`), if there is one. Without a browser those roles just get the
+  ports. It runs inside the agent's sandbox as one process, so it reaches only
+  what the agent does: local pages, not the internet or your files.
+</ParamField>
+<ParamField path="unix_sockets" type="string[]" default="[]">
+  Unix socket paths every role may connect to, such as a tool's control socket.
+  macOS only: on Linux the sandbox can't filter sockets by path.
 </ParamField>
 
 ## [mcp]
@@ -188,6 +280,8 @@ reviewer-code = 1.0
 <ParamField path="tools" type="table">
   Role → MCP tools: `mcp__<server>` for all of a server's tools, or
   `mcp__<server>__<tool>`. Listed tools are added to the role's tool list and pre-approved.
+  The roles are `intake`, `spec-writer`, `builder`, `reviewer-code`,
+  `reviewer-security`, `reviewer-ux`, `reviewer-ui`, `approver` and `merger`.
 </ParamField>
 
 ```toml
@@ -295,6 +389,7 @@ intake = "haiku"
 spec-writer = "haiku"
 builder = "sonnet"
 approver = "haiku"
+merger = "sonnet"
 
 [routing]
 low = { code = "haiku" }

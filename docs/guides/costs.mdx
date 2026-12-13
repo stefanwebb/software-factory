@@ -56,7 +56,14 @@ total $0.18 API-equivalent
   this run alone. Older CLIs get the previous total subtracted.
 - **Cancelled or crashed runs** report tokens, counted from the assistant
   messages seen, but no price, and they're marked as partial in the table.
-- **Gate runs** cost nothing: they're your own `checks.sh`.
+- **Waits for the pull request's checks** use no tokens. Each wait in the
+  merge step is recorded as a `ci` step with its time and no cost, and has no
+  row in the PR's table. The minutes GitHub Actions spends running your
+  workflows aren't counted here.
+- **The merger** is an agent run like any other, on the `[models] merger`
+  model, with step `merge`. It runs only when an approved job's branch
+  conflicts with the base or its checks fail, at most `[merge] fix_attempts`
+  times per merge.
 
 <Info>
   The figure is Claude Code's **API list-price** estimate. On a Claude
@@ -73,7 +80,7 @@ total $0.18 API-equivalent
     `[budget] builder = 3.0` caps a runaway run. The job stops, and you can resume.
   </Card>
   <Card title="Good AGENTS.md and checks" icon="book">
-    Fewer failed gates and review rounds. Most cost is in the builder's rounds.
+    Fewer review rounds and fewer merge fixes. Most cost is in the builder's rounds.
   </Card>
   <Card title="Pre-approved commands" icon="check-double">
     `builder_bash` saves the turns spent on refusals and classifier decisions.

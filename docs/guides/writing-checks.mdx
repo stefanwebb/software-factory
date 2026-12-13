@@ -1,88 +1,332 @@
 ---
 title: "Writing checks"
-description: "factory/checks.sh is the gate: no reviewer starts until it passes. Make it run your real checks."
+description: "Your lint and tests run as the pull request's checks on GitHub. The factory merges a PR only after they pass."
 icon: "list-check"
 ---
 
-`factory/checks.sh` decides whether a branch works. The gate runs it after
-every build round, before any reviewer starts, and again before an
-auto-merge. The builder runs it too before it reports READY.
+The repo's lint, type checks and tests run as the **pull request's checks**
+on GitHub: GitHub Actions workflows, or anything else that reports a status
+on a commit. The factory doesn't run them on your machine. It pushes the
+job's branch, and at the [merge step](/concepts/pipeline#the-merge-step) it waits for the
+checks on the exact commit it is about to merge. A PR whose checks fail is
+never merged by the factory.
 
-```bash factory/checks.sh
-#!/usr/bin/env bash
-# This repository's checks. Exit 0 only when a branch is fit for review.
-set -euo pipefail
+While a job is being built, the builder runs the linter and the tests that
+cover what it changed, not the whole suite. Say how to run them in the repo's
+`AGENTS.md`. The full suite is the checks' job.
 
-uv sync --frozen --quiet
-uv run ruff check .
-uv run mypy .
-uv run pytest -q
+## What the factory waits for
+
+When it is a job's turn to merge, the factory merges the latest base into
+the branch, pushes, and then reads the PR's checks every `[ci] poll` seconds.
+
+- **Every check on the PR's head commit counts**: each GitHub Actions job,
+  and each commit status from another service. A failure in any of them is a
+  failure, whether or not you named it in `[ci] wait_for` (below).
+- **Only that commit's checks count.** The factory reads checks only when the
+  PR's head is the commit it pushed, so results for an older commit are never
+  used.
+- **A check passes** when it finished as success or neutral. A **skipped**
+  check doesn't hold a merge back. Anything else that finished (failure,
+  cancelled, timed out, a status of error) is a failure. The factory waits
+  until every check has finished before it calls a verdict.
+
+Checks start as soon as the builder's work is pushed, so they run while the
+reviewers work. If merging the base in adds nothing, the head commit is the
+one that was already checked, and a result that is already in is read
+straight away.
+
+| Verdict | Meaning | What the factory does |
+|---|---|---|
+| `PASS` | every check finished, none failed, and every check named in `wait_for` has reported | merges the PR (after one more look at the base, see below) |
+| `FAIL` | every check finished, at least one failed | starts the merger agent, up to `[merge] fix_attempts` times, then asks a human |
+| `NONE` | no check appeared within `[ci] none_after` seconds | sends the job to `needs-human`: add a workflow, or set `[ci] required = false` |
+| `TIMEOUT` | after `[ci] timeout` seconds, checks are still unfinished or a check named in `wait_for` never reported | sends the job to `needs-human` |
+
+If the base branch moved while the checks ran, the factory merges it in and
+waits for the checks again, up to 3 times, then asks a human.
+
+### Name the checks that must report
+
+"Every reported check passed" can be true too early. Another app's check (a
+docs preview, a bot) can report and pass within seconds of a push, before
+your workflow's own check runs even exist on the commit. On this repository's
+pull requests the docs preview's check does exactly that: it reports, as
+skipped, within seconds. A factory that looked at that moment would see one
+check and no failure, and merge.
+
+`[ci] wait_for` closes the gap. It lists the checks that must have reported
+on the commit before a pass counts, by the name the PR shows:
+`<workflow> / <job>` for an Actions job. The job part is the job's `name:`
+when it has one, otherwise its id:
+
+```toml factory/config.toml
+[ci]
+wait_for = ["CI / checks"]          # the starter workflow's one job
 ```
 
-## What `factory init` guesses
+- If any other app posts checks on your pull requests, name your own checks
+  here.
+- A named check that never reports ends the wait as `TIMEOUT` after
+  `[ci] timeout` seconds. `ci-<k>.md` lists it under `## Never reported`, and
+  the message on the job says "These never reported". So keep the names in
+  step with the workflows: rename a job and its old name never reports. This
+  repository names every pull-request job of its workflow and has a unit
+  test that compares the two lists.
+- A job that is skipped still reports, as skipped, so it counts as reported.
+  That covers a job switched off with a variable (below).
+- Don't name a job that doesn't run on pull requests.
 
-`factory init` writes a first version from what it finds in the repository:
+With `wait_for` empty (the default), the factory uses a delay instead. After
+the merge step pushes a **new** commit (the base merged in, or a merger fix),
+a pass counts only once `[ci] settle` seconds (30 by default) have gone by,
+to give every check time to appear. There is no delay when the commit was
+already on GitHub from the build round. A delay is a guess at how long
+GitHub takes; names are not, so prefer names.
 
-| Found | Commands |
-|---|---|
-| `pyproject.toml` (+ `uv.lock`) | `uv sync --frozen --quiet`, then `ruff check .`, `mypy .` and `pytest -q` for whichever the project uses, via `uv run` (or `python -m` without a lockfile) |
-| `package.json` | `npm ci` (with a lockfile) or `npm install`, then `npm run lint`, `typecheck`, `test`, `build` for the scripts that exist |
-| `Cargo.toml` | `cargo build --quiet`, `cargo test --quiet` |
-| `go.mod` | `go vet ./...`, `go test ./...` |
-| `Makefile` with a `test:` target | `make test` (only if nothing else matched) |
+## What `factory init` writes
 
-If it finds nothing, the script prints a reminder and exits 1, so the
-gate fails until you fill it in.
+`factory init` writes a starter workflow, `.github/workflows/ci.yml`, unless
+the repo already has a workflow there (`--force` doesn't change that). It
+has one job that runs on every pull request and on every push to the base
+branch. For a Python project with a `uv.lock` that uses ruff, mypy and pytest:
 
-## Rules for a good checks.sh
+```yaml .github/workflows/ci.yml
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# A new push to a branch replaces the run that was checking the old one.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --frozen --quiet
+      - run: uv run ruff check .
+      - run: uv run mypy .
+      - run: uv run pytest -q
+```
+
+The steps are a first guess from what it finds in the repository:
+
+| Found | Setup step | Commands |
+|---|---|---|
+| `pyproject.toml` with `uv.lock` | `astral-sh/setup-uv` | `uv sync --frozen --quiet`, then `uv run ruff check .`, `uv run mypy .` and `uv run pytest -q` for whichever the project uses |
+| `pyproject.toml` without `uv.lock` | `actions/setup-python`, then `python -m pip install -e .` | the same tools through `python -m` |
+| `package.json` | `actions/setup-node` | `npm ci` (with a lockfile) or `npm install`, then `npm run lint`, `typecheck`, `test`, `build` for the scripts that exist |
+| `Cargo.toml` | none | `cargo build --quiet`, `cargo test --quiet` |
+| `go.mod` | `actions/setup-go` | `go vet ./...`, `go test ./...` |
+| `Makefile` with a `test:` target | none | `make test` (only if nothing else matched) |
+
+If it finds nothing, the job prints a reminder and exits 1, so no PR merges
+until you fill it in. Read the file, make it run your real checks, then
+commit it and push it to the base branch. `factory doctor` prints a note
+under its `[ci] PR checks` line when checks are required and
+`.github/workflows/` has no workflow: unless another service reports checks
+on the repo's PRs, every merge will stop for a human.
+
+## Rules for good checks
 
 <Steps>
-  <Step title="Exit non-zero on any failure">
-    Keep `set -euo pipefail`. A check that prints an error but exits 0 lets
-    broken code through to review.
+  <Step title="Fail on any failure">
+    A step that prints an error but exits 0 lets broken code merge.
   </Step>
   <Step title="Be deterministic and non-interactive">
     No watch modes, no prompts, no flaky network calls. The same commit must
-    get the same verdict.
+    get the same verdict. A flaky check sends the merger agent after a
+    failure that isn't there.
   </Step>
   <Step title="Never rewrite files">
-    No `--fix`, no `--write`, no snapshot updates. The gate judges the commit
-    as it is. Fixing is the builder's job.
+    No `--fix`, no `--write`, no snapshot updates. The checks judge the commit
+    as it is. Fixing is the builder's job, or the merger's.
   </Step>
-  <Step title="Keep it fast">
-    It runs at least once per round per job. `checks_timeout` (default
-    1800 seconds) kills it, and the gate then fails with exit 124.
+  <Step title="Run on pull requests">
+    The factory reads the checks of the PR's head commit. A workflow that runs
+    only on pushes to the base reports nothing there, and the job ends up at
+    `needs-human` with `CI: NONE`.
   </Step>
-  <Step title="Pass on your default branch">
-    Run `bash factory/checks.sh` (or `factory doctor --checks`) on a clean
-    checkout. If it fails there, every job will fail the gate.
+  <Step title="Pass on your base branch">
+    If the checks fail on the base, they fail on every job's PR.
   </Step>
 </Steps>
 
-## How the gate runs it
+## Split a slow suite into parallel jobs
 
-- **The main checkout's copy**, with the job's worktree as the working directory.
-  A branch that edits `factory/checks.sh` changes nothing about how it is judged.
-- **Inside the sandbox** (when `[sandbox]` is on). The branch's tests were written
-  by the builder, so they're untrusted code. The gate's profile can write the
-  worktree, package caches and its temp folder, and reach only
-  `[sandbox] allowed_domains`. It has no Anthropic access and no login token.
-- **With `FACTORY_WORKTREE`** set to the worktree path, if your script needs it.
+Each job in a workflow is its own check on the PR, and jobs run in parallel.
+The factory waits for all of them, so the wait is as long as the slowest job,
+not their sum. This repository's workflow has a `lint` job and one job per
+group of tests:
 
-<Warning>
-  If your checks download dependencies, make sure their hosts are in
-  `[sandbox] allowed_domains`. PyPI and npm are allowed by default. Rust crates
-  (`crates.io`, `static.crates.io`) and Go modules (`proxy.golang.org`) are not.
-</Warning>
+```yaml .github/workflows/ci.yml
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.14"
+      - run: uv sync --frozen --quiet
+      - run: uv run ruff check src tests --select F,E9
+
+  tests-units:
+    name: tests (units)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.14"
+      - run: uv sync --frozen --quiet
+      - run: uv run pytest -q --group units
+
+  # …one job like this per group: pipeline, merge, feedback, queue, followups, server, hostile
+```
+
+How you split the tests is up to the repo. Here `tests/conftest.py` maps each
+test file to a group and adds a `--group` option to pytest; see
+[Development](/development).
+
+## Switch a job off without a commit
+
+Workflows are forbidden paths, so a factory job can't remove a check, and
+removing one yourself takes a commit. To switch a check off for a while
+(a job that is broken for reasons outside the repo, say), give each job an
+`if:` that reads a repository variable. This repository uses `CI_SKIP`:
+
+```yaml .github/workflows/ci.yml
+  tests-hostile:
+    name: tests (hostile)
+    if: ${{ !contains(format(',{0},', vars.CI_SKIP), ',tests-hostile,') }}
+```
+
+List the job ids to switch off, comma-separated with no spaces:
+
+```bash
+gh variable set CI_SKIP --body "tests-hostile,tests-server"   # switch two jobs off
+gh variable delete CI_SKIP                                    # everything back on
+```
+
+A job that is switched off shows as skipped on the PR, and a skipped check
+doesn't hold a merge back. It still reports, so it can stay in
+`[ci] wait_for`. The same goes for a job that only runs on some
+events: this repository's `tests-extended` job is skipped on pull requests
+and runs on pushes to `main`, nightly and on request.
+
+## Settings
+
+```toml factory/config.toml
+[ci]
+# true: a PR merges only after every check on its head commit has passed, and
+# a PR with no checks goes to a human. false: merge without looking at checks.
+required = true
+# Seconds between looks at the PR's checks.
+poll = 15
+# Seconds to wait for the checks to finish before a human is asked.
+timeout = 1800
+# Seconds to wait for a first check to appear before deciding the PR has none.
+none_after = 120
+# The checks that must have reported before a pass counts, by the name the PR
+# shows: "<workflow> / <job>" for an Actions job, e.g. "CI / checks".
+wait_for = []
+# With no names in wait_for: seconds after the merge step pushes a new commit
+# before a pass counts, to give every check time to appear.
+settle = 30
+
+[merge]
+# How many times per merge the merger agent may fix a conflict or failing
+# checks before a human is asked; 0 turns the merger off.
+fix_attempts = 2
+```
+
+With `required = false` the merge step never looks at the checks: it merges
+the base in, pushes and merges the PR.
+
+## When a check fails
+
+The factory saves what it saw and starts the **merger** agent in the job's
+worktree. The merger reads the failed output, fixes the cause and commits.
+The factory then checks the branch, pushes it and waits for the checks again.
+There is no new review and no new approval. After `fix_attempts` tries that
+didn't end in passing checks, or when the merger reports BLOCKED (the failure
+isn't caused by this branch, or needs a human decision), the job goes to
+`needs-human`. See [The merge step](/concepts/pipeline#the-merge-step) for the whole of it.
+
+## Reading a result
+
+Each wait for the checks writes `round-<N>/ci-<k>.md` in the job folder,
+where `<k>` counts the waits in that round:
+
+```markdown round-2/ci-1.md
+CI: FAIL
+COMMIT: 3f2a91c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6
+
+## Summary
+- 3 checks on 3f2a91c after 212s: 1 passed, 1 failed, 1 skipped
+
+## Checks
+- fail: `CI / tests (units)` https://github.com/OWNER/REPO/actions/runs/123/job/2
+- pass: `CI / lint` https://github.com/OWNER/REPO/actions/runs/123/job/1
+- skip: `CI / tests (hostile)` https://github.com/OWNER/REPO/actions/runs/123/job/3
+
+## Failed output
+The failed checks' output is in ci-1-failed.log, next to this file.
+```
+
+The first line is `CI: PASS`, `CI: FAIL`, `CI: NONE` or `CI: TIMEOUT`. An
+Actions job is named `<workflow> / <job>`; these are the names `[ci] wait_for`
+takes. On a `TIMEOUT`, a `## Never reported` section lists the checks named
+in `wait_for` that didn't show up on the commit.
+
+On a failure, `round-<N>/ci-<k>-failed.log` holds the failed steps' output of
+each failed Actions run (what `gh run view --log-failed` prints), cut to its
+last 400 lines per run. A failed check that isn't an Actions run has no output
+there, only its link. The merger is told to read both files.
+
+The job's card shows the last verdict as a `checks` pill, and the
+[Tests view](/guides/web-ui#tests) lists the repo's workflows with their jobs and
+every wait so far.
+
+## Workflows are forbidden paths
+
+The workflows are the checks a branch is judged by, so a job may not touch
+them: `.github/workflows/*` is in the default `forbidden_paths` (below). A
+job can't add, change, delete or rename a workflow. A branch that does is
+never pushed.
+
+Adding is refused too, not only changing, because GitHub runs a workflow as
+soon as a branch that has it is pushed, new ones included: before anyone has
+looked at it. To change the checks, commit the change yourself.
+
+If you take `.github/workflows/*` out of `forbidden_paths` so that jobs can
+edit CI, you accept that GitHub runs a pushed branch's workflows before
+anyone has looked. `escalate_paths` contains `.github/*` by default, so such
+a branch still goes to a human at the approve step instead of merging by
+itself.
 
 ## Protected paths
 
-The gate also fails any branch that **modifies or deletes** a file matching
-`protected_paths`. Adding new files there is allowed:
+Some files a job may add to but not change. The factory won't push a branch
+that **modifies or deletes** a file matching `protected_paths`. Adding new
+files there is allowed:
 
 ```toml factory/config.toml
 protected_paths = [
-    "factory/checks.sh",
     "factory/config.toml",
     "factory/agents/*",
     "factory/mcp.json",
@@ -90,53 +334,60 @@ protected_paths = [
 ```
 
 Patterns use `fnmatch`, where `*` also matches `/`. Add anything a job should
-never change, such as CI workflows (`.github/workflows/*`), lockfiles you
-manage by hand, or deployment config. The builder is told the list and
-reports BLOCKED if the spec can't be met without touching one.
+never change, such as lockfiles you manage by hand or deployment config. The
+builder and the merger are told the list, and report BLOCKED if the work
+can't be done without touching one.
+
+The orchestrator checks the rule each time the builder or the merger
+finishes, before it pushes. A branch that breaks it gets one more turn to put
+the file back. If it still breaks the rule after that turn, the branch isn't
+pushed: a builder's job stops with an error, and a merger's goes to
+`needs-human`.
 
 ## Forbidden paths
 
 Protected paths let a branch add files, so a job can add an agent under
 `factory/agents/`. For files a branch may not even add, use `forbidden_paths`.
-The gate fails any branch that **adds, modifies, deletes or renames** a
+The factory won't push a branch that **adds, modifies, deletes or renames** a
 matching file. Rename detection is off, so moving a file in or out counts too:
 
 ```toml factory/config.toml
-forbidden_paths = [".claude", ".claude/*", "*/.claude", "*/.claude/*"]
+forbidden_paths = [".claude", ".claude/*", "*/.claude", "*/.claude/*", ".github/workflows/*"]
 ```
 
-The default covers Claude Code's `.claude/` folders at any depth, because a new
+The default covers the workflows (above) and Claude Code's `.claude/` folders at any depth, because a new
 `.claude/settings.json` could carry hooks and permission rules. The bare
 `.claude` and `*/.claude` entries catch a `.claude` symlink pointing at another
-folder. Matching ignores case, so `.Claude/settings.json` fails too, as it would
-load on macOS's case-insensitive filesystem. Agents don't load these files
-anyway (`--setting-sources user`), so the gate stops a branch from shipping
-one. `[]` turns the check off. The builder is told the list.
+folder. Matching ignores case, so `.Claude/settings.json` is refused too, as it
+would load on macOS's case-insensitive filesystem. Agents don't load these
+files anyway (`--setting-sources user`), so the rule is there to stop a branch
+from shipping one. `[]` turns the check off. The builder and the merger are
+told the list, and a branch that breaks the rule is handled as for protected
+paths.
 
-## Reading a gate result
+## Optional: make GitHub refuse the merge too
 
-Each gate run writes `round-<N>/checks.md`:
+The factory waits for the checks before every merge it makes, whatever
+GitHub's settings are. It has no say over merges made another way: someone
+pressing GitHub's merge button, or `gh pr merge` in a terminal. To make
+GitHub itself refuse a PR whose checks haven't passed, protect the base
+branch and name the jobs as required checks. This is optional, and the
+factory doesn't set it up or need it.
 
-```markdown round-1/checks.md
-GATE: FAIL
-COMMIT: 3f2a91c…
-
-## Summary
-- checks.sh failed with exit 1 in 14s
-- Protected paths: none changed
-- Forbidden paths: none changed
-- Commit 3f2a91c
-
-## Protected paths
-None changed.
-
-## Forbidden paths
-None changed.
-
-## checks.sh
-Exit 1 in 14s. Last 80 lines of checks.log:
-…
+```bash
+gh api -X PUT repos/OWNER/REPO/branches/main/protection --input - <<'EOF'
+{
+  "required_status_checks": {"strict": true, "contexts": ["checks"]},
+  "enforce_admins": true,
+  "required_pull_request_reviews": null,
+  "restrictions": null
+}
+EOF
 ```
 
-The full output is in `checks.log`. On a FAIL with rounds left, the builder is
-resumed and told to read both.
+`contexts` are the job names as GitHub shows them on a PR: `checks` for the
+starter workflow, or names such as `lint` and `tests (units)` when you have
+split it. List only jobs that run on pull requests. `strict` makes GitHub
+also require the branch to contain the latest base, which the factory's merge
+step already does. Check GitHub's documentation on branch protection for what
+each field does before you apply it.

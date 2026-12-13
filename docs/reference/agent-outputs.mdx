@@ -65,7 +65,7 @@ human can skim. They appear in the UI, in the files and in the PR.
   Markdown: the commands run and whether each passed.
 </ResponseField>
 <ResponseField name="log" type="string" required>
-  This round only: what was done, and how each gate failure, review finding or feedback point was handled.
+  This round only: what was done, and how each review finding or feedback point was handled.
   `build.md` keeps every round's log.
 </ResponseField>
 <ResponseField name="blocked" type="string" required>
@@ -114,11 +114,45 @@ The same schema for `code`, `security`, `ux` and `ui`.
   See [follow-ups](#follow-ups).
 </ResponseField>
 
+## merger → round-N/merge-fix-&lt;k&gt;.md
+
+The merger runs only at the merge step, when an approved job's branch
+conflicts with the base or its pull request's checks fail (see
+[The pipeline](/concepts/pipeline)).
+
+<ResponseField name="status" type='"READY" | "BLOCKED"' required>
+  READY when the conflict is resolved or the failure is fixed, what the merger ran passes, and
+  everything is committed. BLOCKED sends the job to `needs-human`.
+</ResponseField>
+<ResponseField name="summary" type="string[]" required />
+<ResponseField name="changes" type="string" required>
+  Markdown: the files changed and why. Empty when nothing changed.
+</ResponseField>
+<ResponseField name="log" type="string" required>
+  Markdown: what was wrong (the conflict, or the failing check and its cause) and what the merger did about it.
+  Posted on the PR.
+</ResponseField>
+<ResponseField name="blocked" type="string" required>
+  For BLOCKED: exactly what blocks the merger, and the decision a human must make. Otherwise empty.
+</ResponseField>
+
+The file's first line is `STATUS: READY` or `STATUS: BLOCKED`. Then come
+`## Problem` (written by the orchestrator: the conflicting paths, or which
+checks failed on which commit and where their output is), `## Summary`,
+`## Blocked` (only when blocked), `## Changes` and `## Log`. `<k>` counts the
+merger's fixes within the round. After a READY fix that can be pushed, the
+orchestrator comments on the PR under `Factory: merge fix <n>`, where `<n>`
+counts the attempts of this merge: the problem's first line, then `log`.
+
+The `round-N/ci-<k>.md` files next to it don't come from an agent. The
+orchestrator writes one each time it waits for the PR's checks, from what
+GitHub reported: see [The job folder](/concepts/job-folder).
+
 ## Follow-ups
 
 The builder, every reviewer and the approver also return `follow_ups`: work
-they noticed that is worth doing but isn't part of this job. Intake and the
-spec writer don't have the field.
+they noticed that is worth doing but isn't part of this job. Intake, the
+spec writer and the merger don't have the field.
 
 <ResponseField name="follow_ups" type="object[]" required>
   At most 3 items, and usually none. Not for problems that block the job: the builder reports BLOCKED, a

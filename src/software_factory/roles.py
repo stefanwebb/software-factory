@@ -2,7 +2,7 @@
 
 Agents return their verdicts as structured output (`--json-schema`). The
 orchestrator writes each step's markdown file from it, so only the builder
-needs to write anything, and only inside its worktree.
+and the merger write anything, and only inside the job's worktree.
 """
 
 from __future__ import annotations
@@ -14,9 +14,10 @@ from urllib.parse import urlparse
 
 from .claude import AgentSpec
 from .config import Config, ConfigError
+from .sandbox import WRITERS
 
 REVIEWERS = ("code", "security", "ux", "ui")
-ROLES = ("intake", "spec-writer", "builder", *(f"reviewer-{r}" for r in REVIEWERS), "approver")
+ROLES = ("intake", "spec-writer", "builder", *(f"reviewer-{r}" for r in REVIEWERS), "approver", "merger")
 
 # ---- Output schemas ---------------------------------------------------------
 
@@ -65,7 +66,7 @@ SCHEMAS: dict[str, dict] = {
                                                    met={"type": "boolean"},
                                                    evidence=_str("The command and its result, or what you observed"))},
         validation=_str("Markdown: the commands you ran and whether each passed."),
-        log=_str("Markdown: what you did this round, and how you handled each gate failure, review finding or feedback point."),
+        log=_str("Markdown: what you did this round, and how you handled each review finding or feedback point."),
         blocked=_str("For BLOCKED: exactly what blocks you. Otherwise empty."),
         follow_ups=FOLLOW_UPS,
     ),
@@ -86,6 +87,13 @@ SCHEMAS: dict[str, dict] = {
                                                  how=_str("How you know"))},
         for_human=_str("For ESCALATE: the exact decision or check needed from a human, and the files to look at. Otherwise empty."),
         follow_ups=FOLLOW_UPS,
+    ),
+    "merger": _obj(
+        status=_enum("READY", "BLOCKED"),
+        summary=SUMMARY,
+        changes=_str("Markdown: the files changed and why. Empty when nothing changed."),
+        log=_str("Markdown: what was wrong (the conflict or the failing check and its cause) and what you did about it."),
+        blocked=_str("For BLOCKED: exactly what blocks you, and the decision a human must make. Otherwise empty."),
     ),
 }
 
@@ -164,11 +172,10 @@ def agent_spec(config: Config, role: str, model: str, worktree: Path | None) -> 
     perms = config["permissions"]
     if role == "intake":
         tools, allowed = list(READ), list(READ)
-    elif role == "builder":
+    elif role in WRITERS:
         assert worktree is not None
         tools = [*READ, "Edit", "Write", "Bash"]
         allowed = [*READ, _abs_rule("Edit", worktree), _abs_rule("Write", worktree), *GIT_READ, *GIT_WRITE,
-                   "Bash(bash factory/checks.sh)", f"Bash(bash {config.paths.checks})",
                    *(f"Bash({p})" for p in perms.get("builder_bash", []))]
     else:
         tools, allowed = [*READ, "Bash"], [*READ, *GIT_READ]
@@ -225,6 +232,35 @@ def build_md(o: dict, title: str, log: list[str]) -> str:
         out += ["", "## Blocked", o["blocked"].strip() or "(no reason given)"]
     out += ["", "## Changes", o["changes"].strip() or "(none)", "", "## Acceptance criteria", criteria,
             "", "## Validation", o["validation"].strip() or "(none)", "", "## Log", *log]
+    return "\n".join(out) + "\n"
+
+
+def merge_fix_md(o: dict, problem: str) -> str:
+    """round-N/merge-fix-<k>.md: what the merger did about a conflict or failing checks."""
+    out = [f"STATUS: {o['status']}", "", "## Problem", problem.strip(), "", "## Summary", _bullets(o["summary"])]
+    if o["status"] == "BLOCKED":
+        out += ["", "## Blocked", o["blocked"].strip() or "(no reason given)"]
+    out += ["", "## Changes", o["changes"].strip() or "(none)", "", "## Log", o["log"].strip() or "(none)"]
+    return "\n".join(out) + "\n"
+
+
+def ci_md(verdict: str, head: str, checks: list[dict], seconds: int, log: str | None,
+          missing: list[str] = ()) -> str:
+    """round-N/ci-<k>.md: what the pull request's checks said about one commit."""
+    count = {state: sum(c["state"] == state for c in checks) for state in ("pass", "fail", "skip", "pending")}
+    if verdict == "NONE":
+        summary = f"No check was reported for {head[:7]} after {seconds}s"
+    else:
+        summary = (f"{len(checks)} check{'s' if len(checks) != 1 else ''} on {head[:7]} after {seconds}s: "
+                   f"{count['pass']} passed, {count['fail']} failed, {count['skip']} skipped"
+                   + (f", {count['pending']} unfinished" if count["pending"] else ""))
+    out = [f"CI: {verdict}", f"COMMIT: {head}", "", "## Summary", f"- {summary}", "", "## Checks",
+           "\n".join(f"- {c['state']}: `{c['name']}`" + (f" {c['url']}" if c.get("url") else "")
+                     for c in sorted(checks, key=lambda c: (c["state"] != "fail", c["name"]))) or "None."]
+    if missing:
+        out += ["", "## Never reported", *(f"- `{name}`" for name in missing)]
+    if log:
+        out += ["", "## Failed output", f"The failed checks' output is in {log}, next to this file."]
     return "\n".join(out) + "\n"
 
 

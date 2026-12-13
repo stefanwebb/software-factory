@@ -43,7 +43,7 @@ branch never loads, and neither do your personal MCP servers.
     Name a whole server with `mcp__<server>` or one tool with
     `mcp__<server>__<tool>`. Keys are role names: `intake`, `spec-writer`,
     `builder`, `reviewer-code`, `reviewer-security`, `reviewer-ux`,
-    `reviewer-ui`, `approver`.
+    `reviewer-ui`, `approver`, `merger`.
   </Step>
   <Step title="Check it">
     ```bash
@@ -88,6 +88,13 @@ outside your home folder is, such as `/usr/bin` and `/opt/homebrew`. In your hom
 add its location to `[sandbox] read`. If it downloads packages (for example
 `npx -y some-mcp`), its registry must be in `allowed_domains` and its cache
 in `[sandbox] write`. The npm registry and `~/.npm` are allowed by default.
+
+A local server that talks to an app running on this machine (Blender's
+add-on, an editor's bridge) connects to it over `localhost`, which the
+sandbox blocks by default. The role needs to be in `[sandbox] loopback`, and
+that opens more than the one port: see
+[Browser checks and local apps](/guides/local-apps) for the recipe and
+[Local ports](/security/sandbox#local-ports) for what it costs.
 
 <Warning>
   **API keys.** Servers usually read keys from the environment, for example

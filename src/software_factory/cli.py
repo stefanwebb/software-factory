@@ -22,7 +22,7 @@ from . import __version__, costs, denials, machine, roles, tailnet
 from .config import (MIN_WATCH_INTERVAL, Config, ConfigError, Paths, check_claude_extra_args, check_escalate_paths,
                      check_forbidden_paths, check_watch_interval, find_repo, load)
 from .roles import ROLES
-from .sandbox import Sandbox
+from .sandbox import Sandbox, find_browser
 
 if TYPE_CHECKING:
     from .store import Store
@@ -56,7 +56,7 @@ def detect_base(repo: Path) -> str:
 
 
 def detect_checks(repo: Path) -> list[str]:
-    """A first guess at the repo's checks; `factory init` writes them commented if unsure."""
+    """A first guess at the repo's checks, for the CI workflow `factory init` writes."""
     cmds: list[str] = []
     if (repo / "pyproject.toml").exists():
         text = (repo / "pyproject.toml").read_text()
@@ -85,14 +85,33 @@ def detect_checks(repo: Path) -> list[str]:
     return cmds
 
 
-def checks_script(cmds: list[str]) -> str:
-    template = resources.files("software_factory").joinpath("templates/checks.sh").read_text()
+# What a runner needs before a repo's commands work, by the file that says the repo uses it.
+CI_SETUP = (
+    ("uv.lock", ["- uses: astral-sh/setup-uv@v10.4.2"]),
+    ("package.json", ["- uses: actions/setup-node@v7", "  with:", "    node-version: lts/*"]),
+    ("go.mod", ["- uses: actions/setup-go@v7", "  with:", "    go-version-file: go.mod"]),
+)
+
+
+def ci_workflow(repo: Path, base: str, cmds: list[str]) -> str:
+    """A starter .github/workflows/ci.yml: one job that runs the detected checks on every pull request."""
+    template = resources.files("software_factory").joinpath("templates/ci.yml").read_text()
+    steps = [line for marker, lines in CI_SETUP if (repo / marker).exists() for line in lines]
+    if (repo / "pyproject.toml").exists() and not (repo / "uv.lock").exists():
+        steps += ["- uses: actions/setup-python@v7", "  with:", '    python-version: "3.x"',
+                  "- run: python -m pip install -e ."]
     if cmds:
-        body = "\n".join(cmds)
+        steps += [f"- run: {cmd}" for cmd in cmds]
     else:
-        body = ('echo "factory/checks.sh has no checks yet: add this repo\'s test, lint, typecheck and build '
-                'commands." >&2\nexit 1')
-    return template.replace("{{CHECKS}}", body)
+        steps += ["- run: |", '    echo "No checks yet: add this repo\'s test, lint, typecheck and build commands." >&2',
+                  "    exit 1"]
+    return (template.replace("{{BASE}}", base)
+            .replace("{{STEPS}}", "\n".join(f"      {line}" for line in steps)))
+
+
+def workflow_files(paths: Paths) -> list[Path]:
+    """The repo's GitHub Actions workflows."""
+    return sorted(p for p in paths.workflows.glob("*.y*ml") if p.is_file()) if paths.workflows.is_dir() else []
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -100,22 +119,24 @@ def cmd_init(args: argparse.Namespace) -> int:
     paths = Paths(repo)
     paths.factory.mkdir(exist_ok=True)
     wrote = []
+    base = detect_base(repo)
 
     if paths.config.exists() and not args.force:
         print(f"keep   {paths.config.relative_to(repo)} (exists; --force to overwrite)")
     else:
         text = resources.files("software_factory").joinpath("templates/config.toml").read_text()
-        base = detect_base(repo)
         text = re.sub(r'^base_branch = ".*"$', f'base_branch = "{base}"', text, count=1, flags=re.M)
         paths.config.write_text(text)
         wrote.append(paths.config)
 
-    if paths.checks.exists() and not args.force:
-        print(f"keep   {paths.checks.relative_to(repo)} (exists; --force to overwrite)")
+    # The repo's checks run on its pull requests. One that already has workflows keeps them, whatever --force says.
+    if workflow_files(paths):
+        print(f"keep   {paths.workflows.relative_to(repo)}/ (has workflows; the factory waits for the checks "
+              "they report on a PR)")
     else:
-        paths.checks.write_text(checks_script(detect_checks(repo)))
-        paths.checks.chmod(0o755)
-        wrote.append(paths.checks)
+        paths.workflows.mkdir(parents=True, exist_ok=True)
+        (paths.workflows / "ci.yml").write_text(ci_workflow(repo, base, detect_checks(repo)))
+        wrote.append(paths.workflows / "ci.yml")
 
     if args.agents:
         paths.agents.mkdir(exist_ok=True)
@@ -149,9 +170,10 @@ def cmd_init(args: argparse.Namespace) -> int:
             print(f"label  {name}: {'ok' if res.returncode == 0 else res.stderr.strip()}")
 
     print("\nNext:\n"
-          "  1. Check factory/checks.sh runs this repo's real checks and passes: bash factory/checks.sh\n"
+          "  1. Check .github/workflows/ runs this repo's real lint, type checks and tests on pull requests:\n"
+          "     the factory merges a PR only after its checks pass ([ci] in config.toml).\n"
           "  2. Review factory/config.toml (models, concurrency, builder_bash permissions).\n"
-          "  3. Commit factory/ and .gitignore, and push them to the base branch.\n"
+          "  3. Commit factory/, .github/workflows/ and .gitignore, and push them to the base branch.\n"
           "  4. Agents run sandboxed ([sandbox] in config.toml). Install the runtime with\n"
           "     `npm install -g @anthropic-ai/sandbox-runtime`, run `claude setup-token`, and save\n"
           "     the token with `factory token`. Then check everything with: factory doctor\n"
@@ -420,7 +442,21 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     check("git origin", remote is not None, remote or "no origin remote")
     check(f"origin/{config.base} exists",
           _out(["git", "ls-remote", "--exit-code", "--heads", "origin", config.base], repo) is not None)
-    check("factory/checks.sh", config.paths.checks.exists())
+    try:
+        ci = config.ci
+        workflows = workflow_files(config.paths)
+        if not ci["required"]:
+            check("[ci] PR checks", True, "not required: PRs merge without waiting for checks")
+        else:
+            check("[ci] PR checks", True, f"required; {len(workflows)} workflow(s) in .github/workflows/"
+                  + (f"; waits for {len(ci['wait_for'])} named check(s)" if ci["wait_for"] else ""))
+            if not workflows:
+                print("note  .github/workflows/ has no workflow: unless another service reports checks on this "
+                      "repo's PRs, every merge will stop for a human (`factory init` writes a starter workflow, "
+                      "or set [ci] required = false)")
+        check("[merge] fix_attempts", True, str(config.merge_fix_attempts))
+    except ConfigError as e:
+        check("[ci] / [merge]", False, str(e))
     ignored = _out(["git", "check-ignore", "factory/jobs/x", "factory/replays/x", "factory/queue-order.json",
                     ".worktrees/x"], repo)
     check("runtime state gitignored", bool(ignored) and len(ignored.splitlines()) == 4)
@@ -446,11 +482,18 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         if found:
             with tempfile.TemporaryDirectory() as tmp:
                 sandbox.self_test(Path(tmp), check)
+        if sandbox.loopback:
+            unknown = [r for r in sandbox.loopback if r not in ROLES and not r.startswith("reviewer-")]
+            check("[sandbox] loopback roles", not unknown, f"unknown: {', '.join(unknown)}" if unknown else
+                  ", ".join(sandbox.loopback))
+            browser = find_browser(sandbox.browser_setting)
+            print(f"note  [sandbox] loopback: {', '.join(sandbox.loopback)} can reach every service on this machine's "
+                  "loopback, this factory's own server included")
+            print(f"note  headless browser for those roles: {browser}" if browser else
+                  "note  no headless browser for those roles: none found ([sandbox] browser, or "
+                  "`npx playwright install chromium`); they get the ports only")
     else:
-        print("note  [sandbox] is off: agents and checks run with your full privileges")
-    if args.checks and config.paths.checks.exists():
-        res = subprocess.run(["bash", str(config.paths.checks)], cwd=repo)
-        check("checks.sh passes in the main checkout", res.returncode == 0)
+        print("note  [sandbox] is off: agents run with your full privileges")
     return 0 if ok else 1
 
 
@@ -537,7 +580,6 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("doctor", help="check the prerequisites")
     p.add_argument("--repo")
-    p.add_argument("--checks", action="store_true", help="also run factory/checks.sh")
     p.set_defaults(func=cmd_doctor)
 
     p = sub.add_parser("token", help="save the sandboxed agents' Claude login token (from `claude setup-token`)",

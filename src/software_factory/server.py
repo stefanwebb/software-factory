@@ -15,7 +15,7 @@ Everything about one repository is under /api/repos/{repo}:
     GET  …/state                              jobs, queue, totals
     GET  …/denials                            every job's refused tool calls, grouped by pattern
     GET  …/pipeline                           the pipeline as this repository's config sets it up
-    GET  …/tests                              the checks, path rules, reviewers and every gate run so far
+    GET  …/tests                              the checks, path rules, reviewers and every wait for a PR's checks
     GET  …/usage?period=all|7d|30d            tokens, cost and time by step, model, round and job
     GET  …/jobs/{id}                          one job, with its files
     GET  …/jobs/{id}/runs/{run}/stream        SSE: one run's output, replayed then live

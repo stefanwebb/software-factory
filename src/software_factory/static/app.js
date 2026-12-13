@@ -2,9 +2,11 @@
 // repository the machine's one server looks after.
 "use strict";
 
-const RUNNING = ["intake", "spec", "build", "gate", "review", "approve", "merging"];
+const RUNNING = ["intake", "spec", "build", "review", "approve", "merging"];
 const WAITING = ["needs-info", "needs-human", "approved", "cancelled"];
-const STEPS = ["intake", "spec", "build", "gate", "review", "approve", "merge"];
+const STEPS = ["intake", "spec", "build", "review", "approve", "merge"];
+// A running job holds one of the `concurrency` slots, except while it waits for its turn to merge.
+const holdsSlot = (j) => RUNNING.includes(j.stage) && !(j.merge_position > 0);
 
 const S = {
   repos: {},     // name → { name, path, error, state, jobs, issues, queueOrder, deps, queueLoad }, for every repository on the list
@@ -369,7 +371,8 @@ function progress(job) {
     step = (stage === "cancelled" && job.resume_stage) || (last ? last.step : "intake");
     if (stage === "needs-human") tone = "warn";
   }
-  if (step === "merging" || step === "merge-gate") step = "merge";
+  if (step === "merging" || step === "merge-gate" || step === "ci") step = "merge";
+  if (step === "gate") step = "build";  // a job from when the factory ran the checks itself
   return { at: Math.max(0, STEPS.indexOf(step)), tone };
 }
 
@@ -402,7 +405,7 @@ function renderStats() {
     return;
   }
   const jobs = Object.values(S.jobs);
-  const slots = jobs.filter((j) => RUNNING.includes(j.stage)).length;
+  const slots = jobs.filter(holdsSlot).length;
   const waiting = jobs.filter((j) => bucket(j) === "waiting").length;
   const total = jobs.reduce((a, j) => a + j.totals.cost_usd, 0);
   const tok = jobs.reduce((a, j) => a + tokens(j.totals), 0);
@@ -447,7 +450,9 @@ function jobCard(job) {
     h("div", { class: "meta" },
       job.round ? h("span", {}, `round ${job.round}/${job.round_limit}`) : null,
       job.intake && job.intake.risk && !finished ? h("span", { class: "pill" }, `${job.intake.risk} risk`) : null,
-      job.gate && !finished ? verdictPill("gate", job.gate) : null,
+      job.ci && !finished ? verdictPill("checks", job.ci) : null,
+      job.merge_position ? h("span", { class: "pill", title: "Approved jobs merge one at a time" },
+        `merge queue: ${job.merge_position}`) : null,
       finished ? null : reviews.map(([r, v]) => verdictPill(r, v)),
       h("span", { class: "spacer" }),
       h("span", {}, fmtUSD(job.totals.cost_usd)),
@@ -665,7 +670,7 @@ function renderKanban(groups) {
     queue: [`label “${st.config.labels.queue}”`,
       groups.queue.some((i) => (i.blocked_by || []).length) ? "blocked issues wait their turn" : null]
       .filter(Boolean).join(" · "),
-    running: `${Object.values(S.jobs).filter((j) => RUNNING.includes(j.stage)).length}/${st.config.concurrency} slots`,
+    running: `${Object.values(S.jobs).filter(holdsSlot).length}/${st.config.concurrency} slots`,
     done: groups.done.length ? fmtUSD(groups.done.reduce((a, j) => a + j.totals.cost_usd, 0)) : "",
   } : {};
   for (const c of COLUMNS) {
@@ -881,7 +886,7 @@ function renderGraph() {
 
 // The address says what is showing: #/r/<repo> is that repository's board, #/r/<repo>/graph its
 // dependency graph, #/r/<repo>/pipeline its pipeline as its config sets it up, #/r/<repo>/usage its tokens,
-// cost and time, #/r/<repo>/tests its checks and gate history, #/r/<repo>/feedback what its runs tell you
+// cost and time, #/r/<repo>/tests its checks and how they have gone, #/r/<repo>/feedback what its runs tell you
 // about the setup (the old #/r/<repo>/denials address goes there), and #/r/<repo>/job/<id> one of its jobs.
 // #/settings belongs to no repository: the machine's list of repositories and its config.toml.
 function selectJob(id) {
@@ -1106,8 +1111,9 @@ function renderActions(job) {
       holder.style.display = holder.style.display === "none" ? "grid" : "none";
     } }, `Merge PR #${job.pr}…`);
     holder.append(
-      `Merge PR #${job.pr} into ${job.base}? The factory syncs with ${job.base}, re-runs the checks, then merges. `
-        + "This can't be undone from here.",
+      `Merge PR #${job.pr} into ${job.base}? The factory merges ${job.base} into the branch, waits for the PR's `
+        + "checks, has the merger agent fix a conflict or a failing check, then merges. "
+        + "A merge can't be undone from here.",
       h("div", { class: "buttons" },
         h("button", { class: "primary", onclick: (e) => act(e.currentTarget, () => post("merge")) }, "Confirm merge"),
         h("button", { onclick: () => { holder.style.display = "none"; } }, "Keep it")));
@@ -1371,7 +1377,7 @@ function renderFeedback() {
 
 const USAGE_PERIODS = { all: "All time", "7d": "Last 7 days", "30d": "Last 30 days" };
 const ROUND_LABELS = { before: "Before round 1 (intake, spec)", 1: "Round 1", later: "Round 2 and later" };
-const isGateStep = (row) => row.step === "gate" || row.step === "merge-gate";
+const isGateStep = (row) => row.step === "gate" || row.step === "merge-gate" || row.step === "ci";
 
 const unpricedPill = (row) => (row.unpriced ? h("span", { class: "pill warn" }, `${row.unpriced} without price`) : null);
 
@@ -1486,14 +1492,14 @@ async function renderUsage() {
       h("div", { class: "kpi" }, h("b", {}, fmtUSD(t.cost_usd)), h("span", {}, "API-equivalent")),
       h("div", { class: "kpi" }, h("b", {}, fmtN(t.tokens)), h("span", {}, "tokens")),
       h("div", { class: "kpi" }, h("b", {}, fmtN(t.runs)), h("span", {}, "runs")),
-      h("div", { class: "kpi" }, h("b", {}, fmtSeconds(t.seconds)), h("span", {}, "agent and gate time")),
+      h("div", { class: "kpi" }, h("b", {}, fmtSeconds(t.seconds)), h("span", {}, "agent and checks time")),
       t.unpriced ? h("div", { class: "kpi" }, h("b", {}, fmtN(t.unpriced)), h("span", {}, "runs without price")) : null),
     h("p", { class: "fine" }, "Priced by Claude Code at API list prices. On a subscription plan this measures usage, "
       + "not your bill. Runs that were cancelled or failed before finishing report tokens but no price. "
-      + "Time counts agent and gate runs only, not time waiting on you (needs info, needs you, approved); "
+      + "Time counts agent runs and waits for PR checks only, not time waiting on you (needs info, needs you, approved); "
       + "a run still in progress counts toward time only once it ends."),
     usageTable("By step", "Step", data.by_step, (r) => (r.agent ? `review · ${r.agent}` : r.step), t, isGateStep),
-    usageTable("By model", "Model", data.by_model, (r) => r.model ?? "no model (gate)", t, (r) => r.model === null),
+    usageTable("By model", "Model", data.by_model, (r) => r.model ?? "no model (checks)", t, (r) => r.model === null),
     usageTable("By round", "Round", data.by_round, (r) => ROUND_LABELS[r.round] || r.round, t),
     h("section", { class: "usage-block" }, h("h3", {}, "By job"), usageJobTable(data)));
 }
@@ -1569,8 +1575,8 @@ async function renderPipeline() {
 // ---- tests ---------------------------------------------------------------------------
 
 const PATH_RULES = [
-  ["protected", "Protected", "the gate fails a branch that modifies or deletes one."],
-  ["forbidden", "Forbidden", "the gate fails a branch that adds, changes, deletes or renames one."],
+  ["protected", "Protected", "the factory won't push a branch that modifies or deletes one."],
+  ["forbidden", "Forbidden", "the factory won't push a branch that adds, changes, deletes or renames one."],
   ["escalate", "Escalate", "a branch that touches one always goes to a human."],
 ];
 const VERDICT_TONE = { PASS: "ok", FAIL: "bad" };
@@ -1580,7 +1586,7 @@ const jobFileLink = (job, path, label) => h("a", {
   href: repoPath(`/jobs/${encodeURIComponent(job)}/files/${path.split("/").map(encodeURIComponent).join("/")}`),
   target: "_blank", rel: "noopener" }, label);
 
-// What stands between a change and a merge, and how the gate and reviews have gone; fetched each time the view opens.
+// What stands between a change and a merge, and how the PR checks and reviews have gone; fetched each time the view opens.
 async function renderTests() {
   const el = $("tests");
   fill(el, h("div", { class: "empty" }, "Loading…"));
@@ -1605,11 +1611,13 @@ async function renderTests() {
   fill(el, h("div", { class: "pane" },
     h("h2", {}, "What is set up"),
     h("h3", {}, "Checks"),
-    checks.present ? [
-      h("p", { class: "fine" }, `The gate runs ${checks.path} in the job's worktree and kills it after ${checks.timeout}s.`),
-      h("ul", { class: "commands" }, checks.commands.map((c) => h("li", {}, h("code", {}, c)))),
-      h("pre", { class: "checks-sh" }, checks.text),
-    ] : h("p", {}, "No factory/checks.sh: the gate has nothing to run."),
+    checks.error ? h("p", {}, checks.error) : h("p", { class: "fine" }, checks.required
+      ? `The repo's checks run on each pull request on GitHub. A PR merges only after every check on its head commit `
+        + `has passed; the factory waits up to ${checks.timeout}s for them.`
+      : "The factory merges without looking at the pull request's checks ([ci] required = false)."),
+    checks.workflows.length ? h("ul", { class: "commands" }, checks.workflows.map((w) => h("li", {},
+      h("code", {}, w.path), ` ${w.name}`, w.jobs.length ? [": ", w.jobs.map((j, i) => [i ? ", " : null, h("code", {}, j)])] : null)))
+      : h("p", {}, "No workflow in .github/workflows/ of the main checkout."),
     h("h3", {}, "Path rules"),
     h("dl", { class: "rules" }, PATH_RULES.map(([key, label, what]) => [
       h("dt", {}, label, h("span", { class: "fine" }, `: ${what}`)),
@@ -1622,8 +1630,12 @@ async function renderTests() {
         h("tr", {}, h("th", { colspan: 2 }, "By surface")), reviewerRows(reviewers.surface))),
     h("h3", {}, "After approval"),
     h("p", {}, merge.auto_merge
-      ? "Auto-merge: on. An APPROVE syncs with the base, re-runs the gate and merges."
-      : "Auto-merge: off. The PR is marked ready for you, and the Merge button syncs, re-runs the gate and merges."),
+      ? "Auto-merge: on. An APPROVE sends the job to the merge step."
+      : "Auto-merge: off. The PR is marked ready for you, and the Merge button sends the job to the merge step."),
+    h("p", {}, "Jobs merge one at a time. Each gets the latest base merged in, waits for its PR's checks, and is merged. ",
+      merge.fix_attempts ? `A conflict or a failing check goes to the merger agent (${merge.merger}), up to `
+        + `${merge.fix_attempts} time${merge.fix_attempts === 1 ? "" : "s"} per merge, then to you.`
+        : "A conflict or a failing check goes to you: the merger agent is off."),
     h("p", {}, "Merge method: ", h("code", {}, String(merge.merge_method))),
     h("p", { class: "fine" }, "To change any of this, see the Writing checks guide (docs/guides/writing-checks.mdx)."),
 
@@ -1648,7 +1660,7 @@ async function renderTests() {
         h("td", { class: "n" }, e.seconds === null ? "—" : e.seconds),
         h("td", {}, jobFileLink(e.job, e.md, e.md.split("/").pop()),
           e.log ? [" ", jobFileLink(e.job, e.log, e.log.split("/").pop())] : null)))))
-      : h("div", { class: "empty" }, "No gate runs yet."),
+      : h("div", { class: "empty" }, "No PR checks waited for yet."),
     h("h3", {}, "Review history"),
     reviews.length ? h("table", { class: "usage tests-reviews" },
       h("thead", {}, h("tr", {}, reviewCols.map((c) => h("th", { class: c === "reviewer" ? null : "n" }, c)))),

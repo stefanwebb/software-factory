@@ -14,7 +14,7 @@ from software_factory import cli, costs, denials, github, roles, tailnet
 from software_factory.claude import AgentSpec, build_command, view
 from software_factory.config import ConfigError, check_claude_extra_args
 from software_factory.server import create_app
-from software_factory.store import TRANSITIONS, Refused, move
+from software_factory.store import RUNNING, TRANSITIONS, Refused, move
 
 
 def make_job(**kw):
@@ -872,15 +872,14 @@ def _pipeline(sandbox, **overrides) -> dict:
     for e in data["edges"]:
         a, b = stages[e["from"]], stages[e["to"]]
         assert a is None or b is None or b in TRANSITIONS[a], e
-    # the gate shows how many path patterns there are, never the patterns
+    # the builder's box shows how many path patterns there are, never the patterns
     cfg = factory.config
-    gate = next(s for s in data["steps"] if s["id"] == "gate")
-    assert gate["protected_paths"] == len(cfg["protected_paths"]) and gate["forbidden_paths"] == len(cfg.forbidden_paths)
+    build = next(s for s in data["steps"] if s["id"] == "build")
+    assert build["protected_paths"] == len(cfg["protected_paths"]) and build["forbidden_paths"] == len(cfg.forbidden_paths)
     text = json.dumps(data)
-    patterns = cfg["protected_paths"] + cfg.forbidden_paths + cfg["escalate_paths"]
-    for pattern in patterns:
-        if pattern != gate["checks"]:  # the gate names the script it runs, which is also protected
-            assert json.dumps(pattern) not in text, pattern
+    for pattern in cfg["protected_paths"] + cfg.forbidden_paths + cfg["escalate_paths"]:
+        assert json.dumps(pattern) not in text, pattern
+    assert not any(s["id"] == "gate" or s["stage"] == "gate" for s in data["steps"])
     return data
 
 
@@ -889,7 +888,7 @@ def test_pipeline_endpoint_non_default_routing(sandbox):
     steps = {s["id"]: s for s in data["steps"]}
     edges = {(e["from"], e["to"]): e for e in data["edges"]}
     assert [s["id"] for s in data["steps"]] == [
-        "queue", "intake", "spec", "build", "gate", "reviewer-code", "reviewer-security", "reviewer-ux", "reviewer-ui",
+        "queue", "intake", "spec", "build", "reviewer-code", "reviewer-security", "reviewer-ux", "reviewer-ui",
         "approve", "approved", "merging", "merged", "needs-info", "needs-human", "rejected"]
     assert steps["reviewer-code"]["by_risk"] == [{"risks": ["low"], "model": "haiku"},
                                                 {"risks": ["medium", "high"], "model": "sonnet"}]
@@ -900,23 +899,29 @@ def test_pipeline_endpoint_non_default_routing(sandbox):
     assert all(steps[f"reviewer-{r}"]["group"] == "review" for r in roles.REVIEWERS)
     assert data["groups"] == [{"id": "review", "label": "Reviewers", "stage": "review"}]
     models = sandbox.factory().config["models"]
-    for step, role in (("intake", "intake"), ("spec", "spec-writer"), ("build", "builder"), ("approve", "approver")):
+    for step, role in (("intake", "intake"), ("spec", "spec-writer"), ("build", "builder"), ("approve", "approver"),
+                       ("merging", "merger")):
         assert steps[step]["model"] == models[role] and steps[step]["role"] == role
     assert steps["queue"]["queue_label"] == "factory" and edges[("queue", "intake")]["label"] == "labelled factory"
     assert steps["approved"]["label_name"] == "factory:approved"
     assert ("approve", "approved") in edges and ("approved", "merging") in edges and ("approve", "merging") not in edges
-    assert "max 4" in edges[("gate", "build")]["label"] and "max 4" in edges[("review", "build")]["label"]
-    assert edges[("gate", "needs-human")]["label"] == "FAIL in round 4"
+    assert edges[("build", "review")]["label"] == "committed, pushed" and edges[("build", "review")]["kind"] == "next"
+    assert "max 4" in edges[("review", "build")]["label"]
+    assert edges[("merging", "merged")]["label"] == "base merged in, checks pass, merged (squash)"
+    assert edges[("merging", "needs-human")]["label"] == "still conflicting or failing after 2 merger fixes, or no checks"
+    assert steps["merging"]["ci_required"] is True and steps["merging"]["fix_attempts"] == 2
     assert any(e["label"] == "branch touches escalate_paths" for e in data["edges"])
     assert data["settings"] == {"queue_label": "factory", "max_rounds": 4, "auto_merge": False, "merge_method": "squash",
-                                "escalate_paths": True, "merge_attempts": 3}
+                                "escalate_paths": True, "merge_attempts": 3, "ci_required": True, "fix_attempts": 2}
     assert {e["kind"] for e in data["edges"]} == {"next", "loop", "exit"}
 
 
 def test_pipeline_endpoint_auto_merge_and_no_escalate_paths(sandbox):
-    data = _pipeline(sandbox, auto_merge=True, escalate_paths=[])
+    data = _pipeline(sandbox, auto_merge=True, escalate_paths=[], ci={"required": False}, merge={"fix_attempts": 0})
     ids = [s["id"] for s in data["steps"]]
     edges = {(e["from"], e["to"]): e for e in data["edges"]}
+    assert edges[("merging", "merged")]["label"] == "base merged in, merged (squash)"
+    assert edges[("merging", "needs-human")]["label"] == "conflict or failing checks"
     assert "approved" not in ids and edges[("approve", "merging")]["label"] == "APPROVE + auto_merge"
     assert not any("escalate_paths" in e["label"] for e in data["edges"])
     assert data["settings"]["escalate_paths"] is False and data["settings"]["auto_merge"] is True
@@ -979,7 +984,10 @@ def test_pipeline_layout(sandbox):
     assert lines["reviewer-code"] == ["low: haiku", "medium, high: sonnet"]
     assert lines["reviewer-security"] == ["high: opus"]
     assert lines["reviewer-ui"] == ["+ ui surface: haiku"] and lines["reviewer-ux"] == ["off"]
-    assert lines["gate"][2:] == [f"{len(cfg['protected_paths'])} protected", f"{len(cfg.forbidden_paths)} forbidden patterns"]
+    assert lines["build"] == ["model: sonnet", "merges the base in first",
+                              f"{len(cfg['protected_paths'])} protected, {len(cfg.forbidden_paths)} forbidden"]
+    assert lines["merging"] == ["merge method: squash", "one PR at a time, base merged in",
+                                "waits for the PR's checks (10s)", "merger: haiku, up to 2 fixes"]
     assert lines["approve"][-1] == "escalate_paths on"
 
 
@@ -1000,7 +1008,7 @@ def test_pipeline_edge_name(sandbox):
         names = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
     named = {(e["from"], e["to"]): n for e, n in zip(edges, names)}
     assert named[("intake", "needs-info")] == "Intake to Needs info: NEEDS-INFO"
-    assert named[("gate", "review")] == "Gate to Reviewers: PASS"
+    assert named[("build", "review")] == "Builder to Reviewers: committed, pushed"
     assert named[("intake", "nowhere")] == "Intake to nowhere: X"
 
 
@@ -1135,15 +1143,24 @@ def test_init_scaffolds_a_python_repo(tmp_path, monkeypatch):
     (repo / "uv.lock").write_text("")
     monkeypatch.chdir(repo)
     assert cli.main(["init", "--no-labels", "--agents"]) == 0
-    checks = (repo / "factory" / "checks.sh").read_text()
-    assert "uv sync --frozen" in checks and "uv run pytest -q" in checks and "uv run ruff check ." in checks
-    assert 'base_branch = "main"' in (repo / "factory" / "config.toml").read_text()
+    assert not (repo / "factory" / "checks.sh").exists()
+    workflow = (repo / ".github" / "workflows" / "ci.yml").read_text()
+    assert "on:\n  pull_request:\n  push:\n    branches: [main]\n" in workflow
+    assert "      - uses: actions/checkout@" in workflow and "      - uses: astral-sh/setup-uv@" in workflow
+    steps = workflow[workflow.index("    steps:"):]
+    assert [line.strip() for line in steps.splitlines() if "run:" in line] == [
+        "- run: uv sync --frozen --quiet", "- run: uv run ruff check .", "- run: uv run pytest -q"]
+    assert "{{" not in workflow.replace("${{ github.ref }}", "")
+    config = (repo / "factory" / "config.toml").read_text()
+    assert 'base_branch = "main"' in config and '".github/workflows/*"' in config and "checks_timeout" not in config
     assert (repo / "factory" / "agents" / "builder.md").exists()
     assert "/factory/jobs/" in (repo / ".gitignore").read_text()
-    # Running it again keeps what's there.
-    (repo / "factory" / "checks.sh").write_text("custom")
-    assert cli.main(["init", "--no-labels"]) == 0
-    assert (repo / "factory" / "checks.sh").read_text() == "custom"
+    # Running it again keeps what's there, and a repo with any workflow of its own gets no starter, even with --force.
+    (repo / ".github" / "workflows" / "ci.yml").unlink()
+    (repo / ".github" / "workflows" / "test.yaml").write_text("custom")
+    assert cli.main(["init", "--no-labels", "--force"]) == 0
+    assert [p.name for p in (repo / ".github" / "workflows").iterdir()] == ["test.yaml"]
+    assert (repo / ".github" / "workflows" / "test.yaml").read_text() == "custom"
     assert (repo / ".gitignore").read_text().count("/factory/jobs/") == 1
     assert (repo / ".gitignore").read_text().count("/factory/replays/") == 1
     assert (repo / ".gitignore").read_text().count("/factory/queue-order.json") == 1
@@ -1169,23 +1186,106 @@ def test_merging_can_go_back_to_build():
     assert job["stage"] == "build"
 
 
-def test_only_the_builder_may_merge(sandbox):
+def test_only_the_builder_and_the_merger_may_merge(sandbox):
     f = sandbox.factory()
-    builder = roles.agent_spec(f.config, "builder", "sonnet", sandbox.repo)
-    assert "Bash(git merge *)" in builder.allowed
-    assert {"Bash(git push *)", "Bash(gh *)"} <= set(builder.disallowed)
+    for role in ("builder", "merger"):
+        spec = roles.agent_spec(f.config, role, "sonnet", sandbox.repo)
+        assert "Bash(git merge *)" in spec.allowed and {"Edit", "Write"} <= set(spec.tools)
+        assert {"Bash(git push *)", "Bash(gh *)"} <= set(spec.disallowed)
+        assert not any("checks.sh" in rule for rule in spec.allowed)
     for role in ("reviewer-code", "approver"):
         assert "Bash(git merge *)" not in roles.agent_spec(f.config, role, "haiku", sandbox.repo).allowed
 
 
-def test_fixup_after_a_conflict_names_the_paths(sandbox):
+def test_build_tasks_name_a_base_conflict(sandbox):
     f = sandbox.factory()
-    conflict = {"kind": "conflict", "base": "main", "paths": ["a.py", "b.py"], "output": "CONFLICT"}
+    sync = {"base": "main", "paths": ["a.py", "b.py"], "output": "CONFLICT"}
+    changes = {"kind": "changes", "round": 1, "reviewers": ["code"], "sync": sync}
     task = f._build_task(make_job(round=2), {"kind": "fixup", "problems": ["uncommitted changes: a.py"],
-                                             "previous": conflict})
+                                             "previous": changes})
     assert "origin/main" in task and "a.py, b.py" in task and "git add" in task
-    task = f._build_task(make_job(round=2), conflict)
-    assert "merge conflict" in task and "- a.py\n- b.py" in task and "git merge origin/main" in task
+    task = f._build_task(make_job(round=2), changes)
+    assert task.startswith("Build round 2: reviewers asked for changes in round 1 (code).")
+    assert "- a.py\n- b.py" in task and "git merge origin/main" in task and "Then do the round's work." in task
+    assert "merge" not in f._build_task(make_job(round=2), {k: v for k, v in changes.items() if k != "sync"})
+
+
+def test_jobs_from_before_the_gate_was_removed_still_load(sandbox):
+    from software_factory.store import upgrade
+    assert upgrade(make_job(stage="gate"))["stage"] == "review"
+    assert upgrade(make_job(stage="cancelled", resume_stage="gate"))["resume_stage"] == "review"
+    assert "gate" not in TRANSITIONS and "gate" not in RUNNING and "review" in TRANSITIONS["build"]
+    # A build round the factory no longer has (a gate failure, a conflict round) restarts as a resumed round.
+    f = sandbox.factory()
+    job = f.store.create({"number": 1, "title": "Old", "url": "u"})
+    job.update(stage="build", round=2, build_reason={"kind": "gate", "round": 1})
+    f.store.save(job)
+    f.startup()
+    assert f.store.get(job["id"])["build_reason"] == {"kind": "resume"}
+
+
+def test_ci_workflow_runs_every_test_group():
+    """Each group in tests/conftest.py has its own CI job, so no test is left out of the PR's checks."""
+    from conftest import ALL_GROUPS, GROUPS
+    from software_factory.verifications import workflow_jobs
+    root = Path(__file__).parent.parent
+    text = (root / ".github" / "workflows" / "ci.yml").read_text()
+    assert workflow_jobs(text) == ["lint", *(f"tests-{g}" for g in ALL_GROUPS)]
+    for group in ALL_GROUPS:
+        job = text[text.index(f"\n  tests-{group}:\n"):].split("\n\n", 1)[0]
+        assert f"      - run: uv run pytest -q --group {group}\n" in job + "\n"
+        assert f"',tests-{group},'" in job  # the CI_SKIP switch names the job by its id
+        assert ("github.event_name != 'pull_request'" in job) == (group == "extended")
+    assert "on:\n  pull_request:\n  push:\n    branches: [main]\n" in text
+    # The merge step waits for exactly the jobs a pull request runs (factory/config.toml, [ci] wait_for).
+    import tomllib
+    wait_for = tomllib.loads((root / "factory" / "config.toml").read_text())["ci"]["wait_for"]
+    assert wait_for == ["CI / lint", *(f"CI / tests ({g})" for g in ALL_GROUPS if g != "extended")]
+    assert text.startswith("#") and "\nname: CI\n" in text
+    for group in ALL_GROUPS:
+        assert f"  tests-{group}:\n    name: tests ({group})\n" in text
+    # every file a group names exists, and the lint job checks what the README says it does
+    assert all((root / "tests" / f"{stem}.py").is_file() for stem in GROUPS)
+    assert "      - run: uv run ruff check src tests --select F,E9\n" in text
+
+
+def test_ci_and_merge_settings_are_checked(sandbox):
+    from software_factory.config import ConfigError
+    cfg = sandbox.factory().config
+    assert cfg.ci == {"required": True, "poll": 0.02, "timeout": 10, "none_after": 0.2, "settle": 0, "wait_for": []}
+    assert cfg.merge_fix_attempts == 2 and cfg.model("merger") == "haiku"
+    for bad in ({"required": "yes"}, {"poll": -1}, {"timeout": "soon"}, {"none_after": True}, {"settle": None},
+                {"wait_for": "CI / tests"}, {"wait_for": [""]}, {"wait_for": [1]}):
+        with pytest.raises(ConfigError, match=r"\[ci\]"):
+            sandbox.factory(ci=bad).config.ci
+    for bad in (-1, 1.5, True, "2"):
+        with pytest.raises(ConfigError, match=r"\[merge\] fix_attempts"):
+            sandbox.factory(merge={"fix_attempts": bad}).config.merge_fix_attempts
+
+
+def test_check_states_and_verdicts():
+    from software_factory.github import check_state, checks_verdict
+
+    def run(status, conclusion="", **extra):
+        return {"__typename": "CheckRun", "name": "tests", "workflowName": "CI", "status": status,
+                "conclusion": conclusion, "detailsUrl": "https://github.com/a/b/actions/runs/7/job/1", **extra}
+    states = {c: check_state(run("COMPLETED", c))["state"]
+              for c in ("SUCCESS", "NEUTRAL", "SKIPPED", "FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED")}
+    assert states == {"SUCCESS": "pass", "NEUTRAL": "pass", "SKIPPED": "skip", "FAILURE": "fail",
+                      "CANCELLED": "fail", "TIMED_OUT": "fail", "ACTION_REQUIRED": "fail"}
+    assert check_state(run("IN_PROGRESS")) == {"name": "CI / tests", "state": "pending",
+                                               "url": "https://github.com/a/b/actions/runs/7/job/1"}
+    assert check_state(run("QUEUED", workflowName=""))["name"] == "tests"
+    status = [check_state({"__typename": "StatusContext", "context": "deploy", "state": s, "targetUrl": "u"})
+              for s in ("SUCCESS", "PENDING", "EXPECTED", "FAILURE", "ERROR")]
+    assert [s["state"] for s in status] == ["pass", "pending", "pending", "fail", "fail"]
+    assert status[0] == {"name": "deploy", "state": "pass", "url": "u"}
+
+    def verdict(*states):
+        return checks_verdict([{"name": str(i), "state": s} for i, s in enumerate(states)])
+    assert verdict() == "NONE" and verdict("pass", "skip") == "PASS" and verdict("skip") == "PASS"
+    # A failure is only final once nothing is still running: the failed output is read once, complete.
+    assert verdict("fail", "pending") == "PENDING" and verdict("fail", "pass") == "FAIL"
 
 
 def test_watch_interval_below_minimum_is_refused(sandbox, capsys):
@@ -1473,3 +1573,11 @@ def test_startup_tolerates_run_without_status(sandbox):
     assert runs[0] == bare
     assert runs[1]["status"] == "interrupted" and runs[1]["ended"]
     assert path.read_bytes() == before
+
+
+def test_demo_server_script_explains_itself():
+    """scripts/demo_server.py is how an agent looks at the UI; it must at least start and say how to use it."""
+    import sys
+    script = Path(__file__).parent.parent / "scripts" / "demo_server.py"
+    res = subprocess.run([sys.executable, str(script), "--help"], capture_output=True, text=True, timeout=60)
+    assert res.returncode == 0 and "--port" in res.stdout and "--empty" in res.stdout

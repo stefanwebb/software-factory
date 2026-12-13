@@ -1,0 +1,100 @@
+"""Serve the web UI on throwaway data, to look at a UI change in a real page.
+
+    uv run python scripts/demo_server.py --port 5100
+
+Never start `factory serve` to check the UI: a second server on a repository
+marks the first one's running jobs as interrupted. This script touches nothing
+real. It builds a scratch repository with a local bare `origin`, runs a few
+jobs through the pipeline with the test suite's fake `claude`, `gh` and `srt`
+(tests/fake_bin), so the board has cards in several columns, and serves that.
+Everything lives in a temporary folder (or --dir), and $FACTORY_HOME points
+there too, so this machine's list of repositories and its settings are neither
+read nor changed. Ctrl-C (or SIGTERM) stops it.
+
+The page is at http://127.0.0.1:<port>/ and the demo repository is `repo`:
+its views are #/r/repo, #/r/repo/graph, #/r/repo/pipeline, #/r/repo/usage,
+#/r/repo/tests and #/r/repo/feedback; #/settings is the machine's.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tests"))
+
+import uvicorn  # noqa: E402
+
+from conftest import FAKE_BIN, build_sandbox, settle  # noqa: E402
+from software_factory.server import create_app  # noqa: E402
+
+FOLLOW_UP = {"title": "Log how long each step took", "body": "Add it to costs.py, so slow steps show on the job."}
+
+
+async def populate(sandbox, factory) -> None:
+    """One job in each of the states a human sees, and three issues still in the queue."""
+    sandbox.scenario(intake=[{"decision": "NEEDS-INFO", "questions": ["Which file should it go in?"]}])
+    sandbox.add_issue(1, "Add an export button")
+    await factory.run_issue(1)
+    await settle(factory)
+
+    sandbox.scenario(intake=[{"risk": "medium", "surfaces": ["ui"]}], builder=[{"follow_ups": [FOLLOW_UP]}],
+                     approver=[{"decision": "ESCALATE", "for_human": "Check the new page in a browser."}])
+    sandbox.add_issue(2, "Add a settings page")
+    await factory.run_issue(2)
+    await settle(factory)
+
+    sandbox.scenario(**{"reviewer-code": [{"verdict": "CHANGES", "findings": [
+        {"location": "feature.txt:1", "problem": "Say what the feature does."}]}, {"verdict": "PASS"}]})
+    sandbox.add_issue(3, "Fix the date format in reports")
+    await factory.run_issue(3)
+    await settle(factory)
+
+    sandbox.scenario()
+    sandbox.add_issue(4, "Tidy the README")
+    job = await factory.run_issue(4)
+    await settle(factory)
+    await factory.merge(job["id"])
+    await settle(factory)
+
+    sandbox.add_issue(5, "Add dark mode")
+    sandbox.add_issue(6, "Remember the theme", body="Depends on #5\n\nKeep the choice between visits.")
+    sandbox.add_issue(7, "Speed up the first load")
+    await factory.refresh_issues()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--port", type=int, default=5100, help="the port to serve on (default 5100)")
+    parser.add_argument("--dir", type=Path, help="where to build the scratch data (default: a temporary folder)")
+    parser.add_argument("--empty", action="store_true", help="serve the scratch repository with no jobs or issues")
+    args = parser.parse_args()
+
+    folder = (args.dir or Path(tempfile.mkdtemp(prefix="factory-demo-"))).resolve()
+    folder.mkdir(parents=True, exist_ok=True)
+    if any(folder.iterdir()):
+        parser.error(f"{folder} isn't empty")
+    home = folder / "factory-home"
+    home.mkdir()
+    (home / "config.toml").write_text(f"[server]\nport = {args.port}\n")
+    os.environ.update(FACTORY_HOME=str(home), FACTORY_NOTIFY=str(FAKE_BIN / "notify"),
+                      FAKE_NOTIFY_LOG=str(folder / "notifications.jsonl"))
+    sandbox = build_sandbox(folder, os.environ.__setitem__)
+    factory = sandbox.factory()
+    if not args.empty:
+        asyncio.run(populate(sandbox, factory))
+        factory = sandbox.factory()  # a fresh one for the server's own event loop
+        asyncio.run(factory.refresh_issues())  # so the queue shows without a click on Refresh
+    print(f"factory demo: http://127.0.0.1:{args.port}/#/r/repo  (data in {folder})", flush=True)
+    uvicorn.run(create_app(factory), host="127.0.0.1", port=args.port, log_level="warning",
+                timeout_graceful_shutdown=2)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -28,7 +28,8 @@ factory/agents/
 ├── reviewer-security.md
 ├── reviewer-ux.md
 ├── reviewer-ui.md
-└── approver.md
+├── approver.md
+└── merger.md
 ```
 
 A role's system prompt is its own file followed by `_common.md`.
@@ -66,8 +67,8 @@ A role's system prompt is its own file followed by `_common.md`.
 
 Every agent follows the repo's `AGENTS.md`, or `CLAUDE.md` if there is no
 `AGENTS.md`. This is the best place for repository knowledge that isn't
-factory-specific. The builder, intake and spec writer read it at the root of
-their working directory. Reviewers and the approver get the base branch's copy
+factory-specific. The builder, the merger, intake and the spec writer read it
+at the root of their working directory. Reviewers and the approver get the base branch's copy
 in their prompt (`git show origin/<base>:AGENTS.md`) and are told to ignore the
 worktree's. A change to the file on a job's branch reaches them only as part
 of the diff they review, with a notice saying so. It never changes the
@@ -83,7 +84,10 @@ change to your base branch.
   gets a docstring, a test, and a CLI choice.
 ```
 
-The builder does the fresh-checkout setup from it in round 1.
+The builder does the fresh-checkout setup from it in round 1. It is also
+where the builder learns how to run the linter and the tests for what it
+changed; the whole suite runs as the
+[pull request's checks](/guides/writing-checks).
 
 <Note>
   If you override `_common.md` in `factory/agents/`, update its guidance
@@ -101,6 +105,7 @@ intake = "haiku"
 spec-writer = "sonnet"
 builder = "opus"
 approver = "opus"
+merger = "opus"
 
 [routing]           # code reviewer by risk
 low = { code = "haiku" }
@@ -119,7 +124,7 @@ builder = 5.0
 
 In the default `auto` permission mode, a classifier decides each action that
 isn't pre-approved. Pre-approving the commands your builder runs all the time
-saves turns:
+saves turns (`builder_bash` applies to the merger too):
 
 ```toml factory/config.toml
 [permissions]

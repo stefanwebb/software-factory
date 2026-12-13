@@ -39,7 +39,8 @@ def by_model(job: dict) -> dict[str, dict]:
 
 
 PERIODS = {"all": None, "7d": 7, "30d": 30}
-STEP_ORDER = ("intake", "spec", "build", "gate", "review", "approve", "merge-gate")
+# "gate" and "merge-gate" are the local check runs of jobs from before the checks moved to the pull request.
+STEP_ORDER = ("intake", "spec", "build", "gate", "review", "approve", "merge-gate", "ci", "merge")
 
 
 def _parse(ts) -> datetime | None:

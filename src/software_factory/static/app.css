@@ -266,8 +266,6 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
 .tests h3 { font-size: 13px; margin: 16px 0 6px; }
 .tests .fine { margin: 4px 0 8px; }
 .tests ul.commands { margin: 0 0 8px; padding-left: 20px; }
-.tests pre.checks-sh { white-space: pre-wrap; word-break: break-word; background: var(--panel-2); border: 1px solid var(--border);
-  border-radius: 8px; padding: 10px 12px; max-height: 320px; overflow: auto; }
 .tests dl.rules dt { font-weight: 550; margin-top: 8px; }
 .tests dl.rules dt .fine { font-weight: normal; }
 .tests dl.rules dd { margin: 2px 0 0 16px; display: flex; flex-wrap: wrap; gap: 6px; }
@@ -415,7 +413,6 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
   box-shadow: var(--shadow);
 }
 .pnode.start { --tone: var(--accent); }
-.pnode.gate { --tone: var(--muted); }
 .pnode.wait { --tone: var(--warn); }
 .pnode.end { --tone: var(--ok); }
 .pnode.off { opacity: .5; border-style: dashed; border-left-style: solid; --tone: var(--border); }

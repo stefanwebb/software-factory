@@ -98,7 +98,7 @@ def test_cli_edits_the_list(sandbox, tmp_path, monkeypatch, capsys):
     assert (sandbox.repo / "factory" / "config.toml").exists()
 
 
-def test_serve_lists_the_repository_it_starts_in(sandbox, monkeypatch, capsys):
+def test_serve_lists_the_repository_it_starts_in(sandbox, fakes, monkeypatch, capsys):
     started = []
     monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: started.append((app, kwargs)))
     monkeypatch.chdir(sandbox.repo)
@@ -648,6 +648,7 @@ async def test_server_notifies_when_no_page_is_connected(sandbox):
     await hub.notifier.stop()
 
 
+@pytest.mark.extended
 async def test_server_stays_quiet_while_a_page_notifies(sandbox):
     f, hub, sent = await escalated(sandbox, 61)
     hub.pages = 1
@@ -659,6 +660,7 @@ async def test_server_stays_quiet_while_a_page_notifies(sandbox):
     await hub.notifier.stop()
 
 
+@pytest.mark.extended
 async def test_what_was_already_waiting_is_not_announced_again(sandbox):
     f, hub, sent = await escalated(sandbox, 62)
     job = await f.run_issue(62)
@@ -676,6 +678,7 @@ async def test_what_was_already_waiting_is_not_announced_again(sandbox):
     await hub.notifier.stop()
 
 
+@pytest.mark.extended
 async def test_the_notification_command_gets_text_only_as_arguments(sandbox, tmp_path, monkeypatch):
     # The recording stand-in from conftest is what $FACTORY_NOTIFY points at.
     sandbox.add_issue(63, 'Title with "quotes" and $(a command)\nand a second line')

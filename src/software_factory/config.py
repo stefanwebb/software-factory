@@ -13,7 +13,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-FIXED_ROLES = ("intake", "spec-writer", "builder", "approver")
+FIXED_ROLES = ("intake", "spec-writer", "builder", "approver", "merger")
 MIN_WATCH_INTERVAL = 30
 
 
@@ -83,8 +83,8 @@ class Paths:
         return self.factory / "config.toml"
 
     @property
-    def checks(self) -> Path:
-        return self.factory / "checks.sh"
+    def workflows(self) -> Path:
+        return self.repo / ".github" / "workflows"
 
     @property
     def agents(self) -> Path:
@@ -144,6 +144,30 @@ class Config:
     @property
     def claude_extra_args(self) -> list[str]:
         return check_claude_extra_args(self.data.get("claude", {}).get("extra_args", []))
+
+    @property
+    def ci(self) -> dict[str, Any]:
+        """[ci]: whether the PR's checks must pass before a merge, and how long to wait for them."""
+        ci = self.data.get("ci", {})
+        out = {"required": ci.get("required", True)}
+        if not isinstance(out["required"], bool):
+            raise ConfigError(f"[ci] required must be true or false, got {out['required']!r}")
+        for key, default in (("poll", 15), ("timeout", 1800), ("none_after", 120), ("settle", 30)):
+            value = ci.get(key, default)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+                raise ConfigError(f"[ci] {key} must be a number of seconds, got {value!r}")
+            out[key] = value
+        out["wait_for"] = ci.get("wait_for", [])
+        if not isinstance(out["wait_for"], list) or not all(isinstance(n, str) and n for n in out["wait_for"]):
+            raise ConfigError(f"[ci] wait_for must be a list of check names, got {out['wait_for']!r}")
+        return out
+
+    @property
+    def merge_fix_attempts(self) -> int:
+        value = self.data.get("merge", {}).get("fix_attempts", 2)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ConfigError(f"[merge] fix_attempts must be a whole number, 0 or more, got {value!r}")
+        return value
 
     @property
     def base(self) -> str:

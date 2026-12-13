@@ -20,7 +20,7 @@ flowchart LR
     ni -.->|author replies on GitHub,<br/>then Run queue| intake
     nh -->|Feedback| build[new build round,<br/>fresh round budget]
     ap -->|Feedback| build
-    ap -->|Merge| merging[sync · gate · merge]
+    ap -->|Merge| merging["merge step:<br/>latest base · PR checks · merge"]
     ca -->|Resume| back[back to its stage]
     ni & nh & ap & ca -->|Reject| rejected([rejected])
 ```
@@ -49,7 +49,8 @@ flowchart LR
     Your text is saved as `feedback-<k>.md`, the waiting label is removed,
     and a new build round starts with a **fresh round budget** (`max_rounds`
     more rounds). The builder is resumed and told to read your feedback, which
-    overrides the spec and the reviews where they disagree. It's available from
+    overrides the spec and the reviews where they disagree. Like every round,
+    it starts with the latest base merged into the branch. It's available from
     `needs-human` and from `approved`, if you want changes before merging.
 
     You can also give feedback on the PR on GitHub: a conversation comment, a
@@ -69,26 +70,52 @@ flowchart LR
     factory replies on the PR with the builder's log.
   </Accordion>
   <Accordion title="Merge: land an approved PR" icon="code-merge">
-    Asks for confirmation, then moves the job to `merging`. The factory
-    merges the latest base branch into the job branch and runs the gate again
-    on the result. If the base moved while that gate ran, it syncs and gates
-    again, up to 3 times. If the gate passes and the base is unchanged, it
-    pushes, marks the PR ready and merges it with `merge_method` (`squash` by
-    default) and `--match-head-commit`, so GitHub merges the gated commit. A
+    Asks for confirmation, then moves the job to `merging`. Approved jobs
+    merge one at a time per repository, so the job may first wait for its
+    turn; its card shows `merge queue: N` meanwhile. On its turn the factory
+    merges the latest base branch into the job branch, pushes, and waits for
+    the pull request's checks on that commit. If the base moved while the
+    checks ran, it syncs and waits again, up to 3 times. When the checks have
+    passed and the base is unchanged, it marks the PR ready and merges it with
+    `merge_method` (`squash` by default) and `--match-head-commit`, so GitHub
+    merges the commit whose checks passed. A
     small window remains between that check and GitHub's merge; branch
     protection requiring up-to-date branches closes it. Then it removes labels, deletes the
-    remote branch and cleans up. On a merge conflict the builder first gets one
-    round to resolve it. That round goes through gate, review and approve, and
-    the job comes back to `approved` for you to press Merge again (with
-    auto-merge on, it merges by itself). A second conflict, a failing gate, or
-    a base that kept moving through 3 gates sends the job to `needs-human`
-    with the details.
+    remote branch and cleans up.
+
+    If the branch conflicts with the base, or a check fails, the **merger**
+    agent fixes the branch. The factory then pushes, waits for the checks
+    again and merges, with no new review and no new approval. Each fix is
+    posted on the PR as a `### Factory: merge fix` comment and saved as
+    `round-<N>/merge-fix-<k>.md`. See
+    [The merge step](/concepts/pipeline#the-merge-step).
+
+    The job goes to `needs-human`, with the details, when:
+
+    - the conflict or the failing checks remain after `[merge] fix_attempts`
+      merger attempts (2 by default), or the merger is off (`0`);
+    - the merger reports that it is blocked: the failure isn't caused by this
+      branch, or the fix needs your decision;
+    - the PR has no checks at all (and `[ci] required` is true), or they
+      didn't finish within `[ci] timeout`;
+    - the base kept moving through 3 waits for the checks.
+
+    From there, give feedback to run another round, merge the PR yourself on
+    GitHub, or reject.
+
+    If the job's issue declares `Depends on #N` and #N's job hasn't merged,
+    the job waits for it. If #N's job is itself waiting on a person or has
+    stopped with an error, your job comes straight back to `approved`, with a
+    `### Factory: waiting to merge` comment on the PR, and merges by itself
+    once #N's job is merged. To merge it anyway, press Merge on it again: the
+    factory then merges it without waiting for #N.
 
     If you've left PR feedback that no round has used yet, Merge is refused
     and changes nothing: the message lists who wrote each item, what kind it
     is and when, and the next queue refresh starts a round for it. Feedback
     that arrives after you press Merge (or while an auto-merge runs) is
-    checked once more after the gate and before anything is pushed. If there
+    looked for when the job's turn comes, and once more after the checks pass
+    and before the merge. If there
     is any, the job doesn't merge but goes straight into a feedback round, and
     merges only after a later approval finds nothing new.
 
@@ -124,11 +151,14 @@ auto_merge = true
 merge_method = "squash"   # or "merge", "rebase"
 ```
 
-Then APPROVE goes straight to `merging`, with the same sync, re-gate and merge
-steps. The approver still escalates anything that needs a human decision.
+Then APPROVE goes straight to `merging`, with the same merge queue, wait for
+the pull request's checks and merger. The approver still escalates anything
+that needs a human decision, and a branch that touches `escalate_paths`
+always goes to `needs-human`.
 
 <Warning>
   With auto-merge on, code reaches your base branch without a human reading
-  it. Keep it off unless your checks and protected paths are strong, and
-  your branch protection rules require what you'd require of a person.
+  it. Keep it off unless your pull request checks and path rules are
+  strong, and your branch protection rules require what you'd require of a
+  person. See [Writing checks](/guides/writing-checks).
 </Warning>

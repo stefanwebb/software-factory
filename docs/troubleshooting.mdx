@@ -28,17 +28,27 @@ run's console, and the files in `factory/jobs/<job>/`.
     token in. Then remove the line with the token from your shell history (zsh:
     `~/.zsh_history`).
   </Accordion>
-  <Accordion title="The gate fails on every job, even trivial ones">
-    Run `bash factory/checks.sh` on a clean checkout of your base branch. It must
-    pass there. If it passes outside the factory but fails in the gate, the
-    sandbox is probably blocking something: see below.
+  <Accordion title="factory doctor: “note  .github/workflows/ has no workflow”">
+    Checks are required (`[ci] required = true`) and the repository has no
+    GitHub Actions workflow. This is a note, not a failure: if another service
+    reports checks on the repo's PRs as commit statuses, the merge step reads
+    those and nothing needs doing. If nothing reports a check, every merge
+    will stop for a human with “PR #N has no checks”. Add a workflow that runs
+    on pull requests (`factory init` writes a starter when there is none), or
+    set `[ci] required = false` to merge without checks.
+  </Accordion>
+  <Accordion title="The PR's checks fail on every job, even trivial ones">
+    Look at the workflow's last run on your base branch (`gh run list --branch main`).
+    It must pass there. A failure that isn't caused by the job's branch isn't
+    the merger's to fix: its prompt tells it to report BLOCKED, and the job
+    then goes to `needs-human`.
   </Accordion>
 </AccordionGroup>
 
 ## Sandbox refusals
 
 Sandbox refusals look like `Operation not permitted`, `EPERM`, or
-`403 … not on the allow list` in a run's console or in `checks.log`.
+`403 … not on the allow list` in a run's console.
 
 | Symptom | Fix |
 |---|---|
@@ -46,7 +56,9 @@ Sandbox refusals look like `Operation not permitted`, `EPERM`, or
 | A tool in your home folder isn't found or can't start | Add its folder to `[sandbox] read`. |
 | A package cache can't be written | Add it to `[sandbox] write`. |
 | A tool needs an API key | Add the variable to `[sandbox] env` (agents can read it). |
-| Docker or another local socket is refused | Local Unix sockets are blocked by design. |
+| Docker or another local socket is refused | Unix sockets are blocked unless the socket's path is in `[sandbox] unix_sockets` (macOS; Linux can't filter by path). |
+| A dev server can't bind its port, or `localhost` is refused | Local ports are closed unless the role is in `[sandbox] loopback`. Read [what that opens](/security/sandbox#local-ports) first. |
+| The headless browser won't start, or the prompt offers none | The role must be in `[sandbox] loopback` and a browser must be installed: see [Browser checks and local apps](/guides/local-apps). |
 | `srt` fails to start inside a container or another sandbox | Sandboxes don't nest. Run the factory on the host. |
 
 Each run's exact profile is in `factory/jobs/<job>/sandbox/<run>.json`.
@@ -56,15 +68,55 @@ Each run's exact profile is in `factory/jobs/<job>/sandbox/<run>.json`.
 <AccordionGroup>
   <Accordion title="The builder reports BLOCKED">
     Read its reason in the banner or in `build.md` under **Blocked**. Common
-    causes: the spec can't be met without touching a protected path, the spec
+    causes: the spec can't be met without touching a protected or forbidden path
+    (a workflow under `.github/workflows/`, for example), the spec
     contradicts itself, or the environment refuses something it needs (see
     the sandbox table above). Fix the cause, then send **Feedback** to start
     another round.
   </Accordion>
   <Accordion title="“the builder's work still can't be pushed”">
     The builder left the worktree on the wrong branch, with uncommitted changes,
-    or with no commits, twice. Inspect `.worktrees/<job>/`, then **Resume** or
-    give **Feedback**.
+    with no commits, or with a change under `protected_paths` or
+    `forbidden_paths`, twice. The message lists which. The branch wasn't
+    pushed. Inspect `.worktrees/<job>/`, then **Resume**.
+  </Accordion>
+  <Accordion title="“PR #N has no checks”">
+    The job is in `needs-human` because no check was reported for the commit
+    within `[ci] none_after` (120 seconds by default). Add a workflow that runs
+    on pull requests, or set `[ci] required = false`. Then give **Feedback**
+    to run another round, or merge the PR yourself.
+  </Accordion>
+  <Accordion title="“PR #N's checks hadn't finished … after 1800s”">
+    The checks ran longer than `[ci] timeout`, or a check named in
+    `[ci] wait_for` never reported: the message then says
+    “These never reported”, and `round-N/ci-<k>.md` lists them under
+    `## Never reported`. Raise the timeout or make the checks faster in the
+    first case. In the second, make the names in `wait_for` match what the PR
+    shows (`<workflow> / <job>`). See [Writing checks](/guides/writing-checks).
+  </Accordion>
+  <Accordion title="“PR #N's checks failed on …” after the merger's attempts">
+    A check still fails after `[merge] fix_attempts` merger attempts (or the
+    merger is off). Read `round-N/ci-<k>.md`, `ci-<k>-failed.log` and
+    `merge-fix-<k>.md` in the job folder. Give **Feedback** to run another
+    build round, fix the branch yourself, or reject the job.
+  </Accordion>
+  <Accordion title="“The merger is blocked” or “The merger's work can't be pushed”">
+    The merger couldn't keep both sides of a conflict, found a failure the
+    branch didn't cause, or left the branch in a state the factory won't push
+    twice (wrong branch, dirty tree, a protected or forbidden path). Its
+    reason is in the banner and in `round-N/merge-fix-<k>.md`.
+  </Accordion>
+  <Accordion title="“The base branch main kept moving”">
+    The base changed while the checks ran, 3 times in a row, so the factory
+    didn't merge. Something outside the factory keeps landing commits there.
+    Merge the PR yourself when the base is quieter, or give **Feedback** to
+    run another round.
+  </Accordion>
+  <Accordion title="An approved job says “merges after #N”">
+    Its issue declares `Depends on #N`, and #N's job is waiting on a human,
+    stopped with an error or cancelled. The job waits as `approved` and merges
+    by itself once #N's job merges. To merge it anyway, press **Merge PR** on
+    it again: the factory then merges it without waiting for #N.
   </Accordion>
   <Accordion title="“not pushing: commit … contains the agents' Claude login token”">
     A commit on the branch contains the token verbatim, and the factory refused to push it.
