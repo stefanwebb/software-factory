@@ -1046,7 +1046,8 @@ def test_app_js_board_has_a_merging_column():
     start = js.index("const captions = st ? {")
     captions = js[start:js.index("} : {};", start)]
     assert "merging:" not in captions
-    assert all(key in captions for key in ("queue:", "running:", "done:"))
+    assert "queue:" not in captions
+    assert all(key in captions for key in ("running:", "done:"))
     start = css.index("\n.kanban {")
     assert "repeat(6, minmax(250px, 1fr))" in css[start:css.index("}", start)]
     start = css.index(".kanban.no-done {")
@@ -1439,7 +1440,7 @@ def test_app_js_reorders_the_queue():
     assert "{ reorder: true }" in body("renderKanban")
     rail = body("renderRail")
     assert "cardsFor(key, items)" in rail and "reorder" not in rail
-    assert "blocked issues wait their turn" in js
+    assert "blocked issues wait their turn" not in js
     html = static.joinpath("index.html").read_text()
     assert '<div id="queue-live" class="visually-hidden" aria-live="polite"></div>' in html
     css = static.joinpath("app.css").read_text()
