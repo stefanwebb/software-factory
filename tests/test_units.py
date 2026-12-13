@@ -570,7 +570,7 @@ def test_top_bar_icon_buttons_have_names():
     html = static.joinpath("index.html").read_text()
     js = static.joinpath("app.js").read_text()
     actions = html[html.index('<div class="top-actions">'):html.index("</header>")]
-    for button_id, svgs in (("run-queue", 2), ("refresh", 1), ("bell", 2)):
+    for button_id, svgs in (("run-queue", 2), ("refresh", 1), ("bell", 2), ("install", 1)):
         start = actions.index(f'<button id="{button_id}"')
         button = actions[start:actions.index("</button>", start)]
         tag = button[:button.index(">") + 1]
@@ -579,6 +579,8 @@ def test_top_bar_icon_buttons_have_names():
         assert len(re.findall(r'<svg [^>]*aria-hidden="true"', button)) == svgs, button_id
         # nothing visible but the icons
         assert not re.sub(r"<[^>]*>", "", button[len(tag):]).strip(), button_id
+    assert re.search(r'<button id="install"[^>]*\shidden[\s>]', actions)
+    assert "Install app" not in actions
     assert 'class="i-play"' in actions and 'class="i-drain"' in actions
     assert 'class="i-bell"' in actions and 'class="i-bell-off"' in actions
     assert 'id="bell-text"' not in html and "bell-text" not in js
@@ -592,6 +594,45 @@ def test_top_bar_icon_buttons_have_names():
     narrow = css[css.index("@media (max-width: 900px)"):]
     narrow = narrow[:narrow.index("\n}\n")]
     assert ".bell span" not in narrow and "#install { display: none; }" in narrow
+
+
+def test_settings_link_is_an_icon_at_every_width():
+    from importlib import resources
+    static = resources.files("software_factory").joinpath("static")
+    html = static.joinpath("index.html").read_text()
+    actions = html[html.index('<div class="top-actions">'):html.index("</header>")]
+    start = actions.index('<a id="settings-link"')
+    link = actions[start:actions.index("</a>", start)]
+    tag = link[:link.index(">") + 1]
+    assert 'href="#/settings"' in tag and re.search(r'title="Settings[^"]*"', tag)
+    assert "label" not in re.search(r'class="([^"]*)"', tag).group(1)
+    label = re.search(r'aria-label="([^"]*)"', tag)
+    assert label is None or label.group(1) == "Settings"
+    assert link.count("<svg") == 1 and len(re.findall(r'<svg [^>]*aria-hidden="true"', link)) == 1
+    assert 'class="i-gear"' in link
+    assert '<span class="visually-hidden">Settings</span>' in link
+    css = static.joinpath("app.css").read_text()
+    medias, base, rest = [], [], css
+    while "@media" in rest:
+        before, rest = rest.split("@media", 1)
+        base.append(before)
+        end = rest.index("\n}\n")
+        medias.append("@media" + rest[:end])
+        rest = rest[end:]
+    base = "".join(base) + rest
+    for media in medias:
+        assert ".i-gear" not in media and "#settings-link .label" not in media
+        for selector, body in re.findall(r"([^{}]*)\{([^}]*)\}", media):
+            if "settings-link" in selector:
+                assert "visually-hidden" not in selector and "display" not in body, selector
+    rule = re.search(r"^\.top-actions a#settings-link \{([^}]*)\}", base, re.M).group(1)
+    assert "width: 34px" in rule and "height: 34px" in rule and "padding: 0" in rule
+    phone = next(m for m in medias
+                 if m.startswith("@media (max-width: 600px), (max-width: 900px) and (max-height: 500px)"))
+    rule = re.search(r"a#settings-link \{([^}]*)\}", phone).group(1)
+    assert "width: 44px" in rule and "height: 44px" in rule
+    gear = re.search(r"^\.i-gear \{([^}]*)\}", base, re.M).group(1)
+    assert "display: none" not in gear
 
 
 def test_act_keeps_icon_button_children():
@@ -740,7 +781,7 @@ def test_app_js_board_has_a_merging_column():
     start = css.index("\n.kanban {")
     assert "repeat(6, minmax(250px, 1fr))" in css[start:css.index("}", start)]
     start = css.index(".kanban.no-done {")
-    assert "repeat(5, minmax(250px, 1fr))" in css[start:css.index("}", start)]
+    assert "repeat(5, minmax(250px, 1fr)) auto" in css[start:css.index("}", start)]
 
 
 def test_top_bar_wraps_on_narrow_screens():
@@ -783,7 +824,7 @@ def test_app_js_has_suggested_column_without_inner_html():
     columns = js[js.index("const COLUMNS = ["):]
     columns = columns[:columns.index("];")]
     assert re.findall(r'key: "(\w+)"', columns) == ["queue", "running", "merging", "waiting", "suggested", "done"]
-    assert '{ key: "suggested", title: "Suggested next steps", empty: "No suggestions." }' in columns
+    assert '{ key: "suggested", title: "Next steps", empty: "No suggestions." }' in columns
     card = js[js.index("function suggestionCard("):]
     card = card[:card.index("\n}\n")]
     assert "innerHTML" not in card and "act(e.currentTarget, () => fileFollowUp(job, f))" in card
@@ -799,29 +840,35 @@ def test_app_js_has_suggested_column_without_inner_html():
     assert 'startsWith("https://")' in link and 'target: "_blank", rel: "noopener"' in link
 
 
-def test_app_js_board_hides_done_until_asked():
+def test_app_js_board_collapses_done_column():
     from importlib import resources
     static = resources.files("software_factory").joinpath("static")
     html = static.joinpath("index.html").read_text()
     subbar = html[html.index('<div class="subbar"'):]
-    subbar = subbar[:subbar.index("</div>")]
-    button = subbar[subbar.index('id="show-done"') - 20:]
-    button = button[:button.index("</button>")]
-    assert subbar.index('class="view-toggle"') < subbar.index('id="show-done"')
-    assert "<button" in button and 'aria-pressed="false"' in button and "title=" in button
+    assert 'id="show-done"' not in subbar and 'id="show-done"' not in html and "Show done" not in html
 
     js = static.joinpath("app.js").read_text()
     assert 'recall("factory.done") === "shown"' in js and 'remember("factory.done"' in js
+    assert "show-done" not in js and "Show done" not in js
     kanban = js[js.index("function renderKanban("):]
     kanban = kanban[:kanban.index("\n}\n")]
-    assert "Show done (${groups.done.length})" in kanban and "aria-pressed" in kanban and "no-done" in kanban
-    assert kanban.index("S.showDone", kanban.index("for (const c of COLUMNS)")) < kanban.index('fill(col.querySelector(".column-body")')
+    assert "done-toggle" in kanban and '"aria-expanded"' in kanban and '"aria-controls": "done-body"' in kanban
+    assert "no-done" in kanban and "aria-pressed" not in kanban and "show-done" not in kanban
+    loop = kanban.index("for (const c of COLUMNS)")
+    assert kanban.index("S.showDone", loop) < kanban.index("fill(body)", loop) < kanban.index("continue;", loop)
+    assert kanban.index("continue;", loop) < kanban.index('fill(col.querySelector(".column-body")')
     assert "innerHTML" not in kanban
+    toggle = js[js.index("function toggleDone("):]
+    toggle = toggle[:toggle.index("\n}\n")]
+    assert 'remember("factory.done"' in toggle and "renderKanban(grouped())" in toggle and ".focus()" in toggle
 
     css = static.joinpath("app.css").read_text()
-    assert 'body:not([data-view="board"]) .done-toggle' in css
+    assert 'body:not([data-view="board"]) .done-toggle' not in css and ".done-toggle[aria-pressed" not in css
     no_done = css[css.index(".kanban.no-done {"):]
-    assert "repeat(5," in no_done[:no_done.index("}")]
+    assert "repeat(5," in no_done[:no_done.index("}")] and "auto" in no_done[:no_done.index("}")]
+    phone = css[css.index("@media (max-width: 600px), (max-width: 900px) and (max-height: 500px)"):]
+    phone = phone[:phone.index("\n}\n")]
+    assert "done-toggle" not in phone  # the phone layout hides .rail-toggle, but not this button
 
 
 def test_page_has_a_feedback_view():

@@ -20,14 +20,16 @@
     <div class="stats" id="stats"></div>
     <div class="top-actions">
       <span class="conn" id="conn" role="img" title="Connection to the factory server"><i></i></span>
-      <button id="install" class="ghost" hidden title="Install the factory as an app on this computer">Install app</button>
+      <button id="install" class="ghost icon" hidden aria-label="Install the factory as an app on this computer" title="Install the factory as an app on this computer">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3H3a1.2 1.2 0 0 0-1.2 1.2v6.1A1.2 1.2 0 0 0 3 11.5h10a1.2 1.2 0 0 0 1.2-1.2V4.2A1.2 1.2 0 0 0 13 3h-2.5M5.5 14h5M8 1v7M5.5 5.6 8 8.1l2.5-2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
       <button id="bell" class="ghost bell icon" hidden aria-pressed="false" aria-label="Notifications off: click to turn on" title="Notifications off: click to turn on">
         <svg class="i-bell" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5a4 4 0 0 0-4 4v2.6L2.6 11a.6.6 0 0 0 .5.9h9.8a.6.6 0 0 0 .5-.9L12 8.1V5.5a4 4 0 0 0-4-4zM6.3 13a1.8 1.8 0 0 0 3.4 0z"/></svg>
         <svg class="i-bell-off" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2a3.4 3.4 0 0 0-3.4 3.4v2.7L3.2 11.2h9.6L11.4 8.3V5.6A3.4 3.4 0 0 0 8 2.2zM6.3 13a1.8 1.8 0 0 0 3.4 0" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M2 2l12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
       </button>
-      <a id="settings-link" href="#/settings" class="ghost" title="This machine's repositories and server settings">
-        <svg class="i-gear" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-        <span class="label">Settings</span>
+      <a id="settings-link" href="#/settings" class="ghost" title="Settings: this machine's repositories and server settings">
+        <svg class="i-gear" viewBox="0 0 16 16" aria-hidden="true"><path fill-rule="evenodd" d="M6.8 2.63L6.84 0.69L9.16 0.69L9.2 2.63A5.5 5.5 0 0 1 10.95 3.36L12.35 2.01L13.99 3.65L12.64 5.05A5.5 5.5 0 0 1 13.37 6.8L15.31 6.84L15.31 9.16L13.37 9.2A5.5 5.5 0 0 1 12.64 10.95L13.99 12.35L12.35 13.99L10.95 12.64A5.5 5.5 0 0 1 9.2 13.37L9.16 15.31L6.84 15.31L6.8 13.37A5.5 5.5 0 0 1 5.05 12.64L3.65 13.99L2.01 12.35L3.36 10.95A5.5 5.5 0 0 1 2.63 9.2L0.69 9.16L0.69 6.84L2.63 6.8A5.5 5.5 0 0 1 3.36 5.05L2.01 3.65L3.65 2.01L5.05 3.36A5.5 5.5 0 0 1 6.8 2.63ZM10.3 8a2.3 2.3 0 1 0-4.6 0a2.3 2.3 0 1 0 4.6 0Z"/></svg>
+        <span class="visually-hidden">Settings</span>
       </a>
       <button id="refresh" class="ghost icon" aria-label="Refresh queue" title="Refresh queue">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M13.6 1.6v4.1H9.5z"/></svg>
@@ -49,7 +51,6 @@
       <a href="#/tests" data-view="tests">Tests</a>
       <a href="#/feedback" data-view="feedback">Feedback</a>
     </nav>
-    <button id="show-done" class="ghost done-toggle" aria-pressed="false" title="Show the Done column">Show done</button>
   </div>
 
   <div class="down" id="down" role="status" hidden>

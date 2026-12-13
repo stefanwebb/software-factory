@@ -566,7 +566,7 @@ their job, and a note in a round log or a review's `notes` is soon lost. So
 the builder, reviewers and approver return a `follow_ups` list (at most three,
 usually none) in their structured output. The orchestrator keeps the items on
 the job and in `follow-ups.md`, skipping titles the job already has, and the
-board lists the open ones under **Suggested next steps**. **File issue** makes
+board lists the open ones under **Next steps**. **File issue** makes
 the server call `gh issue create` with the title, a quoted body and the queue
 label, record the issue on the follow-up and start what the queue allows. No
 link has to fit a URL, so the body isn't capped below GitHub's own limit.
