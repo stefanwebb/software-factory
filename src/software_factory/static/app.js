@@ -140,7 +140,7 @@ function remember(key, value) {
 }
 
 S.railOpen = recall("factory.rail") === "open";  // whether the job view's side list is expanded, for every repository
-S.showDone = recall("factory.done") === "shown";  // whether the board shows its Done column; hidden until asked for
+S.showDone = recall("factory.done") === "shown";  // whether the board's Done column is open; a narrow strip until asked for
 
 async function act(button, fn) {
   // Icon buttons keep their SVGs and show they're busy; text buttons show "…" instead of their label.
@@ -728,11 +728,13 @@ function renderKanban(groups) {
   if (!root.children.length) {
     fill(root, COLUMNS.map((c) => h("section", { class: `column ${c.key}`, dataset: { col: c.key } },
       h("header", { class: "column-head" },
+        c.key === "done" ? h("button", { type: "button", class: "small ghost done-toggle", "aria-controls": "done-body",
+          onclick: toggleDone }) : null,
         h("i", { class: "dot" }), h("h2", {}, c.title), h("span", { class: "count" }), h("span", { class: "caption" }),
         c.key === "queue" ? h("button", { type: "button", class: "small ghost", id: "queue-reset", hidden: true,
           title: "Go back to the default order: prerequisites first, then by issue number",
           onclick: (e) => resetQueueOrder(e.currentTarget) }, "Reset order") : null),
-      h("div", { class: "column-body" }))));
+      h("div", { class: "column-body", id: c.key === "done" ? "done-body" : null }))));
   }
   // a move or a live update rebuilds the cards: put keyboard focus back on the same control afterwards
   const focused = root.contains(document.activeElement) ? document.activeElement.closest("[data-focus]") : null;
@@ -752,8 +754,22 @@ function renderKanban(groups) {
     const items = groups[c.key];
     col.querySelector(".count").textContent = items.length;
     col.querySelector(".caption").textContent = captions[c.key] || "";
-    col.hidden = c.key === "done" && !S.showDone;
-    if (col.hidden) continue;  // no cards for a column nobody sees
+    if (c.key === "done") {
+      col.classList.toggle("collapsed", !S.showDone);
+      const toggle = col.querySelector(".done-toggle");
+      const n = items.length;
+      const label = S.showDone ? "Hide the Done column" : `Show the Done column (${n} ${n === 1 ? "job" : "jobs"})`;
+      toggle.textContent = S.showDone ? "»" : "«";
+      toggle.setAttribute("aria-expanded", String(S.showDone));
+      toggle.setAttribute("aria-label", label);
+      toggle.title = label;
+      const body = col.querySelector(".column-body");
+      body.hidden = !S.showDone;
+      if (!S.showDone) {  // collapsed to a strip: no cards for a column nobody sees
+        fill(body);
+        continue;
+      }
+    }
     const empty = c.key === "queue" ? queueEmpty() : c.empty;
     fill(col.querySelector(".column-body"), items.length ? cardsFor(c.key, items, { reorder: true })
       : h("div", { class: "none" }, empty), c.key === "suggested" ? handledSuggestions(groups.handled) : null);
@@ -765,10 +781,14 @@ function renderKanban(groups) {
     refocus = root.querySelector(`[data-focus="${dir === "up" ? "down" : "up"}-${n}"]`);
   }
   if (refocus && !refocus.disabled) refocus.focus({ preventScroll: true });
-  const toggle = $("show-done");
-  toggle.textContent = `Show done (${groups.done.length})`;
-  toggle.setAttribute("aria-pressed", String(S.showDone));
-  toggle.title = S.showDone ? "Hide the Done column" : "Show the Done column";
+}
+
+// Opens the board's Done column, or collapses it to a narrow strip after the other columns.
+function toggleDone() {
+  S.showDone = !S.showDone;
+  remember("factory.done", S.showDone ? "shown" : "hidden");
+  renderKanban(grouped());
+  $("kanban").querySelector(".done-toggle").focus();
 }
 
 // The job view's side list: the same buckets, stacked, most urgent first.
@@ -2134,12 +2154,6 @@ async function refreshQueue() {
 }
 
 $("refresh").addEventListener("click", (e) => act(e.currentTarget, refreshQueue));
-
-$("show-done").addEventListener("click", () => {
-  S.showDone = !S.showDone;
-  remember("factory.done", S.showDone ? "shown" : "hidden");
-  renderKanban(grouped());
-});
 
 $("bell").addEventListener("click", async () => {
   if (notifying()) {
