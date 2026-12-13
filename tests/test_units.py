@@ -959,6 +959,75 @@ def test_app_js_merging_column():
     assert out["needs"][2] == "Approved: PR #7 is ready to merge" and out["needs"][6] is None
 
 
+def test_app_js_base_pill():
+    import shutil
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    run = "https://github.com/o/r/actions/runs/1"
+    tests = {"name": "CI / tests", "url": run}
+    cases = [
+        None,
+        {"branch": "main", "verdict": "PASS", "failed": []},
+        {"branch": "main", "verdict": "NONE", "failed": []},
+        {"branch": "main", "verdict": "PENDING", "failed": []},
+        {"branch": "main", "verdict": "FAIL", "failed": [tests]},
+        {"branch": "main", "verdict": "FAIL", "failed": [tests, {"name": "lint", "url": None}, {"name": "e2e"}]},
+        {"branch": "main", "verdict": "PENDING", "failed": [tests]},
+        {"branch": "main", "verdict": "FAIL", "failed": [tests, {"name": "lint"}], "stale": True},
+        {"branch": "main", "verdict": "PENDING", "failed": [tests], "stale": True},
+        {"branch": "main", "verdict": "FAIL", "failed": [], "stale": True},
+        {"branch": "main", "verdict": "FAIL", "failed": [{"name": "x", "url": "javascript:alert(1)"}]},
+        {"branch": "main", "verdict": "FAIL", "failed": [{"name": "x", "url": None}]},
+        {"branch": "main", "verdict": "FAIL", "failed": [{"name": "x", "url": ""}]},
+        {"branch": "develop", "verdict": "FAIL", "failed": [{"name": "build", "url": "HTTP://ci.example/1"}]},
+    ]
+    script = (_app_js_declarations("basePill")
+              + f"console.log(JSON.stringify({json.dumps(cases)}.map(basePill)));")
+    out = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    assert out[:4] == [None, None, None, None]
+    assert out[4] == {"tone": "bad", "text": "main failing: CI / tests", "short": "main failing",
+                      "label": "main's checks are failing: CI / tests", "url": run}
+    assert out[5] == {"tone": "bad", "text": "main failing: CI / tests +2", "short": "main failing",
+                      "label": "main's checks are failing: CI / tests, lint, e2e", "url": run}
+    assert out[6] == {"tone": "bad", "text": "main failing: CI / tests · running", "short": "main failing",
+                      "label": "main's checks are failing: CI / tests (others still running)", "url": run}
+    assert out[7] == {"tone": "stale", "text": "main: CI / tests +1 failed · stale", "short": "main · stale",
+                      "label": "main's checks couldn't be read just now; at the last read these failed: CI / tests, lint",
+                      "url": run}
+    assert out[8]["tone"] == "stale" and out[8]["text"] == "main: CI / tests failed · stale"  # stale wins over running
+    assert out[9] is None
+    assert [p["url"] for p in out[10:13]] == [None, None, None]
+    assert out[13] == {"tone": "bad", "text": "develop failing: build", "short": "develop failing",
+                       "label": "develop's checks are failing: build", "url": "HTTP://ci.example/1"}
+
+
+def test_top_bar_shows_base_checks():
+    from importlib import resources
+    static = resources.files("software_factory").joinpath("static")
+    html = static.joinpath("index.html").read_text()
+    js = static.joinpath("app.js").read_text()
+    css = static.joinpath("app.css").read_text()
+    topbar = html[html.index('<header class="topbar">'):html.index("</header>")]
+    assert '<div class="base-checks" id="base-checks"></div>' in topbar
+    assert topbar.index('id="base-checks"') < topbar.index('id="stats"')  # its own slot, not inside the stats
+    start = js.index("\nfunction onEvent(")
+    assert 'evt.type === "base_checks"' in js[start:js.index("\n}\n", start)]
+    start = js.index("\nfunction renderStats(")
+    assert "renderBaseChecks();" in js[start:js.index("if (!st)", start)]  # also when no state has loaded
+    start = js.index("\nfunction renderBaseChecks(")
+    assert "innerHTML" not in js[start:js.index("\n}\n", start)]
+
+    def block(query):
+        start = css.index(f"@media {query} {{")
+        return css[start:css.index("\n}\n", start)]
+    assert "base-checks" not in block("(max-width: 1100px)") and "base-pill" not in block("(max-width: 1100px)")
+    phone = block("(max-width: 600px)")
+    assert ".base-pill .long { display: none; }" in phone and ".base-pill .short { display: inline; }" in phone
+    assert re.search(r"a\.base-pill \{ min-height: 44px; \}", phone)
+    assert re.search(r"^\.base-pill \.short \{ display: none; \}", css, re.M)
+
+
 def test_app_js_board_has_a_merging_column():
     from importlib import resources
     static = resources.files("software_factory").joinpath("static")
@@ -973,6 +1042,11 @@ def test_app_js_board_has_a_merging_column():
     start = js.index("function jobCard(")
     assert "merge queue:" not in js[start:js.index("\n}\n", start)]
     assert "innerHTML" not in js
+    assert "one PR merges at a time" not in js
+    start = js.index("const captions = st ? {")
+    captions = js[start:js.index("} : {};", start)]
+    assert "merging:" not in captions
+    assert all(key in captions for key in ("queue:", "running:", "done:"))
     start = css.index("\n.kanban {")
     assert "repeat(6, minmax(250px, 1fr))" in css[start:css.index("}", start)]
     start = css.index(".kanban.no-done {")
