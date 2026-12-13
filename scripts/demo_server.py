@@ -40,7 +40,8 @@ FOLLOW_UP = {"title": "Log how long each step took", "body": "Add it to costs.py
 
 
 async def populate(sandbox, factory) -> None:
-    """One job in each of the states a human sees, two approved jobs to merge, and three issues in the queue."""
+    """One job in each of the states a human sees, two approved jobs to merge, one that intake put on hold, and
+    three issues in the queue."""
     sandbox.scenario(intake=[{"decision": "NEEDS-INFO", "questions": ["Which file should it go in?"]}])
     sandbox.add_issue(1, "Add an export button")
     await factory.run_issue(1)
@@ -70,6 +71,13 @@ async def populate(sandbox, factory) -> None:
         await factory.run_issue(number)
     await settle(factory)
 
+    sandbox.scenario(intake=[{"decision": "WAIT", "waits_for": [3], "why": "It changes the report code of #3."}])
+    sandbox.add_issue(10, "Add a time zone to report dates")
+    await factory.refresh_issues()
+    await factory.run_issue(10)  # intake puts it on hold behind #3, which is approved but not merged
+    await settle(factory)
+
+    sandbox.scenario()
     sandbox.add_issue(5, "Add dark mode")
     sandbox.add_issue(6, "Remember the theme", body="Depends on #5\n\nKeep the choice between visits.")
     sandbox.add_issue(7, "Speed up the first load")

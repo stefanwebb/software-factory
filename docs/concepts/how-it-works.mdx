@@ -180,6 +180,18 @@ See [The job folder](/concepts/job-folder).
     waits for it only at the merge step, on the commit it is about to merge. The workflows are
     forbidden paths, so the branch being judged can't add or change the workflows that judge it.
   </Accordion>
+  <Accordion title="Why does intake rarely ask a question?" icon="circle-question">
+    A question stops a job until a person comes back to it, and that wait
+    usually costs more than a choice that turns out wrong: everything the
+    factory builds is reviewed, and can be changed or reverted after it
+    merges. So where an issue leaves a choice open, intake picks the safer,
+    smaller reading and records it as an assumption, which you can overrule
+    with feedback. And when an issue builds on another issue's work that
+    isn't merged yet, intake doesn't ask what to do: the job goes on hold and
+    the queue starts it again once that work has merged. Intake still asks
+    when it can't tell what is wanted at all, or needs a fact nobody can
+    reasonably choose. See [The pipeline](/concepts/pipeline#intake-settles-open-questions-itself).
+  </Accordion>
   <Accordion title="Why merge the base in before every round?" icon="code-merge">
     A conflict found only at merge time used to cost a whole extra round:
     build, review and approve again. Merging the latest base in at the start

@@ -61,6 +61,9 @@ class RecordingGitHub(GitHub):
     async def comment_issue(self, number: int, body: str, *, marker: bool = True) -> None:
         record(self.skipped, "comment_issue", number=number, body=body, marker=marker)
 
+    async def edit_issue_body(self, number: int, body: str) -> None:
+        record(self.skipped, "edit_issue_body", number=number, body=body)
+
     async def label_issue(self, number: int, add: list[str] = (), remove: list[str] = ()) -> None:
         record(self.skipped, "label_issue", number=number, add=list(add), remove=list(remove))
 
@@ -113,6 +116,9 @@ class ReplayFactory(Factory):
 
     def base_line(self, job: dict) -> str:
         return f"Base commit: {job['base_sha']} (use it wherever your instructions say origin/<base>)"
+
+    async def _base_news(self, job: dict) -> str:
+        return ""  # a replay judges the commit the original started from, and fetches nothing
 
     async def _sync_base(self, job: dict) -> None:
         return None  # a replay stays on the commit the original started from

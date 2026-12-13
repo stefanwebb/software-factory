@@ -225,6 +225,10 @@ elif group == "issue":
             issue["comments"].append({"author": {"login": state["login"]}, "body": body(), "createdAt": stamp(),
                                       "includesCreatedEdit": False})
             log(["issue-comment", issue["number"]])
+        elif cmd == "edit" and opt("--body-file") == "-":
+            issue["body"] = body()
+            issue.setdefault("edits", []).append({"at": stamp(), "editor": state["login"]})
+            log(["issue-body", issue["number"]])
         elif cmd == "edit":
             log(["issue-labels", issue["number"], opts("--add-label"), opts("--remove-label")])
             for l in opts("--add-label"):

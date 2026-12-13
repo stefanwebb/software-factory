@@ -330,11 +330,15 @@ const COLUMNS = [
 // A job that stopped with an error stays in its stage until someone resumes it.
 const stopped = (job) => !!job.error && RUNNING.includes(job.stage);
 
+// A job that intake put on hold shows as its issue, back in the queue and held by what it depends on.
+const onHold = (job) => job.stage === "on-hold";
+
 // An approved job set aside until the job its issue depends on merges: it merges by itself after that one.
 const setAside = (job) => job.stage === "approved" && job.merge_after != null;
 
 function bucket(job) {
   if (job.stage === "merged" || job.stage === "rejected") return "done";
+  if (onHold(job)) return "held";
   if (stopped(job)) return "waiting";
   if (job.stage === "merging" || setAside(job)) return "merging";
   return WAITING.includes(job.stage) ? "waiting" : "running";
@@ -372,10 +376,10 @@ function mergeStatus(job) {
 
 function grouped() {
   // An issue is queued until a job exists for it. The jobs say so first: the issue list can lag behind them.
-  const taken = new Set(Object.values(S.jobs).map((job) => job.issue));
+  const taken = new Set(Object.values(S.jobs).filter((job) => !onHold(job)).map((job) => job.issue));
   const out = {
     queue: S.issues.filter((i) => !i.job && !taken.has(i.number)),
-    running: [], merging: [], waiting: [], done: [], suggested: [], handled: [],
+    running: [], merging: [], waiting: [], done: [], held: [], suggested: [], handled: [],
   };
   for (const job of Object.values(S.jobs).sort((a, b) => a.id.localeCompare(b.id))) {
     out[bucket(job)].push(job);
@@ -538,6 +542,8 @@ function issueCard(issue, { reorder = false, index = 0, count = 0 } = {}) {
       h("button", { class: "small", onclick: (e) => runIssue(issue, e.currentTarget) }, "Run")),
     h("a", { class: "title", href: issue.url, target: "_blank", rel: "noopener", title: issue.title }, issue.title),
     issue.blocked ? h("div", { class: "why" }, issue.blocked) : null,
+    issue.held ? h("div", { class: "why" }, "On hold: intake found it builds on work that isn't merged yet. ",
+      h("a", { href: here(`/job/${encodeURIComponent(issue.held)}`) }, "Intake's decision")) : null,
     blocked.length ? h("div", { class: "blockers" }, blocked.map(blockerChip)) : null);
 }
 
@@ -1101,6 +1107,10 @@ async function renderBanner(job) {
   } else if (job.stage === "approved") {
     fill(el, h("div", { class: "banner info" },
       `Approved. Merge PR #${job.pr} here or on GitHub to finish, or send feedback for another round.`));
+  } else if (onHold(job)) {
+    const waits = (job.requires || []).map((n) => `#${n}`).join(", ") || "other work";
+    fill(el, h("div", { class: "banner info" },
+      `On hold: this issue builds on ${waits}, which isn't merged yet. The job starts again by itself once it is.`));
   } else if (job.stage === "needs-human" || job.stage === "needs-info") {
     const file = job.stage === "needs-human" ? "decision.md" : "intake.md";
     const key = `${job.id}:${job.stage}:${job.updated}`;
@@ -1171,6 +1181,8 @@ function renderActions(job) {
     parts.push(btn("Resume", "resume", "primary"), btn("Cancel", "cancel", "danger"));
   } else if (job.stage === "cancelled") {
     parts.push(btn(`Resume at ${job.resume_stage}`, "resume", "primary"), ...rejectToggle());
+  } else if (onHold(job)) {
+    parts.push(btn("Run now, without waiting", "resume", "primary"), ...rejectToggle());
   } else if (job.stage === "needs-info") {
     parts.push(textForm("Answer the questions. This is posted on the issue as you, then intake runs again.",
       "Answer and re-run intake", (text) => post("answer", { text })), ...rejectToggle());
@@ -1392,6 +1404,34 @@ const REPORTS = [
             h("td", { class: "example" }, h("code", { title: g.example }, short(g.example)),
               g.example_job ? h("div", { class: "fine" }, h("a", { href: here(`/job/${encodeURIComponent(g.example_job)}`) }, g.example_job)) : null),
             h("td", { class: "suggestion" }, g.suggestion || "—"))))),
+      ];
+    },
+  },
+  {
+    key: "requests",
+    title: "Requests for input",
+    load: () => api("GET", repoPath("/requests")),
+    error: "Couldn't load the requests for input",
+    isEmpty: () => false,  // render says so itself: its empty message has a count
+    // How often each step stopped a job for a person (needs-info or needs-human), and why.
+    render: (data) => {
+      const jobs = `${fmtN(data.jobs)} job${data.jobs === 1 ? "" : "s"}`;
+      const leftOut = data.left_out > 0
+        ? h("p", { class: "fine" }, `${fmtN(data.left_out)} older job${data.left_out === 1 ? "" : "s"} `
+          + `${data.left_out === 1 ? "has" : "have"} no record and ${data.left_out === 1 ? "isn't" : "aren't"} counted.`)
+        : null;
+      if (!data.total) return [h("div", { class: "empty" }, `No requests for input recorded across ${jobs}.`), leftOut];
+      return [
+        h("p", { class: "fine" }, `${fmtN(data.total)} request${data.total === 1 ? "" : "s"} for input across ${jobs}.`),
+        h("table", { class: "usage requests-table" },
+          h("thead", {}, h("tr", {}, ["Step", "Requests", "Jobs", "Causes"].map((c) =>
+            h("th", { class: c === "Requests" || c === "Jobs" ? "n" : null }, c)))),
+          h("tbody", {}, data.steps.map((s) => h("tr", {},
+            h("td", {}, s.label),
+            h("td", { class: "n" }, fmtN(s.requests)),
+            h("td", { class: "n" }, fmtN(s.jobs)),
+            h("td", { class: "causes" }, s.causes.length ? s.causes.map((c) => `${c.label} ×${c.count}`).join(", ") : "—"))))),
+        leftOut,
       ];
     },
   },

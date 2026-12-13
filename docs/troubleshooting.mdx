@@ -138,6 +138,45 @@ Each run's exact profile is in `factory/jobs/<job>/sandbox/<run>.json`.
     on GitHub and you then press **Run queue**. Replies from other people don't count:
     only the author's and yours are trusted.
   </Accordion>
+  <Accordion title="An issue sits in the queue marked “On hold”">
+    Intake found that the issue builds on work that isn't merged yet, so it
+    decided WAIT instead of asking anyone. The factory added a `Depends on #N`
+    line to the issue's description, posted a `### Factory intake: WAIT`
+    comment that says why, and put the job on hold. Nothing is wrong and the
+    job holds no slot. It starts again by itself on the next **Run queue**,
+    watch check or freed slot after everything it depends on has merged.
+
+    If it stays there, look at the chips on its card:
+
+    - `waiting for you to merge #N`: #N's job is approved. Merge it.
+    - `blocked by #N`: hover the chip for the reason. If #N is open but not
+      labelled `factory`, was rejected, or was closed without a merged pull
+      request, it won't merge by itself, and the held issue waits until you
+      act.
+    - No chips, and watch mode is off: press **Run queue**. A merge on GitHub
+      doesn't start the queue by itself.
+
+    To build it without waiting, press **Run** on the card and confirm, or
+    open the job (the **Intake's decision** link) and press **Run now, without
+    waiting**. Intake is then told not to wait again. To drop it, reject the
+    job, close the issue or remove its `factory` label. See
+    [On hold](/guides/human-in-the-loop#on-hold).
+  </Accordion>
+  <Accordion title="The factory asks “Intake keeps deciding to wait for …”">
+    Intake put the same job on hold more than 3 times, or kept naming
+    something that can't be waited for (work that is already merged, a closed
+    or rejected issue, or a number that isn't an issue). The factory asked on
+    the issue instead of going round again, and the job is in `needs-info`.
+    Reply on the issue, or **Answer** in the UI, with what the issue should
+    wait for or that it should be built as it is.
+  </Accordion>
+  <Accordion title="Intake assumed something I don't agree with">
+    Intake settles open questions itself and records each choice under
+    **Assumptions** in `intake.md` and in its ACCEPT comment on the issue.
+    To change one, give **Feedback** on the job or comment on its pull
+    request; after the merge, file a new issue. See
+    [Overruling an assumption](/guides/human-in-the-loop#overruling-an-assumption).
+  </Accordion>
   <Accordion title="A run fails with a budget error">
     The run hit `[budget]` for its role. Raise the cap, or give more specific
     feedback, then **Resume**.

@@ -8,21 +8,36 @@ The factory works on its own until it needs a person. Then the job moves to a
 **waiting** stage, the issue or PR gets a comment and a label, and the job
 appears under **Waiting on you** in the UI with the actions for that stage.
 
+It is built to need you as little as it safely can, because a job that waits
+for an answer does nothing until someone comes back to it. Two things follow
+from that at intake:
+
+- **Intake rarely asks.** Where an issue leaves a choice open, intake makes
+  the choice and writes it down as an [assumption](#overruling-an-assumption)
+  that you can overrule. It asks only when it can't tell what is being asked
+  for at all, or needs a fact nobody can reasonably choose, such as an
+  account or a credential.
+- **Intake waits instead of asking** when an issue builds on work that isn't
+  merged yet. The job goes [on hold](#on-hold) and starts again by itself.
+  That stage waits for another job, not for you.
+
 ```mermaid title="Where you come in"
 flowchart LR
     subgraph wait["Waiting stages"]
         ni(["needs-info<br/>intake has questions"])
+        oh(["on-hold<br/>builds on unmerged work"])
         nh(["needs-human<br/>blocked or escalated"])
         ap(["approved<br/>ready to merge"])
         ca(["cancelled<br/>you stopped it"])
     end
     ni -->|Answer| intake[intake reruns]
     ni -.->|author replies on GitHub,<br/>then Run queue| intake
+    oh -.->|what it depends on merges,<br/>or you press Run| intake
     nh -->|Feedback| build[new build round,<br/>fresh round budget]
     ap -->|Feedback| build
     ap -->|Merge| merging["merge step:<br/>latest base · PR checks · merge"]
     ca -->|Resume| back[back to its stage]
-    ni & nh & ap & ca -->|Reject| rejected([rejected])
+    ni & oh & nh & ap & ca -->|Reject| rejected([rejected])
 ```
 
 ## Actions by stage
@@ -33,17 +48,36 @@ flowchart LR
 | running, stopped with an error | none | **Resume**, **Cancel** |
 | `cancelled` | none | **Resume at `<stage>`**, **Reject** |
 | `needs-info` | `factory:needs-info` | **Answer**, **Reject** |
+| `on-hold` | none | **Run now, without waiting**, **Reject** |
 | `needs-human` | `factory:needs-human` | **Feedback**, **Reject** |
 | `approved` | `factory:approved` | **Merge PR**, **Feedback**, **Reject** |
 
 <AccordionGroup>
   <Accordion title="Answer: reply to intake's questions" icon="comments">
+    Intake asks only as a last resort, so you should see this rarely: the
+    request can't be understood at all, or the work needs a fact that isn't
+    in the issue or the code and that nobody can reasonably choose (an
+    account, a credential, which of two unrelated things is meant).
+
     Your answer is posted on the issue as you. Then intake runs again with
     the updated issue. Its earlier decision is kept as `intake-<k>.md`, and it
     reads that to see what it asked.
 
     You don't have to use the UI. If the issue's author replies on GitHub,
     the next **Run queue** notices the reply and sends the job back to intake.
+
+    One question is written by the factory, not by intake: "Intake keeps
+    deciding to wait for …". It appears when intake has put the same job on
+    hold more than 3 times, or keeps naming work that can't be waited for.
+    Reply with what the issue should wait for, or that it should be built as
+    it is.
+  </Accordion>
+  <Accordion title="Run now, without waiting: start an on-hold job early" icon="forward">
+    Sends the job back to intake at once, without waiting for the issues it
+    depends on. Intake is told that you chose not to wait, and not to decide
+    WAIT again: it judges the issue against the code that is on the base now.
+    **Run** on the issue's card in the Queue column does the same, after
+    asking you to confirm. See [On hold](#on-hold).
   </Accordion>
   <Accordion title="Feedback: send the builder another round" icon="message">
     Your text is saved as `feedback-<k>.md`, the waiting label is removed,
@@ -144,6 +178,74 @@ flowchart LR
     with an error, or one interrupted by a server restart.
   </Accordion>
 </AccordionGroup>
+
+## On hold
+
+Intake decides WAIT when an issue is fine but builds on code that exists only
+on the branch of another issue's unfinished job. Nobody is asked anything.
+The factory:
+
+- adds a `Depends on #N` line to the issue's description (as you, so the
+  issue stays approved) and posts a `### Factory intake: WAIT` comment that
+  says why;
+- moves the job to `on-hold`, where it holds no `concurrency` slot;
+- shows the issue in the **Queue** column again, with its `blocked by #N`
+  chips and the line "On hold: intake found it builds on work that isn't
+  merged yet." The **Intake's decision** link opens the job.
+
+You don't need to do anything. When everything the issue depends on has
+merged, the next **Run queue**, watch check or freed slot sends the same job
+back to intake, and it carries on from there. No notification is sent for an
+on-hold job, because it isn't waiting on you.
+
+What you can do:
+
+- **Start it early.** Press **Run** on the issue's card, or open the job and
+  press **Run now, without waiting**.
+- **Merge what it waits for.** If the chip says `waiting for you to merge #N`,
+  that job is approved and the held one is waiting for your merge.
+- **Reject it** from the job view. Closing the issue or removing its
+  `factory` label also ends the job, as `rejected`, at the next queue
+  refresh.
+
+If intake was wrong about the dependency, start the job early. It is then
+built now, but the `Depends on #N` line still orders its merge: an approved
+job merges after the issues it depends on, or is set aside as `approved`
+until you press **Merge** on it again (see
+[Whose turn it is](/concepts/pipeline#whose-turn-it-is)). The exact rules for
+holding a job are in
+[On hold: intake found a dependency](/concepts/pipeline#on-hold-intake-found-a-dependency).
+
+## Overruling an assumption
+
+When an issue leaves a design or behaviour choice open, intake doesn't stop
+to ask. It picks the most sensible reading, preferring the safer, smaller
+option that is easier to undo and that matches how the project already does
+similar things. Each choice is recorded as an **assumption**: the question
+intake would have asked, the answer it chose, and why.
+
+Where to read them:
+
+- the `### Factory intake: ACCEPT` comment on the issue, under **Assumptions**;
+- `intake.md` in the job's **Files** tab;
+- the approver's summary in `decision.md`, which names them.
+
+The spec writer builds to the assumptions, and the approver doesn't escalate
+over one. If you disagree with one:
+
+- **Give feedback.** Use **Feedback** in the job view once the job is
+  `approved` or `needs-human`. Or comment on the job's pull request as soon
+  as it has one: when the job has stopped at one of those stages, the next
+  queue refresh starts a build round for your comment. Feedback overrides
+  the spec where they disagree.
+- **After the merge,** file a new issue that says what you want, or revert
+  the pull request. Everything the factory merges went through review and
+  can be changed this way, which is why intake is allowed to choose.
+
+A comment on the issue alone doesn't reach a job that is already past intake:
+`issue.md` is written when the job is created and again only when intake
+reruns. To avoid an assumption in the first place, put the answer in the
+issue before you label it.
 
 ## Auto-merge
 
