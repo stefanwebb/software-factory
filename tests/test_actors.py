@@ -120,6 +120,21 @@ def test_login_header_is_decoded_trimmed_and_capped(sandbox):
         assert c.get("/api/state").status_code == 200
 
 
+def test_partly_encoded_login_is_kept_raw(sandbox):
+    app = shared(create_app(sandbox.factory()))
+    for login in ("=?utf-8?q?alice?=@example.com", "alice@=?utf-8?q?example.com?="):
+        assert actor(request_with(app, login)) == login
+    assert actor(request_with(app, "=?utf-8?q?a?= =?utf-8?q?b?=")) == "ab"  # wholly encoded words: decoded
+
+
+def test_partly_encoded_login_is_refused(sandbox):
+    app = shared(create_app(sandbox.factory()))
+    for login in ("=?utf-8?q?alice?=@example.com", "alice@=?utf-8?q?example.com?="):
+        with client(app, login) as c:
+            r = c.get("/api/state")
+            assert (r.status_code, r.text) == (403, REFUSED), login
+
+
 @pytest.mark.parametrize("value", ['"alice"', "[1]", '[""]', '["  "]', "{a = 1}", "3"])
 def test_bad_tailnet_users_stops_serve(sandbox, machine_home, monkeypatch, capsys, tmp_path, value):
     log = tmp_path / "tailscale.jsonl"
