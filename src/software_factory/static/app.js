@@ -462,6 +462,7 @@ function callToAction(job) {
 function renderStats() {
   const st = S.state;
   renderAuto();
+  renderBaseChecks();
   if (!st) {
     fill($("stats"));
     return;
@@ -479,6 +480,41 @@ function renderStats() {
           h("span", {}, st.auto.checked_at ? `checked ${new Date(st.auto.checked_at).toLocaleTimeString()}` : "waiting for first check"))
       : null,
   );
+}
+
+// The top-bar pill for the base branch's own failing checks: null when nothing failed, else its tone (bad, or stale when
+// the last read failed), its full and phone texts, a sentence naming every failed check, and a link (http(s) only).
+function basePill(bc) {
+  if (!bc || !Array.isArray(bc.failed) || !bc.failed.length) return null;
+  const names = bc.failed.map((c) => c.name);
+  const more = names.length > 1 ? ` +${names.length - 1}` : "";
+  const first = bc.failed[0].url;
+  const url = typeof first === "string" && /^https?:\/\//i.test(first) ? first : null;
+  if (bc.stale) {
+    return { tone: "stale", text: `${bc.branch}: ${names[0]}${more} failed · stale`, short: `${bc.branch} · stale`,
+      label: `${bc.branch}'s checks couldn't be read just now; at the last read these failed: ${names.join(", ")}`, url };
+  }
+  const running = bc.verdict === "PENDING";
+  return { tone: "bad", text: `${bc.branch} failing: ${names[0]}${more}${running ? " · running" : ""}`,
+    short: `${bc.branch} failing`,
+    label: `${bc.branch}'s checks are failing: ${names.join(", ")}${running ? " (others still running)" : ""}`, url };
+}
+
+function renderBaseChecks() {
+  const pill = basePill(S.state && S.state.base_checks);
+  if (!pill) {
+    fill($("base-checks"));
+    return;
+  }
+  const attrs = { class: `pill base-pill ${pill.tone}`, title: pill.label };
+  const body = [
+    h("span", { class: "long", "aria-hidden": "true" }, pill.text),
+    h("span", { class: "short", "aria-hidden": "true" }, pill.short),
+    h("span", { class: "visually-hidden" }, pill.label),
+  ];
+  fill($("base-checks"), pill.url
+    ? h("a", { ...attrs, href: pill.url, target: "_blank", rel: "noopener" }, body)
+    : h("span", attrs, body));
 }
 
 // The Auto-refresh toggle: disabled until the shown repository's state has loaded.
@@ -2128,6 +2164,9 @@ function onEvent(evt) {
   } else if (evt.type === "auto") {
     r.state.auto = evt.auto;
     if (shown) renderStats();
+  } else if (evt.type === "base_checks") {
+    r.state.base_checks = evt.base_checks;
+    if (shown) renderBaseChecks();
   }
 }
 
