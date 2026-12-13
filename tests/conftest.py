@@ -136,6 +136,19 @@ class Sandbox:
         state.update(fields)
         self.gh_state.write_text(json.dumps(state))
 
+    def set_base_ci(self, plays: dict | None = None, **fields) -> None:
+        """How the fake gh plays a base commit's checks: `plays` is base_ci, {"<sha>" or "*": {"<job>": state}};
+        `fields` are base_ci_error, base_ci_pending or ci_from_base (see fake_bin/gh)."""
+        state = self.gh()
+        if plays is not None:
+            state["base_ci"] = plays
+        state.update(fields)
+        self.gh_state.write_text(json.dumps(state))
+
+    def base_sha(self) -> str:
+        """The base branch's commit on origin."""
+        return sh(self.origin, "git", "rev-parse", "main").strip()
+
     def set_issue_list_fails(self, flag: bool) -> None:
         """Make `gh issue list --state all` (the read of every issue) fail, and no other call."""
         state = self.gh()

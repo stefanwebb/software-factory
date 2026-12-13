@@ -658,3 +658,249 @@ async def test_builder_blocked_by_a_base_conflict_hands_the_human_the_conflict(s
     assert stuck["stage"] == "needs-human", stuck.get("error")
     decision = (f.job_dir(stuck) / "decision.md").read_text()
     assert "can't keep both" in decision and "- feature.txt" in decision and "CONFLICT" in decision
+
+
+# ---- the base's own checks: holding a job while they fail ------------------------------------------------------
+
+BASE_FAILS = {"lint": "pass", "tests": "fail"}
+BASE_PASSES = {"lint": "pass", "tests": "pass"}
+HOLD_HEADING = "### Factory: waiting for the base's checks"
+BASE_RUN = "https://github.com/acme/demo/actions/runs/8000/job/"
+
+
+async def until(condition, timeout: float = 60) -> None:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not condition():
+        if loop.time() > deadline:
+            raise TimeoutError("condition never held")
+        await asyncio.sleep(0.02)
+
+
+def hold_comments(sandbox, job: dict) -> list[str]:
+    return [c["body"] for c in sandbox.gh()["prs"][str(job["pr"])]["comments"] if HOLD_HEADING in c["body"]]
+
+
+def activity(job: dict) -> list[str]:
+    return [a["text"] for a in job["activity"]]
+
+
+async def test_a_base_failure_holds_the_job_until_the_base_has_a_new_passing_commit(sandbox):
+    sandbox.add_issue(60, "Built while main is broken")
+    sandbox.set_base_ci({"*": BASE_FAILS}, ci_from_base=True)
+    f = sandbox.factory(auto_merge=True)
+    job = await f.run_issue(60)
+    await until(lambda: job["id"] in f.merge_held and job.get("base_hold_commented"))
+    broken = sandbox.base_sha()
+
+    shown = f.public(job)
+    assert job["stage"] == "merging" and shown["merge_phase"] == "base" and not job.get("error")
+    assert shown["merge_hold"]["base"] == "main" and shown["merge_hold"]["commit"] == broken
+    assert shown["merge_hold"]["checks"] == [{"name": "CI / tests", "url": BASE_RUN + "2"}]
+    assert shown["merge_hold"]["since"]
+    # It gave up its turn and its slot, but kept its place in the queue.
+    assert f.merge_holder is None and f.merge_queue == [job["id"]] and f.slots_used() == 0
+    assert not any(c["role"] == "merger" for c in sandbox.calls())
+    assert not list((f.job_dir(job) / "round-1").glob("merge-fix-*.md"))
+    assert job["requests"] == [] and merges(sandbox) == []
+    [comment] = hold_comments(sandbox, job)
+    assert broken in comment and f"[CI / tests]({BASE_RUN}2)" in comment and "once they pass on main" in comment
+    assert json.loads((f.job_dir(job) / "job.json").read_text())["base_hold_commented"] is True
+    assert f"held: main fails CI / tests on {broken[:7]} too; waiting for the base's checks" in activity(job)
+    assert "merge_hold" not in json.loads((f.job_dir(job) / "job.json").read_text())
+
+    # A new base commit whose checks pass lands: the job tries again by itself and merges.
+    sandbox.set_base_ci({broken: BASE_FAILS, "*": BASE_PASSES})
+    fixed = sandbox.advance_base("fix.txt", "the base is fixed\n")
+    await settle(f)
+    assert job["stage"] == "merged", job.get("error")
+    assert f"trying again: main moved to {fixed[:7]}" in activity(job)
+    assert f.public(job)["merge_hold"] is None and f.merge_held == {} and f.merge_queue == []
+    assert not any(c["role"] == "merger" for c in sandbox.calls())
+    assert len(hold_comments(sandbox, job)) == 1 and job["requests"] == []
+    sh(sandbox.origin, "git", "merge-base", "--is-ancestor", fixed, "main")
+
+
+async def test_a_held_job_merges_when_the_base_check_is_rerun_and_passes(sandbox):
+    sandbox.add_issue(61, "Main's tests are flaky")
+    sandbox.set_base_ci({"*": BASE_FAILS}, ci_from_base=True)
+    f = sandbox.factory(auto_merge=True)
+    job = await f.run_issue(61)
+    await until(lambda: job["id"] in f.merge_held)
+    broken = sandbox.base_sha()
+    assert reruns(sandbox) == []  # `[ci] reruns = 0`
+
+    sandbox.set_base_ci({"*": BASE_PASSES})  # the base's checks were re-run on the same commit, and pass
+    await settle(f)
+    assert job["stage"] == "merged", job.get("error")
+    assert f"trying again: CI / tests now pass on {broken[:7]}" in activity(job)
+    # The PR's head didn't change, so its failed jobs were re-run once, outside `[ci] reruns`.
+    assert reruns(sandbox) == [["run", "rerun", str(9000 + job["pr"]), "--failed"]]
+    assert any("re-running the failed jobs (once more, as the base's checks pass now)" in t for t in activity(job))
+    assert not any(c["role"] == "merger" for c in sandbox.calls()) and len(hold_comments(sandbox, job)) == 1
+
+
+async def test_held_jobs_let_a_passing_job_merge_past_then_merge_in_order(sandbox):
+    sandbox.add_issue(62, "First, held")
+    sandbox.add_issue(63, "Second, held")
+    sandbox.add_issue(64, "Third, passes")
+    f = sandbox.factory()
+    first, second = await f.run_issue(62), await f.run_issue(63)
+    await settle(f)
+    third = await f.run_issue(64)
+    await settle(f)
+    assert first["stage"] == second["stage"] == third["stage"] == "approved"
+
+    sandbox.set_base_ci({"*": BASE_FAILS}, ci_from_base=True)
+    await f.merge(first["id"])
+    await f.merge(second["id"])
+    await until(lambda: first["id"] in f.merge_held and second["id"] in f.merge_held)
+    assert f.merge_queue == [first["id"], second["id"]] and f.merge_holder is None
+    assert f.slots_used() == 0
+    assert f.public(first)["merge_phase"] == f.public(second)["merge_phase"] == "base"
+    assert [f.public(j)["merge_position"] for j in (first, second)] == [1, 2]
+
+    # The third's checks pass (its own fix of the base, say): it merges past the held two.
+    sandbox.set_base_ci(ci_from_base=False)
+    await f.merge(third["id"])
+    await until(lambda: f.merge_holder == third["id"] or third["stage"] == "merged")
+    assert f.slots_used() <= 1
+    await settle(f)
+    for job in (first, second, third):
+        assert job["stage"] == "merged", job.get("error")
+    assert merges(sandbox) == [str(third["pr"]), str(first["pr"]), str(second["pr"])]
+    assert f.merge_queue == [] and f.merge_held == {}
+
+
+async def test_mixed_failures_run_the_merger_naming_the_base_failure_then_hold(sandbox):
+    sandbox.add_issue(65, "Its own failure and the base's")
+    sandbox.scenario(builder=[{"_action": "bad"}])
+    sandbox.set_base_ci({"*": {"lint": "fail", "tests": "pass"}}, ci_from_base=True)
+    f = sandbox.factory(auto_merge=True)
+    job = await f.run_issue(65)
+    await until(lambda: job["id"] in f.merge_held)
+    broken = sandbox.base_sha()
+
+    [merger] = [c for c in sandbox.calls() if c["role"] == "merger"]
+    assert "these checks failed on GitHub: CI / lint, CI / tests" in merger["prompt"]
+    assert f"These also fail on origin/main itself, at {broken[:7]}: CI / lint." in merger["prompt"]
+    assert "aren't this branch's to fix" in merger["prompt"]
+    assert f.public(job)["merge_hold"]["checks"] == [{"name": "CI / lint", "url": BASE_RUN + "1"}]
+    assert job["stage"] == "merging" and job["requests"] == [] and merges(sandbox) == []
+
+    # Cancelling a held job takes it out of the queue like any merging job.
+    await f.cancel(job["id"])
+    assert job["stage"] == "cancelled" and f.merge_queue == [] and f.merge_held == {}
+    assert f.public(job)["merge_hold"] is None
+
+
+@pytest.mark.parametrize("base", ["no-checks", "read-fails"])
+async def test_unknown_base_checks_go_to_the_merger_as_today(sandbox, base):
+    sandbox.add_issue(66, "Checks that never pass")
+    sandbox.set_ci("fail")
+    if base == "read-fails":
+        sandbox.set_base_ci({"*": BASE_FAILS}, base_ci_error=True)
+    f = sandbox.factory(auto_merge=True)
+    job = await f.run_issue(66)
+    await settle(f)
+
+    assert job["stage"] == "needs-human", job.get("error")
+    assert len([c for c in sandbox.calls() if c["role"] == "merger"]) == 2
+    assert "had 2 attempts" in (f.job_dir(job) / "decision.md").read_text()
+    assert [(r["stage"], r["cause"]) for r in job["requests"]] == [("needs-human", "merge-unfixed")]
+    unread = [t for t in activity(job) if t.startswith("couldn't read main's checks on ")]
+    assert len(unread) == (3 if base == "read-fails" else 0)
+    assert hold_comments(sandbox, job) == [] and not any(t.startswith("held:") for t in activity(job))
+
+
+async def test_pending_base_checks_are_waited_for_before_deciding(sandbox):
+    sandbox.add_issue(67, "Main's checks are still running")
+    sandbox.set_base_ci({"*": BASE_FAILS}, ci_from_base=True, base_ci_pending=3)
+    f = sandbox.factory(auto_merge=True)
+    job = await f.run_issue(67)
+    await until(lambda: job["id"] in f.merge_held)
+    assert sandbox.gh()["base_ci_looks"][sandbox.base_sha()] >= 4
+    assert not any(c["role"] == "merger" for c in sandbox.calls())
+    await f.cancel(job["id"])
+
+    # Still running at `[ci] timeout`: nothing is known about the base, so the merger runs as without it.
+    sandbox.add_issue(68, "Main's checks never finish")
+    sandbox.set_base_ci(base_ci_pending=10 ** 6)
+    f = sandbox.factory(auto_merge=True, ci={**CI_FAST, "timeout": 0.3})
+    stuck = await f.run_issue(68)
+    await settle(f)
+    assert stuck["stage"] == "needs-human", stuck.get("error")
+    assert [c["role"] for c in sandbox.calls() if c["cwd"] == stuck["worktree"]].count("merger") == 2
+    assert not any(t.startswith("held:") for t in activity(stuck))
+
+
+async def test_a_base_failure_skipped_on_the_pr_does_not_hold_a_passing_pr(sandbox):
+    sandbox.add_issue(69, "Main fails a check the PR doesn't run")
+    sandbox.set_base_ci({"*": {**BASE_PASSES, "extended": "fail"}}, ci_from_base=True)
+    f = sandbox.factory(auto_merge=True)
+    job = await f.run_issue(69)
+    await settle(f)
+    assert job["stage"] == "merged", job.get("error")
+    assert hold_comments(sandbox, job) == [] and not any(t.startswith("held:") for t in activity(job))
+    assert not any(c["role"] == "merger" for c in sandbox.calls())
+
+
+async def test_conflict_resolved_while_the_base_fails_is_held_then_merged(sandbox):
+    sandbox.add_issue(70, "Conflicts with a broken main")
+    f = sandbox.factory()
+    job = await approved_then_base_moves(sandbox, f, 70)
+    sandbox.set_base_ci({"*": BASE_FAILS}, ci_from_base=True)
+    await f.merge(job["id"])
+    await until(lambda: job["id"] in f.merge_held)
+    broken = sandbox.base_sha()
+
+    # The merger resolved the conflict and reported READY; the checks then failed only as main's do.
+    [merger] = [c for c in sandbox.calls() if c["role"] == "merger"]
+    assert "conflicts with origin/main" in merger["prompt"] and "isn't a reason for BLOCKED" in merger["prompt"]
+    assert (f.job_dir(job) / "round-1" / "merge-fix-1.md").read_text().startswith("STATUS: READY")
+    assert "merge fix 1: the merger resolved the conflict" in activity(job)
+    assert f.public(job)["merge_hold"]["commit"] == broken and job["requests"] == []
+
+    sandbox.set_base_ci({broken: BASE_FAILS, "*": BASE_PASSES})
+    sandbox.advance_base("fix.txt", "the base is fixed\n")
+    await settle(f)
+    assert job["stage"] == "merged", job.get("error")
+    assert sh(sandbox.origin, "git", "show", "main:feature.txt") == "ok resolved round 1\n"
+    assert len([c for c in sandbox.calls() if c["role"] == "merger"]) == 1
+
+
+def base_reads(sandbox) -> int:
+    return len([c for c in sandbox.gh_calls() if c[:2] == ["api", "graphql"]
+                and any("statusCheckRollup" in a for a in c)])
+
+
+async def test_refresh_keeps_the_base_checks_and_marks_a_failed_read_stale(sandbox):
+    sandbox.set_base_ci({"*": BASE_FAILS})
+    f = sandbox.factory()
+    assert f.snapshot()["base_checks"] is None
+    events, unsubscribe = f.bus.subscribe(lambda e: e["type"] == "base_checks")
+    await f.refresh_issues()
+    kept = f.snapshot()["base_checks"]
+    assert {k: kept[k] for k in ("branch", "commit", "verdict", "failed", "stale")} == {
+        "branch": "main", "commit": sandbox.base_sha(), "verdict": "FAIL",
+        "failed": [{"name": "CI / tests", "url": BASE_RUN + "2"}], "stale": False}
+    assert kept["at"]
+
+    sandbox.set_base_ci(base_ci_error=True)
+    await f.refresh_issues()  # the read fails; the refresh doesn't
+    assert f.snapshot()["base_checks"] == {**kept, "stale": True}
+    unsubscribe()
+    shown = []
+    while not events.empty():
+        shown.append(events.get_nowait()["base_checks"])
+    assert shown == [kept, {**kept, "stale": True}]
+
+    fresh = sandbox.factory()  # never read successfully: nothing to keep
+    await fresh.refresh_issues()
+    assert fresh.snapshot()["base_checks"] is None
+
+    sandbox.set_base_ci(base_ci_error=False)
+    reads = base_reads(sandbox)
+    off = sandbox.factory(ci={"required": False})
+    await off.refresh_issues()
+    assert off.snapshot()["base_checks"] is None and base_reads(sandbox) == reads
