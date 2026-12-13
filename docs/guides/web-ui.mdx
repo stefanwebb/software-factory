@@ -408,7 +408,8 @@ than one repository. The repository tabs stay where they are.
   with its default, and says when a `factory serve --host` or `--port` flag
   overrides one. It also shows where the machine folder is and whether a login
   token is saved there (never the token). **Save** writes only what you
-  changed. `native` takes effect at once; `host` and `port` take effect the
+  changed. An empty port, or one that isn't a number, is refused on the page
+  before anything is sent. `native` takes effect at once; `host` and `port` take effect the
   next time `factory serve` starts, and an installed app and its notification
   permission belong to the old address. Saving rewrites `config.toml` without
   its comments. A host other than `localhost`, `127.0.0.1` or `::1` asks you
