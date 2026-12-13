@@ -196,7 +196,14 @@ Be clear-eyed about what isn't covered:
   Tailscale logins get a 403 on every path, but a request with no
   `Tailscale-User-Login` header is still let through: this computer, and tagged
   tailnet devices, which have no user login. Any program on this computer can
-  also send any login. Check who your tailnet's access rules let reach this
+  also send any login. The list only protects the setup where the server
+  listens on loopback (the default `127.0.0.1`) and `tailscale serve` is the
+  only way in from other machines. With a non-loopback host (`--host 0.0.0.0`,
+  or `[server] host` set to a non-local address), a client that reaches the
+  port directly, for example on the LAN, doesn't go through `tailscale serve`:
+  it can leave out the `Tailscale-User-Login` header and be let through, or
+  send any login it likes. Keep the default loopback host when you rely on
+  `tailnet_users`. Check who your tailnet's access rules let reach this
   machine before you use it.
 - **The builder and the merger can rewrite local git refs** other than their
   branch's, since they write the shared git object and ref store. Only the job
