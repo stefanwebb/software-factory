@@ -200,6 +200,10 @@ class GitHub:
             return None
         return await self._gh("run", "view", m.group(1), "--log-failed")
 
+    async def rerun_failed(self, run_id: str) -> None:
+        """Run an Actions run's failed jobs again, on the same commit."""
+        await self._gh("run", "rerun", run_id, "--failed")
+
     async def pr_comments(self, number: int) -> list[dict]:
         return await self._api_list(f"repos/{{owner}}/{{repo}}/issues/{number}/comments")
 

@@ -82,6 +82,11 @@ wait_for = []
 # With no names in wait_for: seconds after the merge step pushes a new commit
 # before a pass counts, to give every check time to appear.
 settle = 30
+# When checks fail at the merge step, how many times to re-run the failed
+# GitHub Actions jobs on the same commit (`gh run rerun --failed`) before the
+# failure counts as real and goes to the merger. A flaky test or a runner that
+# lost its network then costs a re-run, not a merger run. 0 turns this off.
+reruns = 1
 
 [merge]
 # When an approved job's branch conflicts with the base, or its PR's checks

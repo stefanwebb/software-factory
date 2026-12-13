@@ -1857,11 +1857,11 @@ function saveSettings(button) {
 // ---- live updates ------------------------------------------------------------------------
 
 // While `factory serve --tailnet` isn't sharing the page: what Tailscale said (with its link to enable Serve), or
-// why its `tailscale serve` stopped. Nothing once it's shared, or without --tailnet. Rebuilt only when it changes,
+// why its `tailscale serve` stopped, or that it was stopped because Funnel was on. Nothing once it's shared, or without --tailnet. Rebuilt only when it changes,
 // so a screen reader doesn't hear it again on every hub update.
 function showTailnet(status) {
   const el = $("tailnet");
-  const shown = status && ["pending", "stopped"].includes(status.state) ? JSON.stringify(status) : "";
+  const shown = status && ["pending", "stopped", "refused"].includes(status.state) ? JSON.stringify(status) : "";
   if (el.dataset.shown === shown) return;
   el.dataset.shown = shown;
   el.hidden = !shown;
@@ -1869,6 +1869,11 @@ function showTailnet(status) {
   el.classList.toggle("pending", status.state === "pending");
   if (status.state === "stopped") {
     fill(el, `Not shared on your tailnet any more: tailscale serve stopped: ${status.reason}. `,
+      "Start ", h("code", {}, "factory serve --tailnet"), " again to share this page.");
+    return;
+  }
+  if (status.state === "refused") {
+    fill(el, `Not shared on your tailnet: ${status.reason}. `,
       "Start ", h("code", {}, "factory serve --tailnet"), " again to share this page.");
     return;
   }

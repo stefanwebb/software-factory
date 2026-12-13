@@ -62,7 +62,8 @@ built by the factory itself. Read `DESIGN.md` for how it works and why.
   `fake_bin/srt` records each sandbox profile and runs the command unsandboxed, and `fake_bin/notify` records
   desktop notifications instead of showing them; `fake_bin/tailscale` records its calls and plays connected,
   disconnected, already-serving or failing (`$FAKE_TAILSCALE`) for `factory serve --tailnet`; its `serve-pending`
-  mode waits for Serve to be enabled (`<log>.enable`), and `<log>.exit` makes a running `serve` exit
+  mode waits for Serve to be enabled (`<log>.enable`), `<log>.exit` makes a running `serve` exit, and
+  `<log>.funnel` turns Funnel on in a started `serve`'s status
 
 ## Conventions
 
