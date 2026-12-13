@@ -442,7 +442,8 @@ round has used yet; the next **Refresh queue** starts a round for it.
 The **Feedback** tab (`#/r/<repo>/feedback`) shows what the repository's runs tell you about how the
 factory is set up. It is the factory's feedback to you, not the feedback you give a job (see
 [Human in the loop](/guides/human-in-the-loop)). The view is a list of sections, each loading on its own
-each time you open it, so one that fails doesn't hold up the rest. Today it has one section, Denials.
+each time you open it, so one that fails doesn't hold up the rest. Its sections are Denials and
+Requests for input.
 The old addresses `#/r/<repo>/denials` and `#/denials` open this view.
 
 ### Denials
@@ -458,6 +459,17 @@ never changes your config: copy a suggestion into `factory/config.toml`
 yourself if you agree with it. See
 [Seeing denials](/security/permissions#seeing-denials) for what the kinds and
 suggestions mean. The logo returns to the board.
+
+### Requests for input
+
+**Requests for input** comes after Denials. It counts how often each step that can stop a job for a
+person (Intake, Builder, Reviewers, Approver and Merging) has done so, across every job of the
+repository: each move to `needs-info` or `needs-human`. A line above the table gives the total and how
+many jobs were counted. Each row shows the step, how many requests it made, how many different jobs
+they were for, and their causes with a count each (such as `approver escalated ×2` or
+`review rounds used up ×1`). Every step has a row, even one that never asked. A job that asks again
+after your answer or feedback counts again. Jobs created before the factory kept this record aren't
+counted, and a line below the table says how many.
 
 ## Settings
 
