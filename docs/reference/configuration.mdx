@@ -390,7 +390,10 @@ native = true
   It applies only while the page is shared on the tailnet; locally it has no effect. Logins are compared without
   regard to case, from the `Tailscale-User-Login` header Tailscale adds; any other login gets a 403 on every
   page and API path. A request with no login is let through: this computer, and tagged tailnet devices, which
-  have no user login. Edit it by hand: the Settings page doesn't show or change it, saving from the page keeps it,
+  have no user login. The list is only enforced for requests that arrive through `tailscale serve`: it gives no
+  protection on a non-loopback `server.host` / `--host` (such as `0.0.0.0`), where a client reaching the port
+  directly can leave out the login or send any login it likes. Keep the default loopback host when you rely on it;
+  see [Known limits](/security/overview#known-limits). Edit it by hand: the Settings page doesn't show or change it, saving from the page keeps it,
   and a change takes effect the next time `factory serve` starts. A value that isn't a list of non-empty strings
   stops `factory serve` with an error.
 </ParamField>

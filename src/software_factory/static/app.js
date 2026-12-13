@@ -140,7 +140,7 @@ function remember(key, value) {
 }
 
 S.railOpen = recall("factory.rail") === "open";  // whether the job view's side list is expanded, for every repository
-S.showDone = recall("factory.done") === "shown";  // whether the board shows its Done column; hidden until asked for
+S.showDone = recall("factory.done") === "shown";  // whether the board's Done column is open; a narrow strip until asked for
 
 async function act(button, fn) {
   // Icon buttons keep their SVGs and show they're busy; text buttons show "…" instead of their label.
@@ -337,7 +337,7 @@ const COLUMNS = [
   { key: "running", title: "Running", empty: "Nothing running." },
   { key: "merging", title: "Merging", empty: "Nothing merging." },
   { key: "waiting", title: "Waiting on you", empty: "Nothing needs you." },
-  { key: "suggested", title: "Suggested next steps", empty: "No suggestions." },
+  { key: "suggested", title: "Next steps", empty: "No suggestions." },
   { key: "done", title: "Done", empty: "Nothing finished yet." },
 ];
 
@@ -674,7 +674,7 @@ function queueEmpty() {
   return S.queueLoad === "failed" ? "Couldn't load issues. Reload the page or turn on Auto-refresh to try again." : "Loading issues from GitHub…";
 }
 
-// ---- suggested next steps ----
+// ---- next steps ----
 
 // A <details> whose open state survives re-rendering the board.
 function keptDetails(key, attrs, ...children) {
@@ -692,20 +692,28 @@ const fileFollowUp = (job, f) =>
 const jobLink = (job) => h("a", { class: "source", href: here(`/job/${encodeURIComponent(job.id)}`), title: job.title },
   `#${job.issue} · ${job.title}`);
 
-// One open follow-up an agent suggested: file it as a queued GitHub issue, open GitHub's pre-filled new-issue
-// page to edit before submitting (the card stays until it's filed or dismissed), or dismiss it.
+// A suggestion card's button icon: one stroked path on a 16x16 grid, in the top bar's line style.
+const cardIcon = (d) => svg("svg", { viewBox: "0 0 16 16", "aria-hidden": "true" },
+  svg("path", { d, fill: "none", stroke: "currentColor", "stroke-width": "1.6", "stroke-linecap": "round",
+    "stroke-linejoin": "round" }));
+
+// One open follow-up an agent suggested: file it as a queued GitHub issue (check mark), open GitHub's pre-filled
+// new-issue page to edit before submitting (pencil; the card stays until it's filed or dismissed), or dismiss it
+// (cross).
 function suggestionCard({ job, f }) {
   return h("div", { class: "card suggestion" },
     h("div", { class: "title", title: f.title }, f.title),
     h("div", { class: "meta" }, h("span", { class: "pill" }, f.role), jobLink(job)),
     keptDetails(`${job.id}/${f.id}`, { class: "body" }, h("summary", {}, "Details"), h("div", { class: "text" }, f.body)),
     h("div", { class: "actions" },
-      h("button", { class: "small primary", onclick: (e) => act(e.currentTarget, () => fileFollowUp(job, f)) },
-        "File issue"),
-      h("button", { class: "small", title: "Open GitHub's new-issue page, pre-filled, to edit before submitting",
-        onclick: () => window.open(f.new_issue_url, "_blank", "noopener") }, "Open issue"),
-      h("button", { class: "small", onclick: (e) => act(e.currentTarget, () => setFollowUp(job, f, "dismissed")) },
-        "Dismiss")));
+      h("button", { class: "icon primary", "aria-label": "File issue",
+        title: "File issue: create it on GitHub and add it to the queue",
+        onclick: (e) => act(e.currentTarget, () => fileFollowUp(job, f)) }, cardIcon("M3 8.5l3.2 3.2L13 4.8")),
+      h("button", { class: "icon", "aria-label": "Open issue",
+        title: "Open issue: edit it on GitHub's new-issue page before submitting",
+        onclick: () => window.open(f.new_issue_url, "_blank", "noopener") }, cardIcon("M10.6 2.4l3 3L6 13H3v-3zM9 4l3 3")),
+      h("button", { class: "icon", "aria-label": "Dismiss", title: "Dismiss this suggestion",
+        onclick: (e) => act(e.currentTarget, () => setFollowUp(job, f, "dismissed")) }, cardIcon("M4 4l8 8M12 4l-8 8"))));
 }
 
 // The issue a follow-up was filed as: a link when its URL is GitHub's (https), otherwise plain text.
@@ -736,11 +744,13 @@ function renderKanban(groups) {
   if (!root.children.length) {
     fill(root, COLUMNS.map((c) => h("section", { class: `column ${c.key}`, dataset: { col: c.key } },
       h("header", { class: "column-head" },
+        c.key === "done" ? h("button", { type: "button", class: "small ghost done-toggle", "aria-controls": "done-body",
+          onclick: toggleDone }) : null,
         h("i", { class: "dot" }), h("h2", {}, c.title), h("span", { class: "count" }), h("span", { class: "caption" }),
         c.key === "queue" ? h("button", { type: "button", class: "small ghost", id: "queue-reset", hidden: true,
           title: "Go back to the default order: prerequisites first, then by issue number",
           onclick: (e) => resetQueueOrder(e.currentTarget) }, "Reset order") : null),
-      h("div", { class: "column-body" }))));
+      h("div", { class: "column-body", id: c.key === "done" ? "done-body" : null }))));
   }
   // a move or a live update rebuilds the cards: put keyboard focus back on the same control afterwards
   const focused = root.contains(document.activeElement) ? document.activeElement.closest("[data-focus]") : null;
@@ -760,8 +770,22 @@ function renderKanban(groups) {
     const items = groups[c.key];
     col.querySelector(".count").textContent = items.length;
     col.querySelector(".caption").textContent = captions[c.key] || "";
-    col.hidden = c.key === "done" && !S.showDone;
-    if (col.hidden) continue;  // no cards for a column nobody sees
+    if (c.key === "done") {
+      col.classList.toggle("collapsed", !S.showDone);
+      const toggle = col.querySelector(".done-toggle");
+      const n = items.length;
+      const label = S.showDone ? "Hide the Done column" : `Show the Done column (${n} ${n === 1 ? "job" : "jobs"})`;
+      toggle.textContent = S.showDone ? "»" : "«";
+      toggle.setAttribute("aria-expanded", String(S.showDone));
+      toggle.setAttribute("aria-label", label);
+      toggle.title = label;
+      const body = col.querySelector(".column-body");
+      body.hidden = !S.showDone;
+      if (!S.showDone) {  // collapsed to a strip: no cards for a column nobody sees
+        fill(body);
+        continue;
+      }
+    }
     const empty = c.key === "queue" ? queueEmpty() : c.empty;
     fill(col.querySelector(".column-body"), items.length ? cardsFor(c.key, items, { reorder: true })
       : h("div", { class: "none" }, empty), c.key === "suggested" ? handledSuggestions(groups.handled) : null);
@@ -773,10 +797,14 @@ function renderKanban(groups) {
     refocus = root.querySelector(`[data-focus="${dir === "up" ? "down" : "up"}-${n}"]`);
   }
   if (refocus && !refocus.disabled) refocus.focus({ preventScroll: true });
-  const toggle = $("show-done");
-  toggle.textContent = `Show done (${groups.done.length})`;
-  toggle.setAttribute("aria-pressed", String(S.showDone));
-  toggle.title = S.showDone ? "Hide the Done column" : "Show the Done column";
+}
+
+// Opens the board's Done column, or collapses it to a narrow strip after the other columns.
+function toggleDone() {
+  S.showDone = !S.showDone;
+  remember("factory.done", S.showDone ? "shown" : "hidden");
+  renderKanban(grouped());
+  $("kanban").querySelector(".done-toggle").focus();
 }
 
 // The job view's side list: the same buckets, stacked, most urgent first.
@@ -2140,12 +2168,6 @@ async function refreshQueue() {
     throw e;
   }
 }
-
-$("show-done").addEventListener("click", () => {
-  S.showDone = !S.showDone;
-  remember("factory.done", S.showDone ? "shown" : "hidden");
-  renderKanban(grouped());
-});
 
 $("bell").addEventListener("click", async () => {
   if (notifying()) {
