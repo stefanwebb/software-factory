@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 import pytest
 
-from conftest import FAKE_BIN, settle, sh
+from conftest import FAKE_BIN, identify, settle, sh
 from software_factory import config as config_mod
 from software_factory.factory import Factory
 from software_factory.followups import BEGIN as EXISTING_BEGIN, END as EXISTING_END
@@ -181,6 +181,7 @@ async def test_follow_up_pools_are_per_repository(sandbox, tmp_path):
     other = tmp_path / "other"
     sh(tmp_path, "git", "clone", "-q", str(sandbox.origin), str(other))
     sh(other, "git", "remote", "set-head", "origin", "main")
+    identify(other)  # its builder commits too
     sandbox.add_issue(72, "First feature")
     sandbox.add_issue(73, "Second feature")
     sandbox.scenario(builder=[follow_up("Add retries")])

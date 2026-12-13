@@ -4,9 +4,9 @@
   "name": "Software Factory",
   "description": "An issue-driven software factory: a Python orchestrator that runs sandboxed, headless Claude Code agents and opens one pull request per GitHub issue.",
   "colors": {
-    "primary": "#5319E7",
-    "light": "#A78BFA",
-    "dark": "#5319E7"
+    "primary": "#1E40AF",
+    "light": "#93C5FD",
+    "dark": "#1E40AF"
   },
   "favicon": "/favicon.svg",
   "logo": {

@@ -357,8 +357,8 @@ next to the [list of repositories](/reference/cli#factory-add) and the agents'
 login token. A `[server]` table in a repository's `factory/config.toml` is
 ignored.
 
-Write the file by hand, or change these three settings from the web UI's
-[Settings](/guides/web-ui#settings) page on the same computer. Saving from the
+Write the file by hand, or change `server.host`, `server.port` and `notify.native` from the web UI's
+[Settings](/guides/web-ui#settings) page on the same computer. `server.tailnet_users` can only be written by hand. Saving from the
 page rewrites the whole file: other tables and keys are kept, but comments and
 formatting are not. A file that isn't valid TOML is never overwritten.
 
@@ -377,6 +377,16 @@ native = true
 <ParamField path="server.port" type="number" default="8765">
   Port to listen on; `factory serve --port` overrides it. An installed app is tied to the address it was installed
   from, so changing the port means installing it again.
+</ParamField>
+<ParamField path="server.tailnet_users" type="string[]" default="[]">
+  The Tailscale logins allowed to use the page while `factory serve --tailnet` shares it, for example
+  `["alice@example.com"]`. Empty or missing means no restriction: anyone your tailnet lets reach this machine.
+  It applies only while the page is shared on the tailnet; locally it has no effect. Logins are compared without
+  regard to case, from the `Tailscale-User-Login` header Tailscale adds; any other login gets a 403 on every
+  page and API path. A request with no login is let through: this computer, and tagged tailnet devices, which
+  have no user login. Edit it by hand: the Settings page doesn't show or change it, saving from the page keeps it,
+  and a change takes effect the next time `factory serve` starts. A value that isn't a list of non-empty strings
+  stops `factory serve` with an error.
 </ParamField>
 <ParamField path="notify.native" type="boolean" default="true">
   Send a desktop notification when a job starts to need you and no open page is showing notifications of its own.

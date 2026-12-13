@@ -1,4 +1,4 @@
-# software-factory
+# <img src="docs/favicon.svg" alt="" width="36" height="36" align="absmiddle"> software-factory
 
 An issue-driven software factory for any GitHub repository. Label an issue
 `factory`, press **Run queue** in the web UI, and a pipeline of headless

@@ -223,10 +223,15 @@ def tell_server() -> None:
         print("The running server picked up the change.")
 
 
-def print_shared(name: str, flush: bool = False) -> None:
+def print_shared(name: str, users: tuple[str, ...], flush: bool = False) -> None:
     print(f"  https://{name}/ (on your tailnet)", flush=flush)
+    if users:
+        print(f"  only the {len(users)} logins in [server] tailnet_users can use this page; "
+              "tagged devices (no user login) are let through", flush=flush)
+        return
     print("  warning: anyone your tailnet lets reach this machine can use this page; "
           "it has no login of its own", flush=flush)
+    print("  set [server] tailnet_users in config.toml to allow only listed Tailscale logins", flush=flush)
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
@@ -236,6 +241,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     from .server import create_app
 
     settings = machine.settings()
+    users = machine.tailnet_users()  # a bad value stops here, before anything starts
     host = args.host or settings["server"]["host"]
     port = args.port or settings["server"]["port"]
     if args.watch:
@@ -279,7 +285,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         shared = bool(share and (share.shared or not share.proc))
         said = share.output_lines() if share and not shared else []
         if shared:
-            print_shared(share.name)
+            print_shared(share.name, users)
         elif share and said:
             print("  tailnet: not shared yet:")
             for line in said:
@@ -304,6 +310,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         app.state.allow_remote = remote
         app.state.tailnet_locked = bool(share)  # settings stay read-only while a share exists, even a pending one
         app.state.tailnet_host = share.name if shared else None
+        app.state.tailnet_users = users  # read once: a change needs a restart
         # The page shows where sharing stands (hub.tailnet) as a banner, since a page opened later misses notices.
         if share and not shared:
             hub.set_tailnet({"state": "pending", "lines": said})
@@ -313,7 +320,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
             hub.set_tailnet({"state": "shared", "url": f"https://{share.name}/"})
         if share:
             def on_shared() -> None:
-                print_shared(share.name, flush=True)
+                print_shared(share.name, users, flush=True)
                 app.state.tailnet_host = share.name
                 hub.set_tailnet({"state": "shared", "url": f"https://{share.name}/"})
                 hub.announce(f"Shared on your tailnet: https://{share.name}/")

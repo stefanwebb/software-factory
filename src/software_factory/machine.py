@@ -5,7 +5,8 @@ kept in the machine's factory folder, ~/.software-factory/ (or $FACTORY_HOME):
 
     repos.json    the list: [{"name": ..., "path": ...}]; `factory add` and `factory remove` edit it
     config.toml   optional: [server] host and port, [notify] native; written by hand or from the page's
-                  Settings view, which rewrites the whole file and so drops its comments (save_settings)
+                  Settings view, which rewrites the whole file and so drops its comments (save_settings);
+                  [server] tailnet_users is edited by hand only (tailnet_users)
     oauth-token   the agents' Claude login token (see sandbox.py)
 
 Each repository keeps its own factory/config.toml and its jobs; nothing about
@@ -48,6 +49,24 @@ def settings() -> dict[str, dict[str, Any]]:
 
 
 SETTINGS = {"host": "server", "port": "server", "native": "notify"}  # what the page can change, and its table
+
+TAILNET_USERS_ERROR = ('config.toml: [server] tailnet_users must be a list of Tailscale login names, '
+                       'e.g. ["alice@example.com"]')
+
+
+def tailnet_users() -> tuple[str, ...]:
+    """The Tailscale logins `[server] tailnet_users` lets use the page under `factory serve --tailnet`,
+    trimmed and case-folded; () when it isn't set, meaning no restriction. Edited by hand only."""
+    path = home() / "config.toml"
+    try:
+        user = tomllib.loads(path.read_text()) if path.exists() else {}
+    except tomllib.TOMLDecodeError as e:
+        raise ConfigError(f"{path}: {e}") from e
+    server = user.get("server", {})
+    value = server.get("tailnet_users", []) if isinstance(server, dict) else []
+    if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+        raise ConfigError(TAILNET_USERS_ERROR)
+    return tuple(v.strip().casefold() for v in value)
 
 
 def save_settings(changes: dict[str, Any]) -> dict[str, dict[str, Any]]:

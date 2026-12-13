@@ -1098,16 +1098,23 @@ function setTab(t) {
   renderBody(true);
 }
 
+// What a person did to a job (job.actions), and who: a Tailscale login, or null for this computer.
+const ACTED = { run: "run", answer: "answered", feedback: "feedback", reject: "rejected",
+                merge: "merge requested", cancel: "cancelled", resume: "resumed" };
+const actedText = (a) => `${ACTED[a.action] || a.action} by ${a.by ?? "this computer"}`;
+
 function renderDetail(full) {
   const job = S.jobs[S.selected];
   if (!job || !$("d-title")) return;
+  const lastAction = (job.actions || []).at(-1);
   fill($("d-title"), 
     h("div", { class: "row" }, h("h2", {}, job.title), stagePill(job)),
     h("div", { class: "links" },
       h("span", { class: "id" }, job.id),
       h("a", { href: job.issue_url, target: "_blank", rel: "noopener" }, `Issue #${job.issue} ↗`),
       job.pr_url ? h("a", { href: job.pr_url, target: "_blank", rel: "noopener" }, `PR #${job.pr} ↗`) : null,
-      h("span", {}, job.branch)),
+      h("span", {}, job.branch),
+      lastAction ? h("span", { class: "acted", title: lastAction.at }, actedText(lastAction)) : null),
   );
   fill($("d-track"), track(job, true));
   const t = job.totals;
@@ -1397,7 +1404,12 @@ function renderJobUsage(job) {
 
 function renderActivity(job) {
   const items = (job.activity || []).slice().reverse();
+  const acted = (job.actions || []).slice().reverse();
   fill($("d-body"), h("div", { class: "pane" },
+    acted.length ? h("h3", { class: "activity-head" }, "Actions") : null,
+    acted.length ? h("ul", { class: "activity" }, acted.map((a) =>
+      h("li", {}, h("time", { title: a.at }, new Date(a.at).toLocaleTimeString()), h("span", {}, actedText(a))))) : null,
+    acted.length ? h("h3", { class: "activity-head" }, "Activity") : null,
     h("ul", { class: "activity" }, items.map((a) =>
       h("li", {}, h("time", { title: a.at }, new Date(a.at).toLocaleTimeString()), h("span", {}, a.text)))),
     items.length ? null : h("div", { class: "fine" }, "Nothing yet.")));
