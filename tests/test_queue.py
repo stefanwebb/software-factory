@@ -16,16 +16,20 @@ from software_factory.server import create_app
 
 
 class Ticks:
-    """Stands in for `Factory.watch_sleep`: no real sleeping, and the test decides when the next tick runs."""
+    """Stands in for `Factory.watch_sleep` and `watch_clock`: no real sleeping, a clock that moves only by the
+    waits, and the test decides when the next tick runs."""
 
     def __init__(self, factory):
         self.slept: list[int] = []
+        self.now = 0.0
         self.ticked = asyncio.Event()
         self.go = asyncio.Event()
         factory.watch_sleep = self.sleep
+        factory.watch_clock = lambda: self.now
 
     async def sleep(self, seconds: int) -> None:
         self.slept.append(seconds)
+        self.now += seconds
         self.ticked.set()
         await self.go.wait()
         self.go.clear()
@@ -48,7 +52,7 @@ async def test_watch_off_polls_nothing(sandbox):
     assert f.watcher is None
     await asyncio.sleep(0.2)
     assert f.issues_at is None and not f.store.jobs
-    assert f.snapshot()["auto"] == {"on": False, "interval": 60, "checked_at": None}
+    assert f.snapshot()["auto"] == {"on": False, "interval": 60, "issues_interval": 0, "checked_at": None}
     assert "watch" not in f.snapshot()["config"]
     await f.shutdown()
 
@@ -315,6 +319,205 @@ async def test_turning_auto_refresh_off_lets_the_check_in_progress_finish(sandbo
     assert ticks.slept == [] and not f.auto_on
     job = f.store.by_issue(35)
     assert job["stage"] == "approved", job.get("error")
+
+
+QUICK = {"interval": 0, "issues_interval": 7}  # Auto-refresh starts off; turned on, full checks every 60s
+
+
+async def through_full_check(ticks) -> None:
+    """Let the loop run its quick checks until it waits out the rest of the interval, then the full check."""
+    while ticks.slept[-1] == 7:
+        await ticks.next()
+    await ticks.next()
+
+
+def status_lookups(calls, number: int) -> list:
+    return [c for c in calls if c[:2] == ["api", "graphql"] and f"number={number}" in c]
+
+
+async def test_quick_check_starts_a_new_issue_between_full_checks(sandbox):
+    f = sandbox.factory(watch={"interval": 60, "issues_interval": 7})
+    ticks = Ticks(f)
+    f.start_watch()
+    await ticks.wait()
+    assert f.issues == [] and f.snapshot()["auto"]["issues_interval"] == 7
+
+    sandbox.add_issue(51, "Labelled after the full check")
+    await ticks.next()
+    job = f.store.by_issue(51)
+    assert job and [i["job"] for i in f.issues] == [job["id"]]
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+
+    while len(ticks.slept) < 9:
+        await ticks.next()
+    assert ticks.slept == [7, 7, 7, 7, 7, 7, 7, 7, 4]
+    f.auto_checked_at = None
+    calls = len(sandbox.gh_calls())
+    await ticks.next()
+    assert f.auto_checked_at is not None
+    assert any(c[:2] == ["pr", "view"] for c in sandbox.gh_calls()[calls:])
+    assert ticks.slept[-1] == 7
+    await f.shutdown()
+
+
+async def test_quick_check_with_nothing_new_makes_one_call_and_publishes_nothing(sandbox):
+    sandbox.add_issue(40, "Needs 81", body="Depends on #81")
+    sandbox.add_issue(81, "Not queued", labels=())
+    f = sandbox.factory(watch=QUICK)
+    ticks = Ticks(f)
+    f.set_auto(True)
+    await ticks.wait()
+    issues_at = f.issues_at
+    assert issues_at and blockers(f, 40)
+
+    calls = len(sandbox.gh_calls())
+    events, unsubscribe = f.bus.subscribe()
+    await ticks.next()
+    unsubscribe()
+    new = sandbox.gh_calls()[calls:]
+    assert len(new) == 1 and new[0][:2] == ["issue", "list"] and "--label" in new[0], new
+    assert events.empty() and f.issues_at == issues_at
+    await f.shutdown()
+
+
+async def test_quick_check_leaves_merged_prs_and_needs_info_to_the_full_check(sandbox):
+    sandbox.add_issue(34, "Merged by hand")
+    sandbox.add_issue(8, "Vague")
+    sandbox.scenario(intake=[{}, {"decision": "NEEDS-INFO", "questions": ["Why?"]}, {"decision": "REJECT"}])
+    f = sandbox.factory(watch=QUICK)
+    merged = await f.run_issue(34)
+    await settle(f)
+    vague = await f.run_issue(8)
+    await settle(f)
+    assert merged["stage"] == "approved", merged.get("error")
+    assert vague["stage"] == "needs-info", vague.get("error")
+
+    ticks = Ticks(f)
+    f.set_auto(True)
+    await ticks.wait()
+    state = sandbox.gh()
+    state["prs"][str(merged["pr"])]["state"] = "MERGED"
+    sandbox.gh_state.write_text(json.dumps(state))
+    sandbox.comment_as(8, "alice", "Because.")
+    await ticks.next()
+    await settle(f)
+    assert merged["stage"] == "approved" and vague["stage"] == "needs-info"
+
+    await through_full_check(ticks)
+    await settle(f)
+    assert merged["stage"] == "merged"
+    assert vague["stage"] == "rejected", vague.get("error")
+    await f.shutdown()
+
+
+async def test_quick_check_reuses_outside_dependency_answers(sandbox):
+    sandbox.add_issue(40, "Needs 81", body="Depends on #81")
+    sandbox.add_issue(81, "Not queued", labels=())
+    f = sandbox.factory(watch=QUICK)
+    ticks = Ticks(f)
+    f.set_auto(True)
+    await ticks.wait()
+    assert len(status_lookups(sandbox.gh_calls(), 81)) == 1
+
+    calls = len(sandbox.gh_calls())
+    await ticks.next()
+    assert status_lookups(sandbox.gh_calls()[calls:], 81) == []
+
+    sandbox.add_issue(42, "Needs 82", body="Depends on #82")
+    sandbox.add_issue(82, "Not queued either", labels=())
+    calls = len(sandbox.gh_calls())
+    await ticks.next()
+    assert len(status_lookups(sandbox.gh_calls()[calls:], 82)) == 1
+    assert status_lookups(sandbox.gh_calls()[calls:], 81) == []
+    assert blockers(f, 42) and blockers(f, 42)[0]["kind"] == "not-queued"
+
+    calls = len(sandbox.gh_calls())
+    await ticks.next()
+    assert status_lookups(sandbox.gh_calls()[calls:], 82) == []
+    await f.shutdown()
+
+
+async def test_quick_check_with_every_slot_in_use_only_queues_the_new_issue(sandbox):
+    sandbox.scenario(builder=[{"_sleep": 30, "_action": "commit"}])
+    sandbox.add_issue(21, "Takes the only slot")
+    f = sandbox.factory(concurrency=1, watch=QUICK)
+    ticks = Ticks(f)
+    f.set_auto(True)
+    await ticks.wait()
+    assert f.store.by_issue(21) and f.slots_used() == 1
+
+    sandbox.add_issue(22, "Labelled while the slot is busy")
+    events, unsubscribe = f.bus.subscribe(lambda e: e["type"] == "issues")
+    await ticks.next()
+    unsubscribe()
+    assert f.store.by_issue(22) is None
+    assert 22 in [i["number"] for i in events.get_nowait()["issues"]]
+    assert 22 in [i["number"] for i in f.snapshot()["issues"]]
+    await f.shutdown()
+
+
+async def test_quick_check_failure_is_noticed_once_and_pauses_quick_checks(sandbox):
+    f = sandbox.factory(watch=QUICK)
+    ticks = Ticks(f)
+    f.set_auto(True)
+    await ticks.wait()
+    queue, _ = f.bus.subscribe(lambda e: e["type"] == "notice")
+    quick_failures = lambda texts: [t for t in texts if "couldn't check for new issues" in t]  # noqa: E731
+
+    sandbox.set_queue_list_fails(True)
+    await ticks.next()
+    said = notices(queue)
+    assert len(quick_failures(said)) == 1, said
+    assert ticks.slept == [7, 53]  # paused: the rest of the interval, then the full check
+    await ticks.next()  # the full check fails too
+    assert ticks.slept == [7, 53, 60]
+    await ticks.next()
+    said = notices(queue)
+    assert quick_failures(said) == [] and any("Couldn't read the queue" in t for t in said), said
+
+    sandbox.set_queue_list_fails(False)
+    await ticks.next()  # a full check succeeds: quick checks resume
+    assert ticks.slept[-1] == 7
+    await ticks.next()
+    assert ticks.slept[-1] == 7
+    sandbox.set_queue_list_fails(True)
+    await ticks.next()
+    assert len(quick_failures(notices(queue))) == 1
+    await f.shutdown()
+
+
+async def test_issues_interval_off_or_too_long_runs_no_quick_checks(sandbox):
+    for quick in (None, 0, 60, 90):
+        watch = {"interval": 60} | ({} if quick is None else {"issues_interval": quick})
+        f = sandbox.factory(watch=watch)
+        ticks = Ticks(f)
+        f.watch_clock = None  # not consulted
+        f.start_watch()
+        await ticks.wait()
+        await ticks.next()
+        await ticks.next()
+        assert ticks.slept == [60, 60, 60], quick
+        assert f.snapshot()["auto"]["issues_interval"] == 0
+        await f.shutdown()
+
+    f = sandbox.factory(watch=QUICK)
+    ticks = Ticks(f)
+    f.set_auto(True)
+    watcher = f.watcher
+    await ticks.wait()
+    await ticks.next()
+    f.set_auto(False)  # sleeping before a quick check: it stops at once
+    await asyncio.wait_for(asyncio.gather(watcher, return_exceptions=True), 5)
+    assert watcher.done() and ticks.slept == [7, 7]
+
+    ticks = Ticks(f)
+    f.set_auto(True)
+    watcher = f.watcher
+    await ticks.wait()
+    await ticks.next()
+    await f.shutdown()
+    assert watcher.cancelled() and f.watcher is None
 
 
 async def test_running_an_issue_announces_that_it_left_the_queue(sandbox):
