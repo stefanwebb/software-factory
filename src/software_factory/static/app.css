@@ -717,6 +717,10 @@ table.usage tfoot td { font-weight: 650; border-bottom: none; }
   .brand { min-width: 44px; min-height: 44px; justify-content: center; }
   .top-actions a.ghost { display: inline-flex; align-items: center; min-height: 44px; }
   .top-actions a#settings-link { width: 44px; height: 44px; }
+  /* the base pill shortened to "main failing"; its tooltip still lists the checks */
+  .base-pill .long { display: none; }
+  .base-pill .short { display: inline; }
+  a.base-pill { min-height: 44px; }
   button:not(.pill), .repo-tab, .view-toggle a, .run, .settings label, .console-bar label, .board .back { min-height: 44px; }
   button.small { min-width: 44px; }
   /* links on a line of their own: a taller hit area, the line itself as high as before */
@@ -788,11 +792,8 @@ table.usage tfoot td { font-weight: 650; border-bottom: none; }
     border: 0;
   }
   .top-actions { flex: none; flex-wrap: nowrap; gap: 4px; }
-  /* the base pill shortened to "main failing", shrinking before the icons do; its tooltip still lists the checks */
+  /* the base pill shrinks before the icons do */
   .base-checks { flex: 0 1 auto; }
-  .base-pill .long { display: none; }
-  .base-pill .short { display: inline; }
-  a.base-pill { min-height: 44px; }
   .conn { margin: 0; padding: 0 4px; }
   .conn::after, .conn.live::after { content: none; }
 
