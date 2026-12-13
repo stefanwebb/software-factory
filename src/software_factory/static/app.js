@@ -462,15 +462,10 @@ function renderStats() {
     return;
   }
   const jobs = Object.values(S.jobs);
-  const slots = jobs.filter(holdsSlot).length;
-  const waiting = jobs.filter((j) => bucket(j) === "waiting").length;
   const total = jobs.reduce((a, j) => a + j.totals.cost_usd, 0);
   const tok = jobs.reduce((a, j) => a + tokens(j.totals), 0);
   fill($("stats"),
-    h("div", { class: "stat" }, h("b", {}, `${slots}/${st.config.concurrency}`), h("span", {}, "slots", h("span", { class: "long" }, " in use"))),
-    h("div", { class: `stat${waiting ? " attention" : ""}` }, h("b", {}, waiting),
-      h("span", {}, "waiting", h("span", { class: "long" }, " on you"))),
-    h("div", { class: "stat" }, h("b", {}, fmtN(tok)), h("span", {}, "tokens")),
+    h("div", { class: "stat tokens" }, h("b", {}, fmtN(tok)), h("span", {}, "tokens")),
     h("div", { class: "stat" }, h("b", {}, fmtUSD(total)), h("span", {}, "API-equivalent")),
     st.config.watch > 0
       ? h("div", { class: "stat" }, h("b", {}, `every ${st.config.watch}s`),
