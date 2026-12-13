@@ -332,22 +332,28 @@ list of strings without `--setting-sources` (as its own argument or as
 
 ```toml
 [watch]
-interval = 0          # seconds; 0 is off, otherwise at least 30
+interval = 0          # seconds; 0 starts Auto-refresh off, otherwise at least 30
 ```
 
-With a non-zero interval, `factory serve` checks the queue as soon as it
-starts and then `interval` seconds after each check finishes. Each check does
-what **Run queue** does: it refreshes the queue, marks jobs whose PR was merged
-on GitHub, sends `needs-info` jobs whose author replied back to intake, does
-the same for `on-hold` jobs whose dependencies have merged, and
-starts new jobs up to `concurrency`. It never retries a job that stopped with
-an error, or one marked interrupted by a restart: press **Resume** (or Run
-queue) for that. A check that fails, for example with no network, shows a
-notice in the UI and the next one runs as usual.
+`[watch] interval` sets the default state and the timer of the repository's
+**Auto-refresh** toggle in the web UI. Once you use the toggle, its state is
+saved in `factory/auto-refresh.json` and wins over this setting: a non-zero
+interval only means "start on" while nothing is saved. The interval is the
+time between checks whenever Auto-refresh is on; with `0` it is 60 seconds.
+
+While Auto-refresh is on, `factory serve` checks the queue at once and then
+`interval` seconds after each check finishes, and also right after a job frees
+a slot. A check refreshes the queue, marks jobs whose PR was merged on GitHub,
+sends `needs-info` jobs whose author replied back to intake, does the same for
+`on-hold` jobs whose dependencies have merged, and starts new jobs up to
+`concurrency`. It never retries a job that stopped with an error, or one
+marked interrupted by a restart: press **Resume** for that. A check that
+fails, for example with no network, shows a notice in the UI and the next one
+runs as usual.
 
 Any value other than `0` or a whole number of at least 30 seconds stops
-`factory serve` with an error. `factory serve --watch [SECONDS]` overrides this
-setting.
+`factory serve` with an error. `factory serve --watch [SECONDS]` overrides both
+this setting and the saved state for one run, without saving anything.
 
 ## The machine's settings
 

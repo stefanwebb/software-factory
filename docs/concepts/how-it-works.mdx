@@ -78,7 +78,7 @@ sequenceDiagram
     participant A as Agents (sandboxed)
 
     You->>GH: Label issue "factory"
-    You->>O: Run queue
+    You->>O: Turn on Auto-refresh
     O->>GH: Read issue
     O->>A: intake
     A-->>O: ACCEPT, risk, surfaces

@@ -152,9 +152,11 @@ icon: "rocket"
   </Step>
 
   <Step title="Run the queue">
-    Press **Run queue**. The factory starts up to `concurrency` jobs (2 by
-    default) and keeps starting jobs until the queue is empty. Click a job to
-    watch its agents work live.
+    Turn on **Auto-refresh** (the circular-arrows button in the top bar). The
+    factory starts up to `concurrency` jobs (2 by default), starts the next
+    queued issue each time one finishes, and checks the queue on a timer for
+    newly labelled issues. To start one issue by hand instead, press **Run** on
+    its card. Click a job to watch its agents work live.
   </Step>
 
   <Step title="Merge">
