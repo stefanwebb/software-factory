@@ -127,7 +127,8 @@ Back button all return there. The logo always goes to the board.
 
 The icon buttons name themselves in a tooltip when you hover them.
 
-In a narrow window the top bar's buttons wrap onto a second line, kept on the right.
+In a narrow window the top bar's buttons wrap onto a second line, kept on the right. On a phone the bar keeps to one
+row instead (see [On a phone](#on-a-phone)).
 
 The bar under the top bar holds the
 [repositories](#repositories) on the left and, on the right, the
@@ -141,7 +142,7 @@ the repository. The browser remembers the choice (`localStorage`) for every repo
 
 Five columns, left to right in the order work moves. Each scrolls separately
 and shows its count. Done is hidden until you press **Show done**, which adds it as a sixth column on the right. Columns
-keep a minimum width: in a narrow window the board scrolls sideways.
+keep a minimum width: in a narrow window the board scrolls sideways, and on a phone it shows one column at a time.
 
 | Column | Shows |
 |---|---|
@@ -173,9 +174,9 @@ cancel it.
 A queue card whose issue [depends on another](/concepts/pipeline#dependencies-between-issues)
 that isn't merged yet shows a chip for each one: `blocked by #N`, or
 `waiting for you to merge #N` when #N is approved and only needs your merge.
-Hover a chip to see why it blocks. **Run queue** skips these cards. Their
-**Run** button still works, but first asks you to confirm, naming the
-blockers (for example `#30 is blocked by #31 (waiting for #31 to be merged).
+Hover a chip to see why it blocks, or click or tap it to show the reason in a
+notice. **Run queue** skips these cards. Their **Run** button still works,
+but first asks you to confirm, naming the blockers (for example `#30 is blocked by #31 (waiting for #31 to be merged).
 Run it anyway?`).
 
 An issue can also be back in the queue with a job already behind it. When
@@ -260,7 +261,7 @@ The area scrolls both ways when the graph is bigger than the window.
   progress: a merged or rejected job shows its title and stage, and an issue
   the factory has no job for shows only its number.
 - **Arrows** read `#B requires #A`, plus the reason it still blocks when it
-  does. Hover over or <kbd>Tab</kbd> to an arrow to see that text in the line
+  does. Hover over, tap or <kbd>Tab</kbd> to an arrow to see that text in the line
   above the graph. Hovering or focusing a node highlights its arrows and
   neighbours.
 - **No dependencies**, below the graph, lists the issues and jobs with no
@@ -300,8 +301,9 @@ coming back; its box reads `back in the queue` and `held by Depends on #N`.
   ones loop back to an earlier step, and arrows to a waiting or ended state
   use the warning colour. With `auto_merge` off, the approver leads to
   **Approved**, which waits for you to press Merge; with it on, it leads
-  straight to merging. Hover over or <kbd>Tab</kbd> to an arrow to highlight
-  it, its label and the two steps it joins.
+  straight to merging. Hover over, tap or <kbd>Tab</kbd> to an arrow to highlight
+  it, its label and the two steps it joins, and to read its rule in the line above the diagram.
+  Tapping or tabbing to a box shows its settings in full in that line.
 
 The view is read-only. It is fetched each time you open it, and shows the
 config the server loaded when it started.
@@ -406,7 +408,7 @@ the button to expand the list to every job in the same four groups, so you
 can move between jobs without going back to the board; `«` hides it again.
 Expanding or collapsing leaves the open job and its live console alone. The
 choice is remembered in this browser for every repository. On narrow windows
-the strip sits above the detail.
+the strip sits above the detail; on a phone it holds only the back link.
 
 The header shows the title, a stage pill, the job id, links to the issue and
 the PR, and the branch, then the same progress strip as the card with each
@@ -557,6 +559,25 @@ Nothing else is ever served from a cache.
 An installed app belongs to the address it was installed from:
 `http://localhost:8765` and `http://127.0.0.1:8765` are different apps, and so
 is another port. Notification permission follows the same rule.
+
+## On a phone
+
+The page works on a phone, held upright or turned sideways. Nothing about what it shows or does changes; the
+layout does:
+
+- The top bar keeps to one row: the logo, the two stats that matter most (**slots** and **waiting**), the
+  connection dot, and icon buttons, with a gear for **Settings**.
+- The repositories take one row and the views the next. Each row scrolls sideways and keeps the current one in sight.
+- The board shows one column at a time, with the edge of the next one showing: swipe sideways to move between them.
+- The job view leaves out the list of other jobs and keeps only the back link. Its runs sit in a strip above a
+  full-width console, and its forms span the screen.
+- Tables, the graph and the pipeline keep their size and scroll inside their own area, so the page itself never
+  scrolls sideways.
+- There is no hover on a phone: tap a `blocked by #N` chip to read its reason, tap an arrow in the graph or the
+  pipeline to read it, and tap a pipeline box to see its settings in full.
+
+Buttons and links are big enough to tap, and typing in a field doesn't zoom the page. To open it like an app,
+use **Add to Home Screen** in Safari's share menu.
 
 ## Remote access
 
