@@ -814,7 +814,7 @@ class Factory:
                 "going round again. Reply here with what this issue should wait for, or that it should be built "
                 "as it is, and the job carries on.\n\n" + roles.issue_comment(out)))
             await self.gh.label_issue(n, add=[self.config.labels["needs_info"]])
-            move(job, "needs-info")
+            move(job, "needs-info", cause="wait-repeated")
             self.note(job, f"intake WAIT for {refs} again; asked on the issue instead")
             return
         if not blocking:
