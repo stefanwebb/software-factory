@@ -773,7 +773,7 @@ def test_app_js_board_has_a_merging_column():
     start = css.index("\n.kanban {")
     assert "repeat(6, minmax(250px, 1fr))" in css[start:css.index("}", start)]
     start = css.index(".kanban.no-done {")
-    assert "repeat(5, minmax(250px, 1fr))" in css[start:css.index("}", start)]
+    assert "repeat(5, minmax(250px, 1fr)) auto" in css[start:css.index("}", start)]
 
 
 def test_top_bar_wraps_on_narrow_screens():
@@ -832,29 +832,35 @@ def test_app_js_has_suggested_column_without_inner_html():
     assert 'startsWith("https://")' in link and 'target: "_blank", rel: "noopener"' in link
 
 
-def test_app_js_board_hides_done_until_asked():
+def test_app_js_board_collapses_done_column():
     from importlib import resources
     static = resources.files("software_factory").joinpath("static")
     html = static.joinpath("index.html").read_text()
     subbar = html[html.index('<div class="subbar"'):]
-    subbar = subbar[:subbar.index("</div>")]
-    button = subbar[subbar.index('id="show-done"') - 20:]
-    button = button[:button.index("</button>")]
-    assert subbar.index('class="view-toggle"') < subbar.index('id="show-done"')
-    assert "<button" in button and 'aria-pressed="false"' in button and "title=" in button
+    assert 'id="show-done"' not in subbar and 'id="show-done"' not in html and "Show done" not in html
 
     js = static.joinpath("app.js").read_text()
     assert 'recall("factory.done") === "shown"' in js and 'remember("factory.done"' in js
+    assert "show-done" not in js and "Show done" not in js
     kanban = js[js.index("function renderKanban("):]
     kanban = kanban[:kanban.index("\n}\n")]
-    assert "Show done (${groups.done.length})" in kanban and "aria-pressed" in kanban and "no-done" in kanban
-    assert kanban.index("S.showDone", kanban.index("for (const c of COLUMNS)")) < kanban.index('fill(col.querySelector(".column-body")')
+    assert "done-toggle" in kanban and '"aria-expanded"' in kanban and '"aria-controls": "done-body"' in kanban
+    assert "no-done" in kanban and "aria-pressed" not in kanban and "show-done" not in kanban
+    loop = kanban.index("for (const c of COLUMNS)")
+    assert kanban.index("S.showDone", loop) < kanban.index("fill(body)", loop) < kanban.index("continue;", loop)
+    assert kanban.index("continue;", loop) < kanban.index('fill(col.querySelector(".column-body")')
     assert "innerHTML" not in kanban
+    toggle = js[js.index("function toggleDone("):]
+    toggle = toggle[:toggle.index("\n}\n")]
+    assert 'remember("factory.done"' in toggle and "renderKanban(grouped())" in toggle and ".focus()" in toggle
 
     css = static.joinpath("app.css").read_text()
-    assert 'body:not([data-view="board"]) .done-toggle' in css
+    assert 'body:not([data-view="board"]) .done-toggle' not in css and ".done-toggle[aria-pressed" not in css
     no_done = css[css.index(".kanban.no-done {"):]
-    assert "repeat(5," in no_done[:no_done.index("}")]
+    assert "repeat(5," in no_done[:no_done.index("}")] and "auto" in no_done[:no_done.index("}")]
+    phone = css[css.index("@media (max-width: 600px), (max-width: 900px) and (max-height: 500px)"):]
+    phone = phone[:phone.index("\n}\n")]
+    assert "done-toggle" not in phone  # the phone layout hides .rail-toggle, but not this button
 
 
 def test_page_has_a_feedback_view():
