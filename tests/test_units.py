@@ -596,6 +596,45 @@ def test_top_bar_icon_buttons_have_names():
     assert ".bell span" not in narrow and "#install { display: none; }" in narrow
 
 
+def test_settings_link_is_an_icon_at_every_width():
+    from importlib import resources
+    static = resources.files("software_factory").joinpath("static")
+    html = static.joinpath("index.html").read_text()
+    actions = html[html.index('<div class="top-actions">'):html.index("</header>")]
+    start = actions.index('<a id="settings-link"')
+    link = actions[start:actions.index("</a>", start)]
+    tag = link[:link.index(">") + 1]
+    assert 'href="#/settings"' in tag and re.search(r'title="Settings[^"]*"', tag)
+    assert "label" not in re.search(r'class="([^"]*)"', tag).group(1)
+    label = re.search(r'aria-label="([^"]*)"', tag)
+    assert label is None or label.group(1) == "Settings"
+    assert link.count("<svg") == 1 and len(re.findall(r'<svg [^>]*aria-hidden="true"', link)) == 1
+    assert 'class="i-gear"' in link
+    assert '<span class="visually-hidden">Settings</span>' in link
+    css = static.joinpath("app.css").read_text()
+    medias, base, rest = [], [], css
+    while "@media" in rest:
+        before, rest = rest.split("@media", 1)
+        base.append(before)
+        end = rest.index("\n}\n")
+        medias.append("@media" + rest[:end])
+        rest = rest[end:]
+    base = "".join(base) + rest
+    for media in medias:
+        assert ".i-gear" not in media and "#settings-link .label" not in media
+        for selector, body in re.findall(r"([^{}]*)\{([^}]*)\}", media):
+            if "settings-link" in selector:
+                assert "visually-hidden" not in selector and "display" not in body, selector
+    rule = re.search(r"^\.top-actions a#settings-link \{([^}]*)\}", base, re.M).group(1)
+    assert "width: 34px" in rule and "height: 34px" in rule and "padding: 0" in rule
+    phone = next(m for m in medias
+                 if m.startswith("@media (max-width: 600px), (max-width: 900px) and (max-height: 500px)"))
+    rule = re.search(r"a#settings-link \{([^}]*)\}", phone).group(1)
+    assert "width: 44px" in rule and "height: 44px" in rule
+    gear = re.search(r"^\.i-gear \{([^}]*)\}", base, re.M).group(1)
+    assert "display: none" not in gear
+
+
 def test_act_keeps_icon_button_children():
     from importlib import resources
     js = resources.files("software_factory").joinpath("static/app.js").read_text()

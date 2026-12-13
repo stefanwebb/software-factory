@@ -152,7 +152,7 @@ textarea {
 .bell.blocked { border-style: dashed; }
 .bell .i-bell, .bell.on .i-bell-off { display: none; }
 .bell.on .i-bell { display: block; }
-.i-gear { display: none; width: 16px; height: 16px; }  /* the Settings link's icon, on a phone only */
+.i-gear { display: block; width: 16px; height: 16px; fill: currentColor; }  /* the Settings link's icon */
 
 /* the top bar's icon buttons: one fixed size, whatever their state, so the bar doesn't shift */
 button.icon { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; }
@@ -227,6 +227,7 @@ body:not([data-view="board"]) .done-toggle { display: none; }
   white-space: nowrap;
 }
 .top-actions a.ghost:hover { border-color: var(--accent); }
+.top-actions a#settings-link { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; }
 
 /* ---- feedback: a list of report sections, Denials first ---- */
 .feedback { overflow-x: hidden; overflow-y: auto; }
@@ -701,6 +702,7 @@ table.usage tfoot td { font-weight: 650; border-bottom: none; }
   button.icon { width: 44px; height: 44px; }
   .brand { min-width: 44px; min-height: 44px; justify-content: center; }
   .top-actions a.ghost { display: inline-flex; align-items: center; min-height: 44px; }
+  .top-actions a#settings-link { width: 44px; height: 44px; }
   button:not(.pill), .repo-tab, .view-toggle a, .run, .settings label, .console-bar label, .board .back { min-height: 44px; }
   button.small { min-width: 44px; }
   /* links on a line of their own: a taller hit area, the line itself as high as before */
@@ -760,7 +762,7 @@ table.usage tfoot td { font-weight: 650; border-bottom: none; }
 @media (max-width: 600px) {
   /* the top bar on one row: the logo, two short stats, and icons */
   .topbar { flex-wrap: nowrap; gap: 4px; padding: calc(6px + var(--safe-t)) calc(10px + var(--safe-r)) 6px calc(10px + var(--safe-l)); }
-  .brand h1, #settings-link .label {  /* still named for screen readers, like .visually-hidden */
+  .brand h1 {  /* still named for screen readers, like .visually-hidden */
     position: absolute;
     width: 1px;
     height: 1px;
@@ -779,8 +781,6 @@ table.usage tfoot td { font-weight: 650; border-bottom: none; }
   .top-actions { flex: none; flex-wrap: nowrap; gap: 4px; margin-left: 0; }
   .conn { margin: 0; padding: 0 4px; }
   .conn::after, .conn.live::after { content: none; }
-  .top-actions a#settings-link { justify-content: center; width: 44px; height: 44px; padding: 0; }
-  #settings-link .i-gear { display: block; }
 
   /* the repositories on one row and the views on the next, each scrolling sideways */
   .subbar { flex-wrap: wrap; gap: 4px 8px; padding: 0 calc(12px + var(--safe-r)) 0 calc(12px + var(--safe-l)); }

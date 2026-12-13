@@ -121,7 +121,7 @@ Back button all return there. The logo always goes to the board.
   rejects jobs whose PR was closed without merging, and starts a round for new feedback you left on a waiting job's PR.
   The page does this by itself each time you open or reload it; the button does it again on demand. A refresh never
   starts a queued issue.
-- **Settings**: opens the machine's [Settings](#settings) (`#/settings`): its repositories and its server settings.
+- **Settings** (gear icon): opens the machine's [Settings](#settings) (`#/settings`): its repositories and its server settings.
 - **Run queue** (play icon): drains the queue, keeping `concurrency` jobs running until nothing is left to start. While
   the queue drains, the play icon turns into a slowly spinning arc (still, if your system asks for reduced motion).
 
@@ -501,7 +501,7 @@ counted, and a line below the table says how many.
 
 ## Settings
 
-**Settings** in the top bar opens a page (`#/settings`) for the machine rather
+**Settings** (the gear) in the top bar opens a page (`#/settings`) for the machine rather
 than one repository. The repository tabs stay where they are.
 
 - **Repositories** lists every repository on the machine's list with its path,
@@ -576,7 +576,7 @@ The page works on a phone, held upright or turned sideways. Nothing about what i
 layout does:
 
 - The top bar keeps to one row: the logo, the two stats that matter most (**slots** and **waiting**), the
-  connection dot, and icon buttons, with a gear for **Settings**.
+  connection dot, and the icon buttons.
 - The repositories take one row and the views the next. Each row scrolls sideways and keeps the current one in sight.
 - The board shows one column at a time, with the edge of the next one showing: swipe sideways to move between them.
 - The job view leaves out the list of other jobs and keeps only the back link. Its runs sit in a strip above a
