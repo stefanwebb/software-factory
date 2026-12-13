@@ -388,6 +388,17 @@ def test_settings_refuse_to_overwrite_a_broken_file(sandbox, machine_home):
     assert config.read_bytes() == before
 
 
+def test_settings_page_refuses_an_empty_port_before_sending():
+    js = STATIC.joinpath("app.js").read_text()
+    body = js[js.index("function saveSettings("):]
+    body = body[:min(i for i in (body.find("\nfunction ", 1), body.find("\n// ----")) if i != -1)]
+    # An empty or non-numeric port is refused on the page, before the change check and the host confirmation.
+    message = "Enter a port number from 1 to 65535."
+    assert message in body
+    assert body.index(message) < body.index("Nothing changed.") and body.index(message) < body.index("window.confirm(")
+    assert '$("set-port").focus()' in body
+
+
 def test_settings_and_repos_are_written_only_from_this_machine(sandbox, machine_home):
     config, listed = machine_home / "config.toml", machine_home / "repos.json"
     app = create_app(sandbox.factory())
@@ -569,6 +580,20 @@ def test_page_keeps_every_view_and_call_inside_a_repository():
     # The machine's Settings view is opened from the top bar, not from among one repository's views.
     top = index[index.index('<header class="topbar"'):index.index("</header>")]
     assert 'href="#/settings"' in top and "#/settings" not in bar
+
+
+def test_settings_selects_no_repository_tab():
+    js = STATIC.joinpath("app.js").read_text()
+    body = js[js.index("function renderRepos("):]
+    body = body[:body.index("\n}\n")]
+    # Settings is the machine's, so no tab is marked as the current page, on entry and on every hub re-render.
+    assert 'const selected = S.view === "settings" ? null : S.repo;' in body
+    assert 'name === selected ? " active" : ""' in body and '"aria-current": name === selected ? "page" : null' in body
+    assert "name === S.repo" not in body
+    route = js[js.index("function route("):]
+    settings = route[route.index('if (location.hash === "#/settings")'):]
+    settings = settings[:settings.index("return;")]
+    assert settings.index('S.view = document.body.dataset.view = "settings"') < settings.index("renderRepos();")
 
 
 def test_page_script_registers_the_worker_and_notifies():

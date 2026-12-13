@@ -7,6 +7,7 @@
     history   one entry per round-N/checks.md or merge-checks.md, newest first, with the kept JUnit
               report (checks-report.xml / merge-checks-report.xml) parsed when there is one
     summary   runs, pass rate, median duration and the jobs that failed most
+    reviews   per reviewer: reviews written, passed, asked for changes and invalid, sorted by name
 
 Pure functions over the config and the job folders: nothing here writes a file or changes a job.
 """
@@ -24,6 +25,7 @@ from .config import ConfigError, _check_patterns
 from .gate import REPORT_MAX_BYTES
 
 ROUND = re.compile(r"round-(\d+)")
+REVIEW = re.compile(r"review-(.+)\.md")
 EXIT = re.compile(r"^Exit (-?\d+) in (\d+)s", re.M)
 GATE_FILES = (("merge-checks", "merge"), ("checks", "build"))
 MOST_FAILED = 5
@@ -153,6 +155,16 @@ def _report(path: Path) -> dict | None:
         return {"unreadable": True}
 
 
+def parse_review(text: str) -> str | None:
+    """"PASS" or "CHANGES" from a review's VERDICT: first line; None for anything else."""
+    lines = text.splitlines()
+    first = lines[0].strip() if lines else ""
+    if not first.startswith("VERDICT:"):
+        return None
+    verdict = first[len("VERDICT:"):].strip()
+    return verdict if verdict in ("PASS", "CHANGES") else None
+
+
 def _stamp(mtime: float) -> str:
     return datetime.datetime.fromtimestamp(mtime, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -188,6 +200,33 @@ def gate_history(jobs: Iterable[dict], job_dir: Callable[[dict], Path]) -> list[
     return out
 
 
+def review_history(jobs: Iterable[dict], job_dir: Callable[[dict], Path]) -> list[dict]:
+    """Per reviewer, the verdicts of every round-N/review-<reviewer>.md in the jobs' folders, sorted by name."""
+    counts: dict[str, dict] = {}
+    for job in jobs:
+        try:
+            rounds = [d for d in job_dir(job).iterdir() if d.is_dir() and ROUND.fullmatch(d.name)]
+        except OSError:
+            continue
+        for d in rounds:
+            try:
+                files = [(m.group(1), p) for p in d.iterdir() if (m := REVIEW.fullmatch(p.name))]
+            except OSError:
+                continue
+            for reviewer, path in files:
+                try:
+                    if not path.is_file():
+                        continue
+                    verdict = parse_review(path.read_text(errors="replace"))
+                except OSError:
+                    continue
+                e = counts.setdefault(reviewer, {"reviewer": reviewer, "reviews": 0, "passed": 0, "changes": 0,
+                                                 "invalid": 0})
+                e["reviews"] += 1
+                e[{"PASS": "passed", "CHANGES": "changes"}.get(verdict, "invalid")] += 1
+    return sorted(counts.values(), key=lambda e: e["reviewer"])
+
+
 def summarise(history: list[dict]) -> dict:
     """Counts, pass rate, median duration and the jobs that failed most."""
     passed = sum(e["verdict"] == "PASS" for e in history)
@@ -208,6 +247,8 @@ def summarise(history: list[dict]) -> dict:
 
 def report(config: Any, jobs: Iterable[dict], job_dir: Callable[[dict], Path]) -> dict:
     """Everything the Tests view shows."""
+    jobs = list(jobs)
     history = gate_history(jobs, job_dir)
     return {"checks": checks_info(config), "paths": path_rules(config), "reviewers": reviewer_table(config),
-            "merge": merge_info(config), "history": history, "summary": summarise(history)}
+            "merge": merge_info(config), "history": history, "summary": summarise(history),
+            "reviews": review_history(jobs, job_dir)}
