@@ -9,11 +9,12 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import FAKE_BIN, TOKEN, settle, sh
+from conftest import CHECKS, FAKE_BIN, TOKEN, settle, sh
 from software_factory import cli, costs
 from software_factory import config as config_mod
 from software_factory.factory import Factory
 from software_factory.followups import BEGIN as EXISTING_BEGIN, END as EXISTING_END
+from software_factory.gate import gate as run_gate
 from software_factory.github import FOLLOW_UP_NOTE as GH_NOTE, MARKER, GitHub
 from software_factory.server import create_app
 from software_factory.store import Refused
@@ -207,6 +208,63 @@ async def test_gate_failure_goes_back_to_the_builder(sandbox):
     assert roles.count("reviewer-code") == 1  # no reviewer on a failing build
     second = [c for c in sandbox.calls() if c["role"] == "builder"][1]
     assert "the gate failed in round 1" in second["prompt"]
+    # checks_report is off by default: no report line and no report file.
+    for n in (1, 2):
+        assert "Test report" not in (f.job_dir(job) / f"round-{n}" / "checks.md").read_text()
+        assert not list((f.job_dir(job) / f"round-{n}").glob("*-report.xml"))
+
+
+REPORT_CHECKS = """#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p reports
+printf '<testsuite><testcase classname="t" name="a"><failure message="boom"/></testcase></testsuite>' \\
+  > reports/junit.xml
+test -f feature.txt
+! grep -q bad feature.txt
+"""
+REPORT_XML = b'<testsuite><testcase classname="t" name="a"><failure message="boom"/></testcase></testsuite>'
+
+
+async def test_gate_keeps_the_checks_report(sandbox):
+    sandbox.advance_base(".gitignore", "/factory/jobs/\n/factory/replays/\n/.worktrees/\n/reports/\n")
+    (sandbox.repo / "factory" / "checks.sh").write_text(REPORT_CHECKS)
+    sandbox.add_issue(3, "Feature that fails first")
+    sandbox.scenario(builder=[{"_action": "bad"}, {"_action": "commit"}])
+    f = sandbox.factory(checks_report="reports/junit.xml")
+    job = await f.run_issue(3)
+    await settle(f)
+
+    assert job["stage"] == "approved", job.get("error")
+    for n, verdict in ((1, "FAIL"), (2, "PASS")):
+        md = (f.job_dir(job) / f"round-{n}" / "checks.md").read_text()
+        assert md.startswith(f"GATE: {verdict}")
+        assert "- Test report: kept reports/junit.xml as checks-report.xml\n" in md
+        assert (f.job_dir(job) / f"round-{n}" / "checks-report.xml").read_bytes() == REPORT_XML
+
+
+async def test_merge_gate_keeps_the_report_and_a_later_run_removes_it(sandbox):
+    sandbox.advance_base(".gitignore", "/factory/jobs/\n/factory/replays/\n/.worktrees/\n/reports/\n")
+    sandbox.add_issue(10, "Merge with a report")
+    f = sandbox.factory(checks_report="reports/junit.xml")
+    job = await f.run_issue(10)
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+    assert "Test report: none kept: reports/junit.xml not found" in (
+        f.job_dir(job) / "round-1" / "checks.md").read_text()
+
+    (sandbox.repo / "factory" / "checks.sh").write_text(REPORT_CHECKS)
+    round_dir, args = f.round_dir(job), dict(merge=True, base_ref=f.base_ref(job), emit=lambda _: None)
+    assert await run_gate(f.config, job, round_dir, procs=set(), **args) == "PASS"
+    assert (round_dir / "merge-checks-report.xml").read_bytes() == REPORT_XML
+    assert "- Test report: kept reports/junit.xml as merge-checks-report.xml\n" in (
+        round_dir / "merge-checks.md").read_text()
+
+    # The next merge-gate run doesn't rewrite the report: the earlier copy goes.
+    (sandbox.repo / "factory" / "checks.sh").write_text(CHECKS)
+    assert await run_gate(f.config, job, round_dir, procs=set(), **args) == "PASS"
+    assert not (round_dir / "merge-checks-report.xml").exists()
+    assert "- Test report: none kept: reports/junit.xml wasn't written by this run\n" in (
+        round_dir / "merge-checks.md").read_text()
 
 
 async def test_denials_are_classified_and_aggregated(sandbox, capsys):

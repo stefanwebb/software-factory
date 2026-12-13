@@ -12,6 +12,9 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import math
+import os
+import stat
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -23,6 +26,69 @@ from .proc import terminate
 from .sandbox import Launch
 
 TAIL = 80
+REPORT_MAX_BYTES = 5 * 1024 * 1024
+
+
+def report_snapshot(path: Path) -> tuple | None:
+    """(inode, device, size, mtime_ns) of path itself (not a symlink's target), or None when it's absent."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    return st.st_ino, st.st_dev, st.st_size, st.st_mtime_ns
+
+
+def _read_report(worktree: Path, rel: str, before: tuple | None, start: float) -> tuple[bytes | None, str]:
+    """(bytes, "") for a fresh regular-file report inside the worktree, else (None, reason)."""
+    path = Path(worktree) / rel
+    root = os.path.realpath(worktree)
+    real = os.path.realpath(path)
+    if os.path.commonpath([root, real]) != root:
+        return None, f"{rel} is outside the worktree"
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None, f"{rel} not found"
+    if not stat.S_ISREG(st.st_mode):
+        return None, f"{rel} isn't a regular file"
+    if (st.st_ino, st.st_dev, st.st_size, st.st_mtime_ns) == before or st.st_mtime < math.floor(start):
+        return None, f"{rel} wasn't written by this run"
+    too_big = f"{rel} is larger than 5 MiB"
+    if st.st_size > REPORT_MAX_BYTES:
+        return None, too_big
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode) or (fst.st_ino, fst.st_dev) != (st.st_ino, st.st_dev):
+            return None, f"{rel} isn't a regular file"
+        chunks, size = [], 0
+        while size <= REPORT_MAX_BYTES and (chunk := os.read(fd, REPORT_MAX_BYTES + 1 - size)):
+            chunks.append(chunk)
+            size += len(chunk)
+    finally:
+        os.close(fd)
+    if size > REPORT_MAX_BYTES:
+        return None, too_big
+    return b"".join(chunks), ""
+
+
+def keep_report(worktree: Path, rel: str, dest: Path, before: tuple | None, start: float) -> str:
+    """Copy the checks' JUnit report to dest if this run wrote it, else remove dest; the summary bullet. Never raises.
+
+    The report comes from the branch's own tests, so it may be missing, stale, a symlink, a FIFO or huge.
+    """
+    try:
+        data, reason = _read_report(worktree, rel, before, start)
+        if data is not None:
+            dest.write_bytes(data)
+            return f"Test report: kept {rel} as {dest.name}"
+    except Exception as e:  # noqa: BLE001 - a bad report must never break the gate
+        reason = f"{rel} couldn't be read ({e})"
+    try:
+        dest.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return f"Test report: none kept: {reason}"
 
 
 async def protected_changes(config: Config, worktree: Path, base_ref: str) -> list[str]:
@@ -98,6 +164,7 @@ async def gate(config: Config, job: dict, round_dir: Path, *, merge: bool, base_
                emit: Callable[[str], None], procs: set, launch: Launch | None = None) -> str:
     """Write round-N/checks.md (or merge-checks.md) and return PASS or FAIL."""
     worktree = Path(job["worktree"])
+    report_rel = config.checks_report
     commit = await gitops.head(worktree)
     protected = await protected_changes(config, worktree, base_ref)
     for p in protected:
@@ -105,6 +172,8 @@ async def gate(config: Config, job: dict, round_dir: Path, *, merge: bool, base_
     forbidden = await forbidden_changes(config, worktree, base_ref)
     for p in forbidden:
         emit(f"factory: forbidden path changed: {p}")
+    if report_rel:
+        before, start = report_snapshot(worktree / report_rel), time.time()
     code, log, seconds = await run_checks(config, worktree, emit, procs, launch)
     verdict = "PASS" if code == 0 and not protected and not forbidden else "FAIL"
     name = "merge-checks" if merge else "checks"
@@ -117,6 +186,8 @@ async def gate(config: Config, job: dict, round_dir: Path, *, merge: bool, base_
         "Forbidden paths: " + (f"changed: {', '.join(forbidden)}" if forbidden else "none changed"),
         f"Commit {commit[:7]}" + (f", after syncing with origin/{job['base']}" if merge else ""),
     ]
+    if report_rel:
+        summary.append(keep_report(worktree, report_rel, round_dir / f"{name}-report.xml", before, start))
     (round_dir / f"{name}.md").write_text(
         f"GATE: {verdict}\nCOMMIT: {commit}\n\n## Summary\n" + "\n".join(f"- {s}" for s in summary)
         + "\n\n## Protected paths\n" + ("\n".join(f"- {p}" for p in protected) if protected else "None changed.")

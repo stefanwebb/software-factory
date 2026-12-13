@@ -10,7 +10,7 @@ import subprocess
 import tomllib
 from dataclasses import dataclass
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 FIXED_ROLES = ("intake", "spec-writer", "builder", "approver")
@@ -42,6 +42,18 @@ def check_escalate_paths(value: object) -> list[str]:
 def check_forbidden_paths(value: object) -> list[str]:
     """forbidden_paths is a list of fnmatch patterns (strings); [] turns it off."""
     return _check_patterns("forbidden_paths", value)
+
+
+def check_checks_report(value: object) -> str:
+    """checks_report is a path relative to the worktree, without `..` components; "" turns it off."""
+    if not isinstance(value, str):
+        raise ConfigError(f"checks_report must be a string, got {value!r}")
+    path = PurePosixPath(value)
+    if path.is_absolute():
+        raise ConfigError(f"checks_report must be relative to the worktree, got {value!r}")
+    if ".." in path.parts:
+        raise ConfigError(f"checks_report may not contain '..', got {value!r}")
+    return value
 
 
 def check_claude_extra_args(value: object) -> list[str]:
@@ -136,6 +148,10 @@ class Config:
     @property
     def forbidden_paths(self) -> list[str]:
         return check_forbidden_paths(self.data.get("forbidden_paths", []))
+
+    @property
+    def checks_report(self) -> str:
+        return check_checks_report(self.data.get("checks_report", ""))
 
     @property
     def claude_extra_args(self) -> list[str]:

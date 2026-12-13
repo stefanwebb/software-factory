@@ -19,8 +19,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import __version__, costs, denials, machine, roles, tailnet
-from .config import (MIN_WATCH_INTERVAL, Config, ConfigError, Paths, check_claude_extra_args, check_escalate_paths,
-                     check_forbidden_paths, check_watch_interval, find_repo, load)
+from .config import (MIN_WATCH_INTERVAL, Config, ConfigError, Paths, check_checks_report, check_claude_extra_args,
+                     check_escalate_paths, check_forbidden_paths, check_watch_interval, find_repo, load)
 from .roles import ROLES
 from .sandbox import Sandbox
 
@@ -408,6 +408,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         check("forbidden_paths", True, f"{len(patterns)} pattern(s)" if patterns else "off (empty list)")
     except ConfigError as e:
         check("forbidden_paths", False, str(e))
+    try:
+        report = check_checks_report(config.data.get("checks_report", ""))
+        check("checks_report", True, report or "off")
+    except ConfigError as e:
+        check("checks_report", False, str(e))
     try:
         extra = check_claude_extra_args(config["claude"].get("extra_args", []))
         check("[claude] extra_args", True, " ".join(extra) or "none")

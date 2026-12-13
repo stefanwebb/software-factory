@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from conftest import settle
 from software_factory import cli, costs, denials, github, roles, tailnet
 from software_factory.claude import AgentSpec, build_command, view
-from software_factory.config import ConfigError, check_claude_extra_args
+from software_factory.config import ConfigError, check_checks_report, check_claude_extra_args
 from software_factory.server import create_app
 from software_factory.store import TRANSITIONS, Refused, move
 
@@ -338,6 +338,26 @@ def test_extra_args_may_not_set_setting_sources():
     with pytest.raises(ConfigError, match="list of strings"):
         check_claude_extra_args("--effort low")
     assert check_claude_extra_args(["--effort", "low"]) == ["--effort", "low"]
+
+
+def test_checks_report_must_be_a_relative_path_inside_the_worktree(sandbox, capsys, monkeypatch):
+    for bad in ("/abs/x.xml", "../x.xml", "a/../../x.xml", 5):
+        with pytest.raises(ConfigError, match="checks_report"):
+            check_checks_report(bad)
+    assert [check_checks_report(v) for v in ("", "reports/junit.xml")] == ["", "reports/junit.xml"]
+    assert sandbox.factory().config.checks_report == ""
+
+    monkeypatch.setenv("FACTORY_SRT", "/nonexistent/srt")  # keep the sandbox self-test out of this
+    cli.main(["doctor", "--repo", str(sandbox.repo)])
+    assert "ok    checks_report: off" in capsys.readouterr().out
+    cfg = sandbox.repo / "factory" / "config.toml"
+    original = cfg.read_text()
+    cfg.write_text('checks_report = "reports/junit.xml"\n' + original)
+    cli.main(["doctor", "--repo", str(sandbox.repo)])
+    assert "ok    checks_report: reports/junit.xml" in capsys.readouterr().out
+    cfg.write_text('checks_report = "../x.xml"\n' + original)
+    assert cli.main(["doctor", "--repo", str(sandbox.repo)]) != 0
+    assert "FAIL  checks_report: checks_report may not contain '..', got '../x.xml'" in capsys.readouterr().out
 
 
 async def test_extra_args_setting_sources_stops_the_job_before_claude_runs(sandbox):

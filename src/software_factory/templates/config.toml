@@ -60,6 +60,15 @@ escalate_paths = [
 # Seconds before factory/checks.sh is killed.
 checks_timeout = 1800
 
+# A JUnit XML file that factory/checks.sh writes, as a path relative to the
+# job's worktree, e.g. "reports/junit.xml" for
+# `pytest --junitxml=reports/junit.xml`. After each gate run the factory keeps
+# a copy in the round folder and the Tests view lists the failing tests; it
+# never changes the verdict. Only a regular file (not a symlink) inside the
+# worktree, written during that run and at most 5 MiB, is kept. The path may
+# not be absolute or contain `..`. "" turns this off.
+checks_report = ""
+
 [labels]
 queue = "factory"
 needs_info = "factory:needs-info"
