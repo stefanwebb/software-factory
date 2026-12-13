@@ -272,6 +272,7 @@ function loadQueue(always) {
 // which it sends only while no page that notifies is connected.
 function needsYou(job) {
   if (stopped(job)) return "Stopped: resume to continue";
+  if (setAside(job)) return null;  // it waits for another job to merge, not for a person
   if (job.stage === "approved") return `Approved: PR #${job.pr} is ready to merge`;
   return { "needs-info": "Intake has a question for the author", "needs-human": "Needs your decision" }[job.stage] || null;
 }
@@ -320,6 +321,7 @@ function renderBell() {
 const COLUMNS = [
   { key: "queue", title: "Queue", empty: "No new issues." },
   { key: "running", title: "Running", empty: "Nothing running." },
+  { key: "merging", title: "Merging", empty: "Nothing merging." },
   { key: "waiting", title: "Waiting on you", empty: "Nothing needs you." },
   { key: "suggested", title: "Suggested next steps", empty: "No suggestions." },
   { key: "done", title: "Done", empty: "Nothing finished yet." },
@@ -328,9 +330,44 @@ const COLUMNS = [
 // A job that stopped with an error stays in its stage until someone resumes it.
 const stopped = (job) => !!job.error && RUNNING.includes(job.stage);
 
+// An approved job set aside until the job its issue depends on merges: it merges by itself after that one.
+const setAside = (job) => job.stage === "approved" && job.merge_after != null;
+
 function bucket(job) {
   if (job.stage === "merged" || job.stage === "rejected") return "done";
-  return WAITING.includes(job.stage) || stopped(job) ? "waiting" : "running";
+  if (stopped(job)) return "waiting";
+  if (job.stage === "merging" || setAside(job)) return "merging";
+  return WAITING.includes(job.stage) ? "waiting" : "running";
+}
+
+// The Merging column's order: the job whose turn it is, then the rest in line, then those without a place.
+function mergeOrder(a, b) {
+  const pa = typeof a.merge_position === "number" ? a.merge_position : Infinity;
+  const pb = typeof b.merge_position === "number" ? b.merge_position : Infinity;
+  return pa === pb ? a.id.localeCompare(b.id) : pa < pb ? -1 : 1;
+}
+
+function ordinal(n) {
+  const tens = n % 100;
+  const suffix = tens >= 11 && tens <= 13 ? "th" : { 1: "st", 2: "nd", 3: "rd" }[n % 10] || "th";
+  return `${n}${suffix}`;
+}
+
+// Where a job in the Merging column stands, in words; null for any other job.
+function mergeStatus(job) {
+  if (setAside(job)) return { tone: "idle", text: `Merges after #${job.merge_after}` };
+  if (job.stage !== "merging" || typeof job.merge_position !== "number") return null;
+  if (job.merge_position === 0) {
+    const phase = {
+      sync: `bringing in ${job.base}`,
+      checks: "waiting for the checks",
+      "fix-conflict": "the merger is fixing a conflict",
+      "fix-checks": "the merger is fixing a failing check",
+    }[job.merge_phase];
+    return { tone: "info", text: phase ? `Merging now · ${phase}` : "Merging now" };
+  }
+  if (job.merge_waits_for != null) return { tone: "idle", text: `Waits for #${job.merge_waits_for} to merge first` };
+  return { tone: "idle", text: `Waiting for its turn (${ordinal(job.merge_position + 1)})` };
 }
 
 function grouped() {
@@ -338,12 +375,13 @@ function grouped() {
   const taken = new Set(Object.values(S.jobs).map((job) => job.issue));
   const out = {
     queue: S.issues.filter((i) => !i.job && !taken.has(i.number)),
-    running: [], waiting: [], done: [], suggested: [], handled: [],
+    running: [], merging: [], waiting: [], done: [], suggested: [], handled: [],
   };
   for (const job of Object.values(S.jobs).sort((a, b) => a.id.localeCompare(b.id))) {
     out[bucket(job)].push(job);
     for (const f of job.follow_ups || []) out[f.status === "open" ? "suggested" : "handled"].push({ job, f });
   }
+  out.merging.sort(mergeOrder);
   out.done.sort((a, b) => (b.ended || "").localeCompare(a.ended || ""));
   const newest = (a, b) => (b.f.at || "").localeCompare(a.f.at || "") || a.job.id.localeCompare(b.job.id)
     || a.f.id.localeCompare(b.f.id);
@@ -392,6 +430,7 @@ function callToAction(job) {
     const note = (job.activity || []).findLast((a) => a.text.startsWith("needs a human: "));
     return { tone: "warn", text: "Needs your decision", why: note ? note.text.slice("needs a human: ".length) : null };
   }
+  if (setAside(job)) return null;  // the Merging column says when it merges
   if (job.stage === "approved") return { tone: "ok", text: `Approved · PR #${job.pr} is ready to merge` };
   if (job.stage === "cancelled") return { tone: "idle", text: `Cancelled during ${job.resume_stage || "a step"}` };
   return null;
@@ -428,7 +467,7 @@ function renderStats() {
 
 function jobCard(job) {
   const finished = bucket(job) === "done";
-  const need = callToAction(job);
+  const need = callToAction(job) || mergeStatus(job);
   const reviews = Object.entries(job.reviews || {});
   return h("div", {
       class: `card${S.selected === job.id ? " selected" : ""}${finished ? " finished" : ""}`,
@@ -451,8 +490,6 @@ function jobCard(job) {
       job.round ? h("span", {}, `round ${job.round}/${job.round_limit}`) : null,
       job.intake && job.intake.risk && !finished ? h("span", { class: "pill" }, `${job.intake.risk} risk`) : null,
       job.ci && !finished ? verdictPill("checks", job.ci) : null,
-      job.merge_position ? h("span", { class: "pill", title: "Approved jobs merge one at a time" },
-        `merge queue: ${job.merge_position}`) : null,
       finished ? null : reviews.map(([r, v]) => verdictPill(r, v)),
       h("span", { class: "spacer" }),
       h("span", {}, fmtUSD(job.totals.cost_usd)),
@@ -671,6 +708,7 @@ function renderKanban(groups) {
       groups.queue.some((i) => (i.blocked_by || []).length) ? "blocked issues wait their turn" : null]
       .filter(Boolean).join(" · "),
     running: `${Object.values(S.jobs).filter(holdsSlot).length}/${st.config.concurrency} slots`,
+    merging: "one PR merges at a time",
     done: groups.done.length ? fmtUSD(groups.done.reduce((a, j) => a + j.totals.cost_usd, 0)) : "",
   } : {};
   for (const c of COLUMNS) {
@@ -717,7 +755,7 @@ function renderRail(groups) {
         "aria-controls": "rail-groups", title: label, "aria-label": label, onclick: toggleRail }, open ? "«" : "»")),
     // Collapsed, the groups stay empty, so live updates build no cards.
     h("div", { id: "rail-groups", hidden: !open },
-      open ? [group("running"), group("waiting"), group("queue"), groups.done.length ? group("done") : null] : null));
+      open ? [group("running"), group("merging"), group("waiting"), group("queue"), groups.done.length ? group("done") : null] : null));
   board.scrollTop = scroll;
 }
 
