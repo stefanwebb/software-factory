@@ -1366,7 +1366,7 @@ def test_pipeline_lines_show_fallbacks(sandbox):
     assert lines["spec"][0] == "model: haiku"
     assert lines["reviewer-code"] == ["low: haiku → sonnet", "medium, high: sonnet"]
     assert lines["reviewer-ui"] == ["+ ui surface: haiku → sonnet"]
-    assert lines["merging"][-1] == "merger: haiku → sonnet, up to 2 fixes"
+    assert lines["merging"][-2:] == ["merger: haiku → sonnet", "up to 2 fixes"]
 
 
 def test_pipeline_endpoint_auto_merge_and_no_escalate_paths(sandbox):

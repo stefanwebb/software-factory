@@ -27,11 +27,15 @@ function pipelineLines(step) {
   }
   if (step.id === "merging") {
     const reruns = step.ci_reruns === 1 ? "once" : `${step.ci_reruns} times`;
+    const fixes = `up to ${step.fix_attempts} fix${step.fix_attempts === 1 ? "" : "es"}`;
+    // with fallbacks, the fixes go on their own line so the fallbacks aren't cut off at the box's width
+    const merger = step.fallback_models && step.fallback_models.length
+      ? [`merger: ${withFallbacks(step.model, step.fallback_models)}`, fixes] : [`merger: ${step.model}, ${fixes}`];
     return [`merge method: ${step.merge_method}`, "one PR at a time, base merged in",
       step.ci_required ? `waits for the PR's checks (${step.ci_timeout}s)` : "PR checks not required",
       // its own line: appended to the one above, it would be cut off at the box's width
       ...(step.ci_required && step.ci_reruns > 0 ? [`re-runs failed jobs ${reruns}`] : []),
-      step.fix_attempts ? `merger: ${withFallbacks(step.model, step.fallback_models)}, up to ${step.fix_attempts} fix${step.fix_attempts === 1 ? "" : "es"}` : "merger off"];
+      ...(step.fix_attempts ? merger : ["merger off"])];
   }
   const lines = [];
   if (step.model) lines.push(`model: ${withFallbacks(step.model, step.fallback_models)}`);

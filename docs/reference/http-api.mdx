@@ -128,16 +128,17 @@ loaded and changes nothing.
   `agent`, `reviewer`, `wait` or `end`), `stage` (the job stage, or
   `null` for `queue`), `label` and `group`, plus its settings: `model`,
   `fallback_models` (the models `[fallback_models]` gives the role, without
-  `model` itself; `[]` when there are none) and `role` for agents, `queue_label`, `label_name` for waiting states that have a
-  GitHub label, `depends` on `on-hold` (the text `Depends on #N`, which is what
-  holds its issue in the queue), and on
-  `build` the number of `protected_paths` and `forbidden_paths` patterns.
-  `approve` has `escalate_paths` (whether the list is non-empty). `merging` has
-  `merge_method`, `merge_attempts`, `ci_required`, `ci_timeout` (seconds),
-  `ci_reruns` (`[ci] reruns`: how many times failed Actions jobs are re-run on
-  one commit), `fix_attempts`, and the merger's `role`, `model` and `fallback_models`. A reviewer has
-  `by_risk` (risk levels grouped by model), `by_surface` and `off`; each `by_risk` and `by_surface` entry
-  has its `model` and `fallback_models`.
+  `model` itself; `[]` when there are none) and `role` for agents,
+  `queue_label`, `label_name` for waiting states that have a GitHub label,
+  `depends` on `on-hold` (the text `Depends on #N`, which is what holds its
+  issue in the queue), and on `build` the number of `protected_paths` and
+  `forbidden_paths` patterns. `approve` has `escalate_paths` (whether the list
+  is non-empty). `merging` has `merge_method`, `merge_attempts`,
+  `ci_required`, `ci_timeout` (seconds), `ci_reruns` (`[ci] reruns`: how many
+  times failed Actions jobs are re-run on one commit), `fix_attempts`, and the
+  merger's `role`, `model` and `fallback_models`. A reviewer has `by_risk`
+  (risk levels grouped by model), `by_surface` and `off`. Each `by_risk` and
+  `by_surface` entry has its `model` and `fallback_models`.
 - `groups`: `[{"id": "review", "label": "Reviewers", "stage": "review"}]`. The
   reviewers belong to it, and edges into or out of review use its id.
 - `edges`: `{"from", "to", "kind", "label"}`, where `kind` is `next` (forward),

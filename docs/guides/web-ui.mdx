@@ -302,7 +302,9 @@ coming back; its box reads `back in the queue` and `held by Depends on #N`.
   waiting state. The merging box shows the merge method, `one PR at a time,
   base merged in`, whether it waits for the PR's checks and for how long
   (`[ci] timeout`), and the merger's model with its number of fixes
-  (`merger: opus, up to 2 fixes`, or `merger off`).
+  (`merger: opus, up to 2 fixes`, or `merger off`). When the merger has
+  fallbacks, the fixes go on a line of their own (`merger: opus → sonnet`,
+  then `up to 2 fixes`), so the fallbacks fit in the box.
 - **Reviewers** sit together in one frame, one box each. A box lists the
   risk levels that run that reviewer, grouped by model (`low: haiku`,
   `medium, high: sonnet`), and the surfaces that add it (`+ ui surface: haiku`).
