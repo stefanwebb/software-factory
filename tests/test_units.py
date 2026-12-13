@@ -898,10 +898,33 @@ def test_top_bar_wraps_on_narrow_screens():
     assert "flex-wrap: wrap" in css[start:css.index("}", start)]
     start = css.index(".top-actions {")
     assert "flex-wrap: wrap" in css[start:css.index("}", start)]
-    start = css.index("@media (max-width: 900px)")
+    start = css.index("@media (max-width: 1100px)")
     media = css[start:css.index("\n}\n", start)]
     start = media.index(".top-actions {")
     assert "margin-left: auto" in media[start:media.index("}", start)]
+    start = css.index("@media (max-width: 600px) {")
+    media = css[start:css.index("\n}\n", start)]
+    start = media.index(".top-actions {")
+    assert "margin-left: 0" not in media[start:media.index("}", start)]
+
+
+def test_top_bar_has_no_slots_or_waiting_stats():
+    from importlib import resources
+    static = resources.files("software_factory").joinpath("static")
+    js = static.joinpath("app.js").read_text()
+    start = js.index("function renderStats(")
+    stats = js[start:js.index("\nfunction ", start)]
+    for gone in ("in use", "on you", "holdsSlot", '"waiting"'):
+        assert gone not in stats
+    assert '"tokens"' in stats and '"API-equivalent"' in stats and "st.auto && st.auto.on" in stats
+    assert stats.index('"tokens"') < stats.index('"API-equivalent"')
+    css = static.joinpath("app.css").read_text()
+    assert ".stat.attention" not in css and ".stat .long" not in css
+    assert not re.search(r"\.stats? [^{]*:(nth-|first-child|last-child)", css)
+    start = css.index("@media (max-width: 1300px)")
+    assert ".stats .stat.tokens { display: none; }" in css[start:css.index("\n}\n", start)]
+    start = css.index("@media (max-width: 1100px)")
+    assert ".stats { display: none; }" in css[start:css.index("\n}\n", start)]
 
 
 def test_server_serves_graph_js_before_app_js(sandbox):
