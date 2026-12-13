@@ -766,8 +766,9 @@ def test_app_js_has_suggested_column_without_inner_html():
     assert '{ key: "suggested", title: "Suggested next steps", empty: "No suggestions." }' in columns
     card = js[js.index("function suggestionCard("):]
     card = card[:card.index("\n}\n")]
-    assert "window.open" not in card and "innerHTML" not in card
-    assert "act(e.currentTarget, () => fileFollowUp(job, f))" in card
+    assert "innerHTML" not in card and "act(e.currentTarget, () => fileFollowUp(job, f))" in card
+    assert card.count("window.open") == 1  # Open issue only: File issue never opens a tab
+    assert 'onclick: () => window.open(f.new_issue_url, "_blank", "noopener") }, "Open issue")' in card
     file = js[js.index("const fileFollowUp = "):]
     assert file[:file.index(";")].rstrip().endswith('/file`))')
     handled = js[js.index("function handledSuggestions("):]
@@ -882,6 +883,27 @@ def test_follow_up_issue_body():
     assert len(huge) <= followups.MAX_BODY and "> word word" in huge
     assert huge.endswith(" …\n\n(Truncated to fit GitHub's limit. The full text is in "
                          "factory/jobs/007-x/follow-ups.md.)")
+
+
+def test_follow_up_issue_link():
+    from urllib.parse import parse_qs, urlsplit
+
+    from software_factory import followups
+    job = {"id": "007-x", "issue": 7, "issue_url": "https://github.com/acme/demo/issues/7", "pr": None,
+           "pr_url": None, "round": 1, "follow_ups": []}
+    followups.record(job, {"id": "03-builder"}, "builder",
+                     [{"title": "Long one", "body": "word " * 4000}, {"title": "Short one", "body": "Just this."}])
+    long_item, short_item = job["follow_ups"]
+
+    url = followups.issue_link(job, long_item, "build-me")
+    assert url.startswith("https://github.com/acme/demo/issues/new?") and len(url) <= followups.MAX_URL
+    q = parse_qs(urlsplit(url).query)
+    assert q["labels"] == ["build-me"] and q["title"] == ["Long one"]
+    assert q["body"][0].startswith(followups.FOLLOW_UP_MARKER + "\n") and "> word word" in q["body"][0]
+    assert q["body"][0].endswith("(Truncated to fit GitHub's link. The full text is in factory/jobs/007-x/follow-ups.md.)")
+
+    short = parse_qs(urlsplit(followups.issue_link(job, short_item, "factory")).query)["body"][0]
+    assert short == followups.issue_body(job, short_item) and short.endswith("> Just this.")
 
 
 async def test_recording_github_create_issue_runs_no_gh(tmp_path):

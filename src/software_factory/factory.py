@@ -126,11 +126,13 @@ class Factory:
                 self.store.save(job)
 
     def public(self, job: dict) -> dict:
+        queue = self.config.labels["queue"]
         return {**job, "active": job["id"] in self.tasks, "totals": costs.totals(job),
                 "merge_position": self._merge_position(job["id"]),
                 "merge_phase": self.merge_phase if job["id"] == self.merge_holder else None,
                 "merge_waits_for": self._merge_waits_for(job),
-                "follow_ups": [dict(f) for f in job.get("follow_ups") or []]}
+                "follow_ups": [{**f, "new_issue_url": followups.issue_link(job, f, queue)}
+                               for f in job.get("follow_ups") or []]}
 
     def snapshot(self) -> dict:
         jobs = sorted(self.store.jobs.values(), key=lambda j: j["id"])

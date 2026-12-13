@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi.testclient import TestClient
 
@@ -213,7 +214,8 @@ async def test_follow_ups_persist_and_old_jobs_load(sandbox):
     assert "### Add retries" in md and "### Cache the token" in md and "follow-ups.md" in f.files(job)
     assert f"open · builder · round 1 · run {job['follow_ups'][0]['run']}" in md
     keys = {"id", "title", "body", "role", "run", "round", "at", "status"}
-    assert set(json.loads(path.read_text())["follow_ups"][0]) == keys == set(f.public(job)["follow_ups"][0])
+    assert set(json.loads(path.read_text())["follow_ups"][0]) == keys
+    assert set(f.public(job)["follow_ups"][0]) == keys | {"new_issue_url"}  # computed, never stored
     assert sandbox.factory().store.get(job["id"])["follow_ups"] == job["follow_ups"]
 
     old = json.loads(path.read_text())
@@ -286,7 +288,7 @@ async def test_file_issue_creates_a_queued_issue_and_starts_its_job(sandbox):
         assert (f["status"], f["issue"], f["issue_url"]) == ("filed", n, url)
     assert f"issue #{n} {url}" in (g.job_dir(source) / "follow-ups.md").read_text()
     keys = {"id", "title", "body", "role", "run", "round", "at", "status", "issue", "issue_url", "filed_at"}
-    assert set(public["follow_ups"][0]) == keys == set(json.loads(on_disk)["follow_ups"][0])
+    assert set(public["follow_ups"][0]) == keys | {"new_issue_url"} and set(json.loads(on_disk)["follow_ups"][0]) == keys
     assert any(e["text"] == f"follow-up {fid} filed as issue #{n}" for e in source["activity"])
     assert not g.filing_waits
 
@@ -294,6 +296,11 @@ async def test_file_issue_creates_a_queued_issue_and_starts_its_job(sandbox):
 async def test_file_issue_uses_the_configured_queue_label(sandbox):
     f, job = await suggested(sandbox, "Log the gate time", body="First line\nsecond line")
     f.config.data["labels"]["queue"] = "build-me"
+    calls = len(sandbox.gh_calls())
+    q = parse_qs(urlsplit(f.public(job)["follow_ups"][0]["new_issue_url"]).query)  # Open issue's page
+    assert q["labels"] == ["build-me"] and q["title"] == ["Log the gate time"]
+    assert q["body"][0].startswith(FOLLOW_UP_MARKER) and "> First line\n> second line" in q["body"][0]
+    assert len(sandbox.gh_calls()) == calls and job["follow_ups"][0]["status"] == "open"
     await f.file_follow_up(job["id"], job["follow_ups"][0]["id"])
     await settle(f)
 
