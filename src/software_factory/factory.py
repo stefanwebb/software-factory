@@ -25,7 +25,7 @@ import time
 import uuid
 from collections import defaultdict
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from . import costs, deps, denials, followups, gitops, roles, verifications
 from .bus import Bus
@@ -1055,6 +1055,7 @@ class Factory:
         failing check goes to the merger agent, at most `[merge] fix_attempts` times, then to a human."""
         worktree, base = Path(job["worktree"]), job["base"]
         fixes = moved = 0
+        reruns: dict[str, int] = {}  # head commit -> how many times its failed checks were re-run
         while True:
             if (await self.gh.pr(job["pr"]))["state"] == "MERGED":
                 await self._mark_merged(job, "the PR was already merged")
@@ -1072,8 +1073,14 @@ class Factory:
                 before = await gitops.pushed_head(worktree, job["branch"])
                 await self._push(job)
                 head = await gitops.head(worktree)
-                checks = (await self._ci(job, head, new=head != before) if self.config.ci["required"]
-                          else {"verdict": "PASS"})
+                if self.config.ci["required"]:
+                    checks = await self._ci(job, head, new=head != before, rerun=self._rerun_slot(reruns, head))
+                    while checks["verdict"] == "FAIL" and checks["rerun"]:
+                        reruns[head] = reruns.get(head, 0) + 1
+                        checks = await self._ci(job, head, new=False, stale=checks["stale"],
+                                                rerun=self._rerun_slot(reruns, head))
+                else:
+                    checks = {"verdict": "PASS"}
                 if checks["verdict"] == "NONE":
                     self._escalate(job, (
                         f"PR #{job['pr']} has no checks: none was reported for {head[:7]} within "
@@ -1200,16 +1207,27 @@ class Factory:
             self.notice(f"{job['id']}: couldn't comment on PR #{job['pr']}: {e}")
         return True
 
-    async def _ci(self, job: dict, head: str, new: bool = True) -> dict:
+    def _rerun_slot(self, reruns: dict[str, int], head: str) -> tuple[int, int] | None:
+        """(n, limit) when a FAIL on `head` may be re-run for the n-th time (`[ci] reruns`), else None."""
+        limit = self.config.ci["reruns"]
+        return (reruns.get(head, 0) + 1, limit) if reruns.get(head, 0) < limit else None
+
+    async def _ci(self, job: dict, head: str, new: bool = True, stale: Iterable[tuple[str, str | None]] = (),
+                  rerun: tuple[int, int] | None = None) -> dict:
         """Wait for the PR's checks on `head`, and write what they said to round-N/ci-<k>.md.
 
-        Returns {verdict, file, log, failed, missing}: verdict is PASS, FAIL, NONE (no check appeared within
-        `[ci] none_after`) or TIMEOUT; `log` names the failed checks' output, when there is any.
+        Returns {verdict, file, log, failed, missing, rerun, stale}: verdict is PASS, FAIL, NONE (no check appeared
+        within `[ci] none_after`) or TIMEOUT; `log` names the failed checks' output, when there is any.
 
         Another app's check can report, and pass, before a workflow's own checks exist. So a pass counts only
         once every check named in `[ci] wait_for` has reported; without names, only `[ci] settle` seconds after
-        a `new` commit was pushed. `missing` lists the named checks that never reported."""
+        a `new` commit was pushed. `missing` lists the named checks that never reported.
+
+        With `rerun` = (n, limit), a FAIL whose failed checks are all GitHub Actions jobs has them re-run
+        (`rerun` is then True), and `stale` gives their (name, link) pairs. The wait after a re-run is given
+        those pairs: a failed check that still has one of them is the old result, so it counts as unfinished."""
         cfg = self.config.ci
+        stale = set(stale)
         run = self._new_run(job, "script", "ci", "ci", None)
         emit = self._log_writer(job, run)
         rd = self.round_dir(job)
@@ -1228,7 +1246,9 @@ class Factory:
                         if seen.get(c["name"]) != c["state"]:
                             seen[c["name"]] = c["state"]
                             emit({"type": "stdout", "text": f"{c['state']:8}{c['name']}"})
-                    state = checks_verdict(checks)
+                    fresh = [{**c, "state": "pending"} if c["state"] == "fail" and (c["name"], c.get("url")) in stale
+                             else c for c in checks]
+                    state = checks_verdict(fresh)
                     missing = [n for n in cfg["wait_for"] if n not in seen]
                     if (state == "FAIL" or (state == "PASS" and not missing and waited >= settle)
                             or (state == "NONE" and waited >= cfg["none_after"])):
@@ -1237,21 +1257,32 @@ class Factory:
                 if waited >= cfg["timeout"]:
                     break
                 await asyncio.sleep(cfg["poll"])
+            note = None
+            if (verdict == "TIMEOUT" and not missing and not any(c["state"] == "pending" for c in checks)
+                    and any(c["state"] == "fail" and (c["name"], c.get("url")) in stale for c in checks)):
+                verdict = "FAIL"
+                note = "The re-run's results didn't appear within `[ci] timeout`; the earlier failure stands."
+                emit({"type": "note", "text": note})
             failed = [c for c in checks if c["state"] == "fail"]
             log = None
             if failed:
                 log = f"ci-{k}-failed.log"
                 (rd / log).write_text(await self._failed_logs(failed))
             seconds = int(time.monotonic() - started)
+            line = f"checks {verdict} on {head[:7]}" + (f": {', '.join(c['name'] for c in failed)}" if failed else "")
+            section, rerun_pairs = None, []
+            if verdict == "FAIL" and rerun:
+                said, section, rerun_pairs = await self._rerun_failed(failed, *rerun)
+                line += "; " + said
+                emit({"type": "note", "text": line})
             (rd / f"ci-{k}.md").write_text(roles.ci_md(verdict, head, checks, seconds, log,
-                                                       missing if verdict == "TIMEOUT" else []))
+                                                       missing if verdict == "TIMEOUT" else [], section, note))
             job["ci"] = verdict
             run["status"], run["verdict"] = "ok", verdict
             emit({"type": "note", "text": f"CI: {verdict}"})
-            self.note(job, f"checks {verdict} on {head[:7]}"
-                           + (f": {', '.join(c['name'] for c in failed)}" if failed else ""))
+            self.note(job, line)
             return {"verdict": verdict, "file": f"ci-{k}.md", "log": log, "failed": [c["name"] for c in failed],
-                    "missing": missing}
+                    "missing": missing, "rerun": bool(rerun_pairs), "stale": rerun_pairs}
         except asyncio.CancelledError:
             run["status"] = "cancelled"
             raise
@@ -1262,6 +1293,30 @@ class Factory:
             run["ended"] = now()
             self.save(job)
             self.bus.publish({"type": "run", "job": job["id"], "run": run})
+
+    async def _rerun_failed(self, failed: list[dict], n: int, limit: int
+                            ) -> tuple[str, str, list[tuple[str, str | None]]]:
+        """Re-run the failed checks' Actions jobs, when every one of them is an Actions job. Returns what to add to
+        the activity line, the `## Re-run` section of ci-<k>.md, and the (name, link) pairs re-run (empty when
+        nothing was)."""
+        runs = []
+        for c in failed:
+            m = RUN_URL.search(c.get("url") or "")
+            if m is None:
+                said = f"not re-run: {c['name']} isn't a GitHub Actions job"
+                return said, f"The failed checks were {said}.", []
+            if m.group(1) not in runs:
+                runs.append(m.group(1))
+        for run_id in runs:
+            try:
+                await self.gh.rerun_failed(run_id)
+            except Exception as e:  # noqa: BLE001 - the failure goes to the merger as if there were no re-run
+                said = f"couldn't re-run the failed jobs: {redact(str(e), self.sandbox.secrets())}"
+                return said, f"The factory {said}", []
+        named = f"Actions run{'s' if len(runs) > 1 else ''} {', '.join(runs)}"
+        return (f"re-running the failed jobs ({n} of {limit})",
+                f"The failed jobs were re-run ({n} of {limit}): {named}. Their result is in the next ci file.",
+                [(c["name"], c.get("url")) for c in failed])
 
     async def _failed_logs(self, failed: list[dict]) -> str:
         """The end of each failed check's output, one Actions run read once however many of its jobs failed."""

@@ -35,6 +35,7 @@ poll = 0.02
 none_after = 0.2
 timeout = 10
 settle = 0
+reruns = 0
 
 [sandbox]
 enabled = true
@@ -127,8 +128,8 @@ class Sandbox:
         self.gh_state.write_text(json.dumps(state))
 
     def set_ci(self, mode: str | None = None, **fields) -> None:
-        """How the fake gh plays PR checks: `mode` is auto, pass, fail, none or status; `fields` are
-        ci_late, ci_pending, ci_stale, ci_base_moves or ci_log (see fake_bin/gh)."""
+        """How the fake gh plays PR checks: `mode` is auto, pass, fail, none, status or flaky; `fields` are
+        ci_late, ci_pending, ci_stale, ci_base_moves, ci_log, ci_rerun_stale or ci_rerun_error (see fake_bin/gh)."""
         state = self.gh()
         if mode is not None:
             state["ci"] = mode

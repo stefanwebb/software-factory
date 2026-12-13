@@ -245,8 +245,9 @@ def merge_fix_md(o: dict, problem: str) -> str:
 
 
 def ci_md(verdict: str, head: str, checks: list[dict], seconds: int, log: str | None,
-          missing: list[str] = ()) -> str:
-    """round-N/ci-<k>.md: what the pull request's checks said about one commit."""
+          missing: list[str] = (), rerun: str | None = None, note: str | None = None) -> str:
+    """round-N/ci-<k>.md: what the pull request's checks said about one commit. `rerun` is the `## Re-run`
+    section (what was done about failed jobs); `note` an extra summary line."""
     count = {state: sum(c["state"] == state for c in checks) for state in ("pass", "fail", "skip", "pending")}
     if verdict == "NONE":
         summary = f"No check was reported for {head[:7]} after {seconds}s"
@@ -254,13 +255,16 @@ def ci_md(verdict: str, head: str, checks: list[dict], seconds: int, log: str | 
         summary = (f"{len(checks)} check{'s' if len(checks) != 1 else ''} on {head[:7]} after {seconds}s: "
                    f"{count['pass']} passed, {count['fail']} failed, {count['skip']} skipped"
                    + (f", {count['pending']} unfinished" if count["pending"] else ""))
-    out = [f"CI: {verdict}", f"COMMIT: {head}", "", "## Summary", f"- {summary}", "", "## Checks",
+    out = [f"CI: {verdict}", f"COMMIT: {head}", "", "## Summary", f"- {summary}", *([f"- {note}"] if note else []),
+           "", "## Checks",
            "\n".join(f"- {c['state']}: `{c['name']}`" + (f" {c['url']}" if c.get("url") else "")
                      for c in sorted(checks, key=lambda c: (c["state"] != "fail", c["name"]))) or "None."]
     if missing:
         out += ["", "## Never reported", *(f"- `{name}`" for name in missing)]
     if log:
         out += ["", "## Failed output", f"The failed checks' output is in {log}, next to this file."]
+    if rerun:
+        out += ["", "## Re-run", rerun]
     return "\n".join(out) + "\n"
 
 
