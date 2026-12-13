@@ -1818,14 +1818,17 @@ function saveSettings(button) {
 
 // ---- live updates ------------------------------------------------------------------------
 
-// The server's list of repositories with each one's state: sent when the stream opens (so also
-// after every reconnect) and whenever the list changes.
 // While `factory serve --tailnet` isn't sharing the page: what Tailscale said (with its link to enable Serve), or
-// why its `tailscale serve` stopped. Nothing once it's shared, or without --tailnet.
+// why its `tailscale serve` stopped. Nothing once it's shared, or without --tailnet. Rebuilt only when it changes,
+// so a screen reader doesn't hear it again on every hub update.
 function showTailnet(status) {
   const el = $("tailnet");
-  el.hidden = !status || !["pending", "stopped"].includes(status.state);
-  if (el.hidden) return;
+  const shown = status && ["pending", "stopped"].includes(status.state) ? JSON.stringify(status) : "";
+  if (el.dataset.shown === shown) return;
+  el.dataset.shown = shown;
+  el.hidden = !shown;
+  if (!shown) return;
+  el.classList.toggle("pending", status.state === "pending");
   if (status.state === "stopped") {
     fill(el, `Not shared on your tailnet any more: tailscale serve stopped: ${status.reason}. `,
       "Start ", h("code", {}, "factory serve --tailnet"), " again to share this page.");
@@ -1839,6 +1842,8 @@ function showTailnet(status) {
     h("div", {}, "This page is shared by itself once Tailscale serves it."));
 }
 
+// The server's list of repositories with each one's state: sent when the stream opens (so also
+// after every reconnect) and whenever the list changes.
 function applyHub(hub) {
   const first = !S.booted;
   const repos = {};
