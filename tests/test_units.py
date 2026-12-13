@@ -1011,6 +1011,7 @@ def test_pipeline_endpoint_non_default_routing(sandbox):
     assert edges[("merging", "merged")]["label"] == "base merged in, checks pass, merged (squash)"
     assert edges[("merging", "needs-human")]["label"] == "still conflicting or failing after 2 merger fixes, or no checks"
     assert steps["merging"]["ci_required"] is True and steps["merging"]["fix_attempts"] == 2
+    assert steps["merging"]["ci_reruns"] == 0  # the sandbox's [ci] reruns
     assert any(e["label"] == "branch touches escalate_paths" for e in data["edges"])
     assert data["settings"] == {"queue_label": "factory", "max_rounds": 4, "auto_merge": False, "merge_method": "squash",
                                 "escalate_paths": True, "merge_attempts": 3, "ci_required": True, "fix_attempts": 2}
@@ -1027,6 +1028,7 @@ def test_pipeline_endpoint_auto_merge_and_no_escalate_paths(sandbox):
     assert not any("escalate_paths" in e["label"] for e in data["edges"])
     assert data["settings"]["escalate_paths"] is False and data["settings"]["auto_merge"] is True
     assert next(s for s in data["steps"] if s["id"] == "approve")["escalate_paths"] is False
+    assert next(s for s in data["steps"] if s["id"] == "merging")["ci_reruns"] == 1  # the default
 
 
 def test_pipeline_known_reviewers_include_custom_ones(sandbox):
@@ -1353,12 +1355,17 @@ def test_ci_workflow_runs_every_test_group():
 def test_ci_and_merge_settings_are_checked(sandbox):
     from software_factory.config import ConfigError
     cfg = sandbox.factory().config
-    assert cfg.ci == {"required": True, "poll": 0.02, "timeout": 10, "none_after": 0.2, "settle": 0, "wait_for": []}
+    assert cfg.ci == {"required": True, "poll": 0.02, "timeout": 10, "none_after": 0.2, "settle": 0, "wait_for": [],
+                      "reruns": 0}
+    assert sandbox.factory(ci={}).config.ci["reruns"] == 1
     assert cfg.merge_fix_attempts == 2 and cfg.model("merger") == "haiku"
     for bad in ({"required": "yes"}, {"poll": -1}, {"timeout": "soon"}, {"none_after": True}, {"settle": None},
                 {"wait_for": "CI / tests"}, {"wait_for": [""]}, {"wait_for": [1]}):
         with pytest.raises(ConfigError, match=r"\[ci\]"):
             sandbox.factory(ci=bad).config.ci
+    for bad in (-1, 1.5, True, "2"):
+        with pytest.raises(ConfigError, match=r"\[ci\] reruns"):
+            sandbox.factory(ci={"reruns": bad}).config.ci
     for bad in (-1, 1.5, True, "2"):
         with pytest.raises(ConfigError, match=r"\[merge\] fix_attempts"):
             sandbox.factory(merge={"fix_attempts": bad}).config.merge_fix_attempts

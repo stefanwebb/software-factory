@@ -68,7 +68,7 @@ def describe(config: Config) -> dict[str, Any]:
         steps.append(step("approved", "wait", "approved", "Approved", label_name=labels["approved"]))
     steps += [
         step("merging", "end", "merging", "Merging", merge_method=config["merge_method"],
-             merge_attempts=MERGE_ATTEMPTS, ci_required=ci["required"], ci_timeout=ci["timeout"],
+             merge_attempts=MERGE_ATTEMPTS, ci_required=ci["required"], ci_timeout=ci["timeout"], ci_reruns=ci["reruns"],
              fix_attempts=fixes, role="merger", model=config.model("merger")),
         step("merged", "end", "merged", "Merged"),
         step("needs-info", "wait", "needs-info", "Needs info", label_name=labels["needs_info"]),

@@ -39,7 +39,7 @@ straight away.
 | Verdict | Meaning | What the factory does |
 |---|---|---|
 | `PASS` | every check finished, none failed, and every check named in `wait_for` has reported | merges the PR (after one more look at the base, see below) |
-| `FAIL` | every check finished, at least one failed | starts the merger agent, up to `[merge] fix_attempts` times, then asks a human |
+| `FAIL` | every check finished, at least one failed | re-runs the failed GitHub Actions jobs on the same commit and waits again, up to `[ci] reruns` times (1); a failure that remains starts the merger agent, up to `[merge] fix_attempts` times, then asks a human |
 | `NONE` | no check appeared within `[ci] none_after` seconds | sends the job to `needs-human`: add a workflow, or set `[ci] required = false` |
 | `TIMEOUT` | after `[ci] timeout` seconds, checks are still unfinished or a check named in `wait_for` never reported | sends the job to `needs-human` |
 
@@ -247,6 +247,9 @@ wait_for = []
 # With no names in wait_for: seconds after the merge step pushes a new commit
 # before a pass counts, to give every check time to appear.
 settle = 30
+# When checks fail: how many times to re-run the failed Actions jobs on the
+# same commit before the failure goes to the merger; 0 turns this off.
+reruns = 1
 
 [merge]
 # How many times per merge the merger agent may fix a conflict or failing
@@ -259,7 +262,18 @@ the base in, pushes and merges the PR.
 
 ## When a check fails
 
-The factory saves what it saw and starts the **merger** agent in the job's
+The factory saves what it saw. If every failed check is a GitHub Actions job,
+it first re-runs the failed jobs on the same commit (`gh run rerun <id>
+--failed`) and waits for their result, up to `[ci] reruns` times per commit
+(1 by default). A flaky test, or a runner that lost its network, then passes
+on the re-run and the PR merges without a merger run. A re-run job gets a new
+link, so the old failure that GitHub can still show just after the re-run
+starts isn't taken for its result. If the re-run's result never appears
+within `[ci] timeout`, the earlier failure stands. When a failed check is a
+commit status from another service, or GitHub refuses the re-run, nothing is
+re-run.
+
+A failure that remains starts the **merger** agent in the job's
 worktree. The merger reads the failed output, fixes the cause and commits.
 The factory then checks the branch, pushes it and waits for the checks again.
 There is no new review and no new approval. After `fix_attempts` tries that
@@ -292,6 +306,17 @@ The first line is `CI: PASS`, `CI: FAIL`, `CI: NONE` or `CI: TIMEOUT`. An
 Actions job is named `<workflow> / <job>`; these are the names `[ci] wait_for`
 takes. On a `TIMEOUT`, a `## Never reported` section lists the checks named
 in `wait_for` that didn't show up on the commit.
+
+When the failed checks of a wait were re-run, its file ends with a
+`## Re-run` section, and the wait after the re-run writes the next `<k>`:
+
+```markdown round-2/ci-1.md
+## Re-run
+The failed jobs were re-run (1 of 1): Actions run 123. Their result is in the next ci file.
+```
+
+The section also says why nothing was re-run: a failed check that isn't a
+GitHub Actions job, or a re-run request that failed.
 
 On a failure, `round-<N>/ci-<k>-failed.log` holds the failed steps' output of
 each failed Actions run (what `gh run view --log-failed` prints), cut to its

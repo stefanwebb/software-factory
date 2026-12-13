@@ -12,6 +12,7 @@
   "pass" / "fail"   `tests` always passes / always fails
   "none"            no checks at all
   "status"          one commit status (not an Actions job) that fails, so there is no run log to read
+  "flaky"           `tests` fails on a head's first attempt and passes on every re-run
 Whatever `ci` is, `ci_late` (a number) makes that many looks at each new head show only another app's check, a
 skipped `Mintlify Deployment`, before the workflow's own checks exist; `ci_pending` (a number) then makes that
 many looks show `tests` still running,
@@ -19,6 +20,11 @@ and `ci_stale` (a number) makes that many looks report the previous head. `ci_ba
 commit (base-<n>.txt) on the base branch on `origin` at the first look at each new head, that many times: a
 base that moves while the checks run. `run view <id> --log-failed` prints `ci_log` (default: a line naming
 feature.txt).
+
+`run rerun <id> --failed` starts another attempt at the pushed head of the PR whose run (9000 + number) is <id>;
+with `ci_rerun_error` set it fails instead. In an attempt after the first, `tests` gets a new job link
+(job 2 + 100 * (attempt - 1)), and the first `ci_rerun_stale` looks still show the previous attempt's failed `tests`
+with its old link; then the attempt plays like a fresh one (`ci_pending` looks running, then the result).
 """
 import fcntl, json, os, subprocess, sys
 from datetime import datetime, timezone
@@ -103,9 +109,12 @@ def checks(pr):
     if mode == "status":
         return head, [{"__typename": "StatusContext", "context": "external/deploy-preview", "state": "FAILURE",
                        "targetUrl": "https://ci.example.com/build/7"}]
+    attempt = state.get("ci_attempts", {}).get(head, 1)
     if mode == "auto":
         text = subprocess.run(["git", "show", f"{head}:feature.txt"], capture_output=True, text=True)
         passed = text.returncode == 0 and "bad" not in text.stdout
+    elif mode == "flaky":
+        passed = attempt > 1
     else:
         passed = mode == "pass"
     run = 9000 + pr["number"]
@@ -113,10 +122,19 @@ def checks(pr):
         return {"__typename": "CheckRun", "name": name, "workflowName": "CI", "status": status,
                 "conclusion": conclusion, "detailsUrl": f"https://github.com/acme/demo/actions/runs/{run}/job/{n}"}
     extra = [other] if late else []
-    if looks[head] - state.get("ci_stale", 0) - late <= state.get("ci_pending", 0):
-        return head, [*extra, job("lint", 1, "COMPLETED", "SUCCESS"), job("tests", 2, "IN_PROGRESS", "")]
+    tests = 2 + 100 * (attempt - 1)
+    if attempt > 1:
+        n = state["ci_rerun_looks"][head] = state["ci_rerun_looks"].get(head, 0) + 1
+        if n <= state.get("ci_rerun_stale", 0):
+            return head, [*extra, job("lint", 1, "COMPLETED", "SUCCESS"),
+                          job("tests", tests - 100, "COMPLETED", "FAILURE")]
+        running = n - state.get("ci_rerun_stale", 0) <= state.get("ci_pending", 0)
+    else:
+        running = looks[head] - state.get("ci_stale", 0) - late <= state.get("ci_pending", 0)
+    if running:
+        return head, [*extra, job("lint", 1, "COMPLETED", "SUCCESS"), job("tests", tests, "IN_PROGRESS", "")]
     return head, [*extra, job("lint", 1, "COMPLETED", "SUCCESS"),
-                  job("tests", 2, "COMPLETED", "SUCCESS" if passed else "FAILURE")]
+                  job("tests", tests, "COMPLETED", "SUCCESS" if passed else "FAILURE")]
 
 group, cmd = args[0], args[1] if len(args) > 1 else None
 if group == "api" and cmd == "user":
@@ -175,6 +193,16 @@ elif group == "label":
     pass
 elif group == "run" and cmd == "view" and "--log-failed" in args:
     print(state.get("ci_log", "tests\tRun tests\tFAILED: feature.txt says bad"))
+elif group == "run" and cmd == "rerun" and args[3:] == ["--failed"]:
+    if state.get("ci_rerun_error"):
+        print("fake gh: run rerun failed: HTTP 403", file=sys.stderr)
+        sys.exit(1)
+    pr = [p for p in state["prs"].values() if str(9000 + p["number"]) == args[2]][0]
+    head = pushed(pr)
+    attempts = state.setdefault("ci_attempts", {})
+    attempts[head] = attempts.get(head, 1) + 1
+    state.setdefault("ci_rerun_looks", {})[head] = 0
+    save()
 elif group == "issue":
     if cmd == "list" and opt("--label") is None and opt("--state") == "all":
         if state.get("issue_list_fails"):
