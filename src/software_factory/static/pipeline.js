@@ -213,4 +213,10 @@ function pipelineLayout(steps, groups, edges) {
   };
 }
 
-if (typeof module === "object" && module.exports) module.exports = { pipelineLayout, pipelineLines };
+// An edge's accessible name, "<from> to <to>: <label>": each end is a step's label, else a group's, else its id.
+function pipelineEdgeName(edge, steps, groups) {
+  const name = (id) => (steps.find((s) => s.id === id) || groups.find((g) => g.id === id) || { label: id }).label;
+  return `${name(edge.from)} to ${name(edge.to)}: ${edge.label}`;
+}
+
+if (typeof module === "object" && module.exports) module.exports = { pipelineLayout, pipelineLines, pipelineEdgeName };
