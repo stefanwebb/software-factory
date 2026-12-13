@@ -25,7 +25,7 @@ const S = {
   actionKey: null,
   queueLoad: "idle",  // idle | loading | failed | ok: the last queue refresh from GitHub
   deps: { edges: [], cycles: [] },  // `requires` edges between issues, and the cycles left out of them
-  view: "board",  // a FRONT_VIEWS key, or job | denials | blank (no repository to show)
+  view: "board",  // a FRONT_VIEWS key, or job | blank (no repository to show)
   front: "board",  // the FRONT_VIEWS key last shown, where the job view's back link goes
   openSuggestions: new Set(),  // `jobId/id` of suggestion Details left open, and "handled" for the disclosure
   usagePeriod: "all",  // all | 7d | 30d: the Usage view's period, not kept across reloads
@@ -38,6 +38,7 @@ const FRONT_VIEWS = {
   board: { label: "Board", rest: "", back: "Back to the board" },
   graph: { label: "Graph", rest: "/graph", back: "Back to the graph" },
   usage: { label: "Usage", rest: "/usage", back: "Back to usage" },
+  feedback: { label: "Feedback", rest: "/feedback", back: "Back to the feedback view" },
 };
 const isFront = (view) => Object.hasOwn(FRONT_VIEWS, view);
 
@@ -212,7 +213,6 @@ function renderRepos() {
       r.error ? h("span", { class: "badge bad" }, "!") : null);
   }));
   $("home").href = here();
-  $("denials-link").href = here("/denials");
   document.querySelectorAll(".view-toggle a").forEach((a) => {
     a.href = here(FRONT_VIEWS[a.dataset.view].rest);
     if (a.dataset.view === S.front) a.setAttribute("aria-current", "page");
@@ -718,8 +718,8 @@ function renderGraph() {
 // ---- detail ----------------------------------------------------------------------
 
 // The address says what is showing: #/r/<repo> is that repository's board, #/r/<repo>/graph its
-// dependency graph, #/r/<repo>/usage its tokens, cost and time, #/r/<repo>/job/<id> one of its jobs,
-// and #/r/<repo>/denials every refused tool call in it.
+// dependency graph, #/r/<repo>/usage its tokens, cost and time, #/r/<repo>/feedback what its runs tell you
+// about the setup (the old #/r/<repo>/denials address goes there), and #/r/<repo>/job/<id> one of its jobs.
 function selectJob(id) {
   location.hash = id ? here(`/job/${encodeURIComponent(id)}`) : frontHash();
 }
@@ -731,7 +731,7 @@ const frontHash = () => here(frontRest());
 // The front view last chosen, so an address that names no view opens it again.
 const savedView = () => (isFront(recall("factory.view")) ? recall("factory.view") : "board");
 
-// The views an address names after the repository: every front view but the board, and denials.
+// The views an address names after the repository: every front view but the board, and the old denials.
 const NAMED_VIEWS = [...Object.keys(FRONT_VIEWS).filter((v) => FRONT_VIEWS[v].rest), "denials"].join("|");
 
 function route() {
@@ -739,7 +739,7 @@ function route() {
   let id = null;
   let view = null;
   const m = location.hash.match(new RegExp(`^#/r/([^/]+)(?:/(job)/([^/]+)|/(${NAMED_VIEWS}))?$`));
-  const old = location.hash.match(/^#\/(?:job\/([^/]+)|(graph|denials))$/);  // an address from before there were repositories
+  const old = location.hash.match(/^#\/(?:job\/([^/]+)|(graph|feedback|denials))$/);  // an address from before there were repositories
   try {
     if (m) {
       name = decodeURIComponent(m[1]);
@@ -753,6 +753,7 @@ function route() {
   if (id) view = "job";
   else if (m) view = m[4] || "board";
   else view = (old && old[2]) || savedView();  // no view in the address: the front view last chosen
+  if (view === "denials") view = "feedback";  // the old Denials page is now the Feedback view's first section
 
   if (S.booted && !S.repos[name]) {  // no repository in the address, or one that isn't on the list
     if (name) [id, view] = [null, savedView()];
@@ -763,8 +764,7 @@ function route() {
   if (S.booted) {
     const r = S.repos[name];
     if (!r || !r.state) [id, view] = [null, "blank"];
-    const rest = view === "job" ? `/job/${encodeURIComponent(id)}` : view === "denials" ? "/denials"
-      : isFront(view) ? FRONT_VIEWS[view].rest : "";
+    const rest = view === "job" ? `/job/${encodeURIComponent(id)}` : isFront(view) ? FRONT_VIEWS[view].rest : "";
     if (name && location.hash !== here(rest)) history.replaceState(null, "", here(rest));
   }
   S.view = document.body.dataset.view = view;
@@ -778,8 +778,8 @@ function route() {
     renderBlank();
     return;
   }
-  if (view === "denials") {
-    renderDenials();
+  if (view === "feedback") {
+    renderFeedback();
     return;
   }
   if (view === "usage") {
@@ -1123,40 +1123,67 @@ function renderActivity(job) {
     items.length ? null : h("div", { class: "fine" }, "Nothing yet.")));
 }
 
-// ---- denials ---------------------------------------------------------------------------
+// ---- feedback ---------------------------------------------------------------------------
 
 const DENIAL_TONE = { "deny-rule": "bad", allowlist: "warn", classifier: "info" };
 
-// Every job's refused tool calls, grouped by pattern; fetched each time the view opens.
-async function renderDenials() {
-  const el = $("denials");
-  fill(el, h("div", { class: "empty" }, "Loading…"));
-  let data;
-  try {
-    data = await api("GET", repoPath("/denials"));
-  } catch (e) {
-    fill(el, h("div", { class: "empty" }, `Couldn't load the denials: ${e.message}`));
-    return;
-  }
-  if (document.body.dataset.view !== "denials") return;
-  const short = (s) => (s.length > 200 ? `${s.slice(0, 200)}…` : s);
-  fill(el, h("div", { class: "pane" },
-    h("h2", {}, "Denials"),
-    h("p", { class: "fine" }, `Tool calls the agents were refused, across all jobs, grouped by pattern. `
-      + `Permission mode: ${data.mode}. Suggestions are lines you could add to factory/config.toml; `
-      + "the factory never changes it."),
-    data.patterns.length ? h("table", { class: "usage denials-table" },
-      h("thead", {}, h("tr", {}, ["count", "kind", "pattern", "jobs", "roles", "example", "suggestion"].map((c) =>
-        h("th", { class: c === "count" || c === "jobs" ? "n" : null }, c)))),
-      h("tbody", {}, data.patterns.map((g) => h("tr", {},
-        h("td", { class: "n" }, fmtN(g.count)),
-        h("td", {}, h("span", { class: `pill ${DENIAL_TONE[g.kind] || ""}` }, g.kind)),
-        h("td", {}, h("code", {}, g.pattern)),
-        h("td", { class: "n" }, fmtN(g.jobs)),
-        h("td", {}, g.roles.join(", ")),
-        h("td", { class: "example" }, h("code", { title: g.example }, short(g.example)),
-          g.example_job ? h("div", { class: "fine" }, h("a", { href: here(`/job/${encodeURIComponent(g.example_job)}`) }, g.example_job)) : null),
-        h("td", { class: "suggestion" }, g.suggestion || "—"))))) : h("div", { class: "empty" }, "No denials recorded.")));
+// The Feedback view's sections, in order: each loads its own data, and says when it has none or couldn't load it.
+const REPORTS = [
+  {
+    key: "denials",
+    title: "Denials",
+    load: () => api("GET", repoPath("/denials")),
+    error: "Couldn't load the denials",
+    isEmpty: (data) => !data.patterns.length,
+    empty: "No denials recorded.",
+    // Every job's refused tool calls, grouped by pattern.
+    render: (data) => {
+      const short = (s) => (s.length > 200 ? `${s.slice(0, 200)}…` : s);
+      return [
+        h("p", { class: "fine" }, `Tool calls the agents were refused, across all jobs, grouped by pattern. `
+          + `Permission mode: ${data.mode}. Suggestions are lines you could add to factory/config.toml; `
+          + "the factory never changes it."),
+        h("table", { class: "usage denials-table" },
+          h("thead", {}, h("tr", {}, ["count", "kind", "pattern", "jobs", "roles", "example", "suggestion"].map((c) =>
+            h("th", { class: c === "count" || c === "jobs" ? "n" : null }, c)))),
+          h("tbody", {}, data.patterns.map((g) => h("tr", {},
+            h("td", { class: "n" }, fmtN(g.count)),
+            h("td", {}, h("span", { class: `pill ${DENIAL_TONE[g.kind] || ""}` }, g.kind)),
+            h("td", {}, h("code", {}, g.pattern)),
+            h("td", { class: "n" }, fmtN(g.jobs)),
+            h("td", {}, g.roles.join(", ")),
+            h("td", { class: "example" }, h("code", { title: g.example }, short(g.example)),
+              g.example_job ? h("div", { class: "fine" }, h("a", { href: here(`/job/${encodeURIComponent(g.example_job)}`) }, g.example_job)) : null),
+            h("td", { class: "suggestion" }, g.suggestion || "—"))))),
+      ];
+    },
+  },
+];
+
+// What this repository's runs tell the operator about the setup. Each section is fetched afresh every time the
+// view opens, on its own: one that fails or is slow leaves the others alone.
+function renderFeedback() {
+  const repo = S.repo;
+  const bodies = {};
+  fill($("feedback"), h("div", { class: "pane" },
+    h("h2", {}, "Feedback"),
+    h("p", { class: "fine" }, "What this repository's runs tell you about how the factory is set up. "
+      + "This is the factory's feedback to you; the feedback you give a job is on that job's page."),
+    REPORTS.map((r) => h("section", { class: "report", id: `feedback-${r.key}` },
+      h("h3", {}, r.title),
+      bodies[r.key] = h("div", {}, h("div", { class: "empty" }, "Loading…"))))));
+  if (!S.booted) return;  // the list of repositories arrives first, and routes here again
+  const current = () => S.view === "feedback" && S.repo === repo;  // drop a load the page has moved on from
+  REPORTS.forEach(async (r) => {
+    let data;
+    try {
+      data = await r.load();
+    } catch (e) {
+      if (current()) fill(bodies[r.key], h("div", { class: "empty" }, `${r.error}: ${e.message}`));
+      return;
+    }
+    if (current()) fill(bodies[r.key], r.isEmpty(data) ? h("div", { class: "empty" }, r.empty) : r.render(data));
+  });
 }
 
 // ---- usage -------------------------------------------------------------------------------

@@ -155,14 +155,14 @@ textarea {
 .conn.live { color: var(--ok); }
 .conn.live::after { content: "live"; }
 
-/* ---- the views: board, graph, usage, job, denials, blank ---- */
-.kanban, .graph, .layout, .denials, .usage-view, .blank { flex: 1; min-height: 0; }
+/* ---- the views: board, graph, usage, feedback, job, blank ---- */
+.kanban, .graph, .layout, .usage-view, .feedback, .blank { flex: 1; min-height: 0; }
 body[data-view="board"] .layout, body[data-view="job"] .kanban { display: none; }
-body:not([data-view="denials"]) .denials, body[data-view="denials"] .kanban, body[data-view="denials"] .layout { display: none; }
+body:not([data-view="feedback"]) .feedback, body[data-view="feedback"] .kanban, body[data-view="feedback"] .layout { display: none; }
 body:not([data-view="graph"]) .graph, body[data-view="graph"] .kanban, body[data-view="graph"] .layout { display: none; }
 body:not([data-view="usage"]) .usage-view, body[data-view="usage"] .kanban, body[data-view="usage"] .layout { display: none; }
 body:not([data-view="blank"]) .blank, body[data-view="blank"] .kanban, body[data-view="blank"] .layout { display: none; }
-body[data-view="job"] .view-toggle, body[data-view="denials"] .view-toggle, body[data-view="blank"] .view-toggle { display: none; }
+body[data-view="job"] .view-toggle, body[data-view="blank"] .view-toggle { display: none; }
 body:not([data-view="board"]) .done-toggle { display: none; }
 .done-toggle { flex: none; }
 .done-toggle[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
@@ -189,10 +189,12 @@ body:not([data-view="board"]) .done-toggle { display: none; }
 }
 .top-actions a.ghost:hover { border-color: var(--accent); }
 
-/* ---- denials ---- */
-.denials { display: flex; flex-direction: column; overflow: hidden; }
-.denials h2 { font-size: 16px; }
-.denials .fine { margin: 6px 0 14px; }
+/* ---- feedback: a list of report sections, Denials first ---- */
+.feedback { overflow-x: hidden; overflow-y: auto; }
+.feedback h2 { font-size: 16px; }
+.feedback .report h3 { font-size: 14px; }
+.feedback .report + .report { margin-top: 24px; }
+.feedback .fine { margin: 6px 0 14px; }
 table.denials-table td { vertical-align: top; }
 table.denials-table td.example, table.denials-table td.suggestion { white-space: normal; }
 table.denials-table td.example code { word-break: break-all; }
