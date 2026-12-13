@@ -331,7 +331,13 @@ def cmd_serve(args: argparse.Namespace) -> int:
                 hub.set_tailnet({"state": "stopped", "reason": reason})
                 hub.announce(f"Not shared on your tailnet any more: tailscale serve stopped: {reason}", "error")
 
-            share.watch(on_shared, on_ended)
+            def on_refused(reason: str) -> None:
+                print(f"  tailnet: not shared: {reason}", flush=True)
+                app.state.tailnet_host = None
+                hub.set_tailnet({"state": "refused", "reason": reason})
+                hub.announce(f"Not shared on your tailnet: {reason}", "error")
+
+            share.watch(on_shared, on_ended, on_refused)
         app.state.flags = {"host": args.host, "port": args.port}  # the Settings view says what they override
         if args.open:
             webbrowser.open(url)

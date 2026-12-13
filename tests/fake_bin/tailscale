@@ -8,12 +8,13 @@ on the tailnet, with the link to enable it, and waits until `<log>.enable` exist
 A started `serve <port>` prints what Tailscale prints on success, writes the port to `<log>.serving` (so
 `serve status --json` lists it under `Foreground`, as a real foreground serve is) and runs until SIGTERM, then
 records ["stopped"]. If `<log>.exit` appears while it runs, it prints an error and exits with status 1.
+While `<log>.funnel` exists, that `Foreground` session also has Funnel turned on (`AllowFunnel`).
 """
 import json, os, signal, sys, time
 
 args, mode = sys.argv[1:], os.environ.get("FAKE_TAILSCALE", "")
 LOG = os.environ["FAKE_TAILSCALE_LOG"]
-SERVING, ENABLE, EXIT = f"{LOG}.serving", f"{LOG}.enable", f"{LOG}.exit"
+SERVING, ENABLE, EXIT, FUNNEL = f"{LOG}.serving", f"{LOG}.enable", f"{LOG}.exit", f"{LOG}.funnel"
 
 
 def log(entry):
@@ -49,7 +50,10 @@ elif args == ["serve", "status", "--json"]:
     elif os.path.exists(SERVING):
         port = open(SERVING).read().strip()
         web = {"mac.tail1234.ts.net:443": {"Handlers": {"/": {"Proxy": f"http://127.0.0.1:{port}"}}}}
-        print(json.dumps({"Foreground": {"fake-session": {"Web": web}}}))
+        session = {"Web": web}
+        if os.path.exists(FUNNEL):
+            session["AllowFunnel"] = {"mac.tail1234.ts.net:443": True}
+        print(json.dumps({"Foreground": {"fake-session": session}}))
     else:
         print("{}")
 elif len(args) == 2 and args[0] == "serve":

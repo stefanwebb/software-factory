@@ -559,8 +559,9 @@ It runs `tailscale serve <port>` while the server is up and prints the address,
   the `Host` check accepts exactly one extra name, this machine's tailnet name.
   Writes still have to come from the page's own origin.
 - It never uses `tailscale funnel`, and it refuses to share while Funnel is turned on on this machine (it prints
-  why). The server also refuses any request Tailscale marks as coming over Funnel, so the page stays off the public
-  internet.
+  why). It checks Funnel again when Tailscale first lists the port; if Funnel is on then, the server stops its
+  `tailscale serve`, prints `tailnet: not shared: <reason>` and says so in the page's banner. The server also refuses
+  any request Tailscale marks as coming over Funnel, so the page stays off the public internet.
 - It counts the page as shared only once `tailscale serve status` lists the port. Until then (for example, while
   Serve isn't enabled on your tailnet) it prints `tailnet: not shared yet:` and what Tailscale said, including the
   link to enable Serve, and answers only locally. The page says the same in a banner under the top bar, with the
