@@ -582,6 +582,20 @@ def test_page_keeps_every_view_and_call_inside_a_repository():
     assert 'href="#/settings"' in top and "#/settings" not in bar
 
 
+def test_settings_selects_no_repository_tab():
+    js = STATIC.joinpath("app.js").read_text()
+    body = js[js.index("function renderRepos("):]
+    body = body[:body.index("\n}\n")]
+    # Settings is the machine's, so no tab is marked as the current page, on entry and on every hub re-render.
+    assert 'const selected = S.view === "settings" ? null : S.repo;' in body
+    assert 'name === selected ? " active" : ""' in body and '"aria-current": name === selected ? "page" : null' in body
+    assert "name === S.repo" not in body
+    route = js[js.index("function route("):]
+    settings = route[route.index('if (location.hash === "#/settings")'):]
+    settings = settings[:settings.index("return;")]
+    assert settings.index('S.view = document.body.dataset.view = "settings"') < settings.index("renderRepos();")
+
+
 def test_page_script_registers_the_worker_and_notifies():
     js = STATIC.joinpath("app.js").read_text()
     assert 'navigator.serviceWorker.register("/sw.js")' in js
