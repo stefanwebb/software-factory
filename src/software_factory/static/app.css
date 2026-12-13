@@ -173,6 +173,8 @@ button.icon.busy svg { opacity: .5; }
 .tailnet.pending { background: var(--warn-bg); color: var(--warn); }  /* waiting on the operator, not a failure */
 .tailnet .said { margin: 2px 0 2px 12px; font: 12.5px var(--mono); }
 .tailnet a { color: inherit; text-decoration: underline; }
+.browser-warning { background: var(--warn-bg); color: var(--warn); overflow-wrap: anywhere; }  /* per repository */
+body[data-view="settings"] .browser-warning, body[data-view="blank"] .browser-warning { display: none; }
 .down code, .blank code { font: 12.5px var(--mono); padding: 1px 5px; border-radius: 5px; background: color-mix(in srgb, currentColor 12%, transparent); }
 
 /* no repositories yet, or one that couldn't be loaded */

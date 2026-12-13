@@ -2299,6 +2299,7 @@ def test_demo_server_script_explains_itself():
     script = Path(__file__).parent.parent / "scripts" / "demo_server.py"
     res = subprocess.run([sys.executable, str(script), "--help"], capture_output=True, text=True, timeout=60)
     assert res.returncode == 0 and "--port" in res.stdout and "--empty" in res.stdout
+    assert "--no-browser" in res.stdout
 
 
 def test_intake_may_wait_or_assume_and_asks_only_as_a_last_resort(sandbox):
