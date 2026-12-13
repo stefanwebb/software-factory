@@ -18,7 +18,7 @@ from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import __version__, costs, denials, machine, roles
+from . import __version__, costs, denials, machine, roles, tailnet
 from .config import (MIN_WATCH_INTERVAL, Config, ConfigError, Paths, check_claude_extra_args, check_escalate_paths,
                      check_forbidden_paths, check_watch_interval, find_repo, load)
 from .roles import ROLES
@@ -231,31 +231,53 @@ def cmd_serve(args: argparse.Namespace) -> int:
     if running_server(port):
         _local(port, "/api/repos/sync", post=True)
         print(f"The factory is already running on this machine:\n  {url}")
+        if args.tailnet:
+            print("  --tailnet doesn't change the running server; stop it and start it again with "
+                  "`factory serve --tailnet` to share it on your tailnet.")
         if args.open:
             webbrowser.open(url)
         return 0
 
-    listed = machine.repos()
-    print(f"Software factory\n  {url}")
-    if not listed:
-        print("  no repositories yet: run `factory init` or `factory add` in one")
-    for r in listed:
+    share, not_shared = None, None
+    if args.tailnet:
         try:
-            usable(r)
-            print(f"  serving {r.name} ({r.path})")
-        except ConfigError as e:
-            print(f"factory: {r.name} can't be served: {e}", file=sys.stderr)
-    if args.watch not in (None, "0"):
-        print("  watching every queue" + (f" every {args.watch}s" if args.watch else ""))
-    hub = Hub(watch=(lambda config: resolve_watch(args.watch, config)) if args.watch is not None else None,
-              url=url, notify=bool(settings["notify"]["native"]))
-    app = create_app(hub)
-    app.state.allow_remote = remote
-    if args.open:
-        webbrowser.open(url)
-    # An open page holds its event stream for as long as it likes; without a limit, stopping the server
-    # (Ctrl+C, or a restart to pick up an upgrade) would wait for every page and app window to close.
-    uvicorn.run(app, host=host, port=port, log_level="info", timeout_graceful_shutdown=3)
+            share = tailnet.start(port)
+        except tailnet.Unavailable as e:
+            not_shared = str(e)
+
+    try:
+        listed = machine.repos()
+        print(f"Software factory\n  {url}")
+        if share:
+            print(f"  https://{share.name}/ (on your tailnet)")
+            print("  warning: anyone your tailnet lets reach this machine can use this page; "
+                  "it has no login of its own")
+        elif not_shared:
+            print(f"  tailnet: not shared: {not_shared}")
+        if not listed:
+            print("  no repositories yet: run `factory init` or `factory add` in one")
+        for r in listed:
+            try:
+                usable(r)
+                print(f"  serving {r.name} ({r.path})")
+            except ConfigError as e:
+                print(f"factory: {r.name} can't be served: {e}", file=sys.stderr)
+        if args.watch not in (None, "0"):
+            print("  watching every queue" + (f" every {args.watch}s" if args.watch else ""))
+        hub = Hub(watch=(lambda config: resolve_watch(args.watch, config)) if args.watch is not None else None,
+                  url=url, notify=bool(settings["notify"]["native"]))
+        app = create_app(hub)
+        app.state.allow_remote = remote
+        app.state.tailnet_host = share.name if share else None
+        app.state.flags = {"host": args.host, "port": args.port}  # the Settings view says what they override
+        if args.open:
+            webbrowser.open(url)
+        # An open page holds its event stream for as long as it likes; without a limit, stopping the server
+        # (Ctrl+C, or a restart to pick up an upgrade) would wait for every page and app window to close.
+        uvicorn.run(app, host=host, port=port, log_level="info", timeout_graceful_shutdown=3)
+    finally:
+        if share:
+            share.stop()
     return 0
 
 
@@ -472,11 +494,14 @@ def main(argv: list[str] | None = None) -> int:
                        description="Starts the one server for this machine. It serves every repository on the "
                                    "machine's list (see `factory repos`). Run inside a repository that has a "
                                    "factory/ folder, it adds that repository to the list first. If the server is "
-                                   "already running it says so and exits.")
+                                   "already running it says so and exits. With --tailnet it also shares the UI on "
+                                   "this machine's Tailscale tailnet while it runs.")
     p.add_argument("--repo", help="a repository to put on the list before starting")
     p.add_argument("--host", help="default: [server] host in ~/.software-factory/config.toml, or 127.0.0.1")
     p.add_argument("--port", type=int, help="default: [server] port in ~/.software-factory/config.toml, or 8765")
     p.add_argument("--open", action="store_true", help="open the UI in a browser")
+    p.add_argument("--tailnet", action="store_true",
+                   help="also share the UI on this machine's Tailscale tailnet with `tailscale serve` (never funnel)")
     p.add_argument("--watch", nargs="?", const="", metavar="SECONDS",
                    help="check every repository's queue on a timer, overriding each one's [watch] interval "
                         "(bare: its own interval, or 60); 0 turns it off")

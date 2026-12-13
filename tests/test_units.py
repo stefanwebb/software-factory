@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import settle
-from software_factory import cli, costs, denials, github, roles
+from software_factory import cli, costs, denials, github, roles, tailnet
 from software_factory.claude import AgentSpec, build_command, view
 from software_factory.config import ConfigError, check_claude_extra_args
 from software_factory.server import create_app
@@ -415,6 +415,39 @@ def test_server_refuses_cross_origin_and_non_json(sandbox):
         assert client.get("/static/app.js").status_code == 200
 
 
+def test_server_allows_only_the_tailnet_name(sandbox):
+    app = create_app(sandbox.factory())
+    assert app.state.tailnet_host is None
+    name = "mac.tail1234.ts.net"
+    with TestClient(app, base_url="http://localhost:8765") as client:
+        assert client.get("/api/state", headers={"host": name}).status_code == 403
+        app.state.tailnet_host = name
+        assert client.get("/", headers={"host": name}).status_code == 200
+        assert client.get("/api/state", headers={"host": name}).status_code == 200
+        assert client.get("/api/state", headers={"host": "MAC.tail1234.ts.net"}).status_code == 200
+        assert client.post("/api/repos/repo/queue/refresh", json={},
+                           headers={"host": name, "origin": f"https://{name}"}).status_code == 200
+        assert client.post("/api/repos/repo/queue/refresh", json={},
+                           headers={"host": name, "origin": "https://evil.example"}).status_code == 403
+        assert client.get("/api/state", headers={"host": "evil.example"}).status_code == 403
+        assert client.get("/api/state", headers={"host": "other.tail1234.ts.net"}).status_code == 403
+        # Tailscale marks what comes in over Funnel (the public internet); that is never served.
+        assert client.get("/", headers={"host": name, "tailscale-funnel-request": "?1"}).status_code == 403
+
+
+def test_tailnet_reads_which_ports_are_already_served():
+    status = {"Web": {"mac.tail1234.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8765"},
+                                                               "/b": {"Proxy": "http://localhost:8001/"},
+                                                               "/c": {"Proxy": "http://10.0.0.5:8002"},
+                                                               "/d": {"Path": "/srv"}}}},
+              "TCP": {"443": {"HTTPS": True}, "8443": {"TCPForward": "127.0.0.1:8003"}, "9443": {"TCPForward": "8004"},
+                      "9444": {"TCPForward": "[::1]:8005"}}}
+    assert tailnet.served_ports(status) == {8765, 8001, 8003, 8004, 8005}
+    assert tailnet.served_ports({}) == set()
+    assert not tailnet.funnel_on(status) and not tailnet.funnel_on({"AllowFunnel": {"mac:443": False}})
+    assert tailnet.funnel_on({"AllowFunnel": {"mac:443": True}})
+
+
 def test_page_load_refresh_reads_queue_without_starting_jobs(sandbox):
     sandbox.add_issue(1, "Add a feature file")
     app = create_app(sandbox.factory())
@@ -463,6 +496,40 @@ def test_app_js_issue_card_shows_blocked_reason_as_text():
     body = js[start:js.index("\n}\n", start)]
     assert "issue.blocked" in body and 'h("div", { class: "why" }, issue.blocked)' in body
     assert "innerHTML" not in body
+
+
+def test_app_js_rail_collapsible():
+    from importlib import resources
+    static = resources.files("software_factory").joinpath("static")
+    js = static.joinpath("app.js").read_text()
+    css = static.joinpath("app.css").read_text()
+    assert 'recall("factory.rail")' in js and 'remember("factory.rail"' in js
+    start = js.index("function renderRail(")
+    body = js[start:js.index("\n}\n", start)]
+    assert "aria-expanded" in body and "aria-controls" in body and '"rail-groups"' in body
+    assert "innerHTML" not in body
+    assert "S.railOpen" in body
+    start = js.index("function toggleRail(")
+    toggle = js[start:js.index("\n}\n", start)]
+    assert "renderRail(" in toggle
+    for bad in ("buildDetail", "renderDetail", "closeRunStream", "renderBoard(", "route(", "location.hash"):
+        assert bad not in toggle, f"toggleRail calls {bad}"
+    assert ".rail-collapsed" in css
+    start = css.index("@media (max-width: 900px)")
+    assert "rail-collapsed" in css[start:css.index("\n}\n", start)]
+
+
+def test_top_bar_wraps_on_narrow_screens():
+    from importlib import resources
+    css = resources.files("software_factory").joinpath("static").joinpath("app.css").read_text()
+    start = css.index(".topbar {")
+    assert "flex-wrap: wrap" in css[start:css.index("}", start)]
+    start = css.index(".top-actions {")
+    assert "flex-wrap: wrap" in css[start:css.index("}", start)]
+    start = css.index("@media (max-width: 900px)")
+    media = css[start:css.index("\n}\n", start)]
+    start = media.index(".top-actions {")
+    assert "margin-left: auto" in media[start:media.index("}", start)]
 
 
 def test_server_serves_graph_js_before_app_js(sandbox):
@@ -532,7 +599,7 @@ def test_page_has_a_feedback_view():
     assert "Denials" not in actions[:actions.index("</div>")]
     toggle = html[html.index('<nav class="view-toggle"'):]
     toggle = toggle[:toggle.index("</nav>")]
-    assert re.findall(r'data-view="([a-z]+)"', toggle) == ["board", "graph", "pipeline", "usage", "feedback"]
+    assert re.findall(r'data-view="([a-z]+)"', toggle) == ["board", "graph", "pipeline", "usage", "tests", "feedback"]
     assert 'id="feedback"' in html and 'id="denials"' not in html
 
     js = static.joinpath("app.js").read_text()
@@ -1177,3 +1244,16 @@ def test_usage_endpoint(sandbox):
     assert recent["since"] and recent["total"]["runs"] == 11
     assert_usage_agrees(recent)
     assert bogus.status_code == 400 and "7d" in bogus.json()["error"]
+
+
+def test_startup_tolerates_run_without_status(sandbox):
+    bare = {"id": "01-intake", "agent": "intake", "kind": "agent"}
+    running = {"id": "02-spec-writer", "agent": "spec-writer", "kind": "agent", "status": "running"}
+    write_job(sandbox.repo, "001-mixed", [dict(bare), running])
+    path = write_job(sandbox.repo, "002-bare", [dict(bare)])
+    before = path.read_bytes()
+    f = sandbox.factory()  # runs startup()
+    runs = f.store.get("001-mixed")["runs"]
+    assert runs[0] == bare
+    assert runs[1]["status"] == "interrupted" and runs[1]["ended"]
+    assert path.read_bytes() == before

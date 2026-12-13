@@ -386,4 +386,18 @@ and the server-side notification covers the same case on the same machine.
   No agent loads project or local Claude Code settings (`--setting-sources
   user`), and the gate fails a branch that touches `forbidden_paths`.
 - The server binds to localhost, checks the `Host` header, and refuses writes
-  that aren't JSON or come from another origin.
+  that aren't JSON or come from another origin. The Settings view's writes
+  (`POST /api/repos`, `/api/repos/remove`, `/api/settings`) also need a loopback
+  `Host` and a loopback peer address, whatever `--host` allows: they decide
+  where the server listens and which folders agents run in, and once `--host`
+  opens the server up, a remote client can send any `Host` it likes.
+- `factory serve --tailnet` shares the page on the machine's Tailscale tailnet by running a foreground
+  `tailscale serve <port>` (never `funnel`, never `--bg`) as a child it stops on exit; a port already served is
+  left alone. The `Host` check then accepts exactly one more name, the machine's own tailnet name; the binding,
+  `allow_remote` and the `Origin` check don't change. Any Tailscale failure prints one line and serving carries on
+  locally. With Funnel turned on anywhere in `tailscale serve status` it refuses to share, and the server refuses
+  any request carrying Tailscale's `Tailscale-Funnel-Request` header, so the page never reaches the public internet.
+  `tailscale serve` is a proxy on this machine, so what comes from the tailnet arrives from a loopback address
+  with whatever `Host` its sender chose, and would pass for local. While the page is shared, the Settings view's
+  writes are therefore refused from everywhere, this machine included: `factory add`, `factory remove` and
+  `~/.software-factory/config.toml` still work.
