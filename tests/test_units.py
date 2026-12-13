@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -517,6 +518,43 @@ def test_app_js_board_hides_done_until_asked():
     assert 'body:not([data-view="board"]) .done-toggle' in css
     no_done = css[css.index(".kanban.no-done {"):]
     assert "repeat(4," in no_done[:no_done.index("}")]
+
+
+def test_page_has_a_feedback_view():
+    from importlib import resources
+    static = resources.files("software_factory").joinpath("static")
+    html = static.joinpath("index.html").read_text()
+    assert "denials-link" not in html
+    actions = html[html.index('<div class="top-actions">'):]
+    assert "Denials" not in actions[:actions.index("</div>")]
+    toggle = html[html.index('<nav class="view-toggle"'):]
+    toggle = toggle[:toggle.index("</nav>")]
+    assert re.findall(r'data-view="([a-z]+)"', toggle) == ["board", "graph", "feedback"]
+    assert 'id="feedback"' in html and 'id="denials"' not in html
+
+    js = static.joinpath("app.js").read_text()
+    views = js[js.index("const FRONT_VIEWS = ["):]
+    views = views[:views.index("];")]
+    assert '"feedback"' in views and '"/feedback"' in views
+    saved = js[js.index("const savedView ="):]
+    saved = saved[:saved.index("\n};\n")]
+    assert '=== "graph"' not in saved
+    route = js[js.index("function route("):]
+    route = route[:route.index("\n}\n")]
+    assert 'if (view === "denials") view = "feedback";' in route
+    reports = js[js.index("const REPORTS = ["):]
+    reports = reports[:reports.index("\n];\n")]
+    assert 'key: "denials"' in reports and "No denials recorded." in reports and "Couldn't load the denials" in reports
+    feedback = js[js.index("function renderFeedback("):]
+    feedback = feedback[:feedback.index("\n}\n")]
+    assert "\"What this repository's runs tell you about how the factory is set up. \"" in feedback
+    assert "\"This is the factory's feedback to you; the feedback you give a job is on that job's page.\"" in feedback
+    assert "${r.error}: ${e.message}" in feedback and 'S.view === "feedback" && S.repo === repo' in feedback
+    assert "innerHTML" not in feedback
+
+    css = static.joinpath("app.css").read_text()
+    assert 'data-view="denials"' not in css and 'data-view="feedback"] .view-toggle' not in css
+    assert 'body:not([data-view="feedback"]) .feedback' in css
 
 
 def test_follow_up_link_truncates():
