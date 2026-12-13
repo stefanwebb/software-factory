@@ -15,7 +15,10 @@ from `factory repos`.
   Requests that change anything must send `Content-Type: application/json`, and
   must come from the page's own origin or send no `Origin` header. Other
   requests get `415` or `403`. The `Host` header must be a loopback name unless
-  the server was started with a non-loopback `--host`.
+  the server was started with a non-loopback `--host`. `POST /api/repos`,
+  `POST /api/repos/remove` and `POST /api/settings` also need a loopback `Host`
+  and a loopback peer address, whatever `--host` says; otherwise they return
+  `403` with `{"error": "Settings can only be changed from the computer the factory server runs on."}`.
 </Warning>
 
 ```bash
@@ -33,6 +36,7 @@ curl -s http://localhost:8765/api/repos/my-app/jobs/001-add-a-power-operation | 
 |---|---|---|
 | `GET` | `/api/ping` | `{"app": "software-factory", "version": "…"}`: is this a factory server |
 | `GET` | `/api/state` | The machine: `{"repos": [{"name", "path", "error", "state"}]}`. `state` is that repository's state (the next row), or `null` with the reason in `error` when it couldn't be loaded |
+| `GET` | `/api/settings` | The machine's settings: `{"settings": {"server": {"host", "port"}, "notify": {"native"}}, "home", "token_saved", "writable"}`. Each setting is `{"value", "default", "flag"}`, where `flag` is the `factory serve --host`/`--port` value overriding it, or `null`. `token_saved` says whether `oauth-token` is in the machine folder (the token is never sent); `writable` whether this request may change settings |
 | `GET` | `/api/repos/{repo}/state` | Every job (with `active` and `totals`), the queue, config summary (including `watch`, the watch interval in seconds or `0`), whether the queue is draining, total spend |
 | `GET` | `/api/repos/{repo}/jobs/{id}` | One job, plus `files`, the Markdown and log files it wrote |
 | `GET` | `/api/repos/{repo}/jobs/{id}/files/{path}` | One of those files, as plain text |
@@ -181,6 +185,9 @@ equal the sum of the jobs' `totals` in `/state`. Like the denials, this reads
 | Method | Path | Body | Does |
 |---|---|---|---|
 | `POST` | `/api/repos/sync` | `{}` | Re-read the machine's list of repositories: load what was added (or fixed), drop what was removed |
+| `POST` | `/api/repos` | `{"path": "/abs/path"}` | Local only. Put the repository at that absolute path on the list, as `factory add` does. Returns the `/api/state` snapshot plus `name` and `added` (`false` if it was already listed) |
+| `POST` | `/api/repos/remove` | `{"name": "…"}` | Local only. Take the repository with that name (not a path) off the list; its folder is untouched. Returns the snapshot plus `name`. One with jobs still running stays, with an `error` saying so, until they finish |
+| `POST` | `/api/settings` | Any of `{"host": "…", "port": 8765, "native": true}` | Local only. Check every value, then rewrite `config.toml` (comments aren't kept). `native` takes effect at once, `host` and `port` at the next `factory serve`. Returns what `GET /api/settings` returns |
 | `POST` | `/api/repos/{repo}/queue/refresh` | `{}` | Re-read open `factory` issues, detect PRs merged or closed on GitHub, take your PR feedback |
 | `POST` | `/api/repos/{repo}/queue/run` | `{}` | Drain the queue up to `concurrency`, skipping issues with a non-empty `blocked_by` |
 | `POST` | `/api/repos/{repo}/issues/{n}/run` | `{}` | Start (or resume) the job for issue `n`, even if it is blocked |
@@ -199,7 +206,8 @@ most 8000 characters long. It is computed on each response and never stored.
 An unknown follow-up id or status is refused like any other action. A refused action, such as an illegal stage
 move, a job that's already running or an empty answer, returns `409` with
 `{"error": "…"}`. So does any request for a repository that is on the list but
-couldn't be loaded. A name that isn't on the list returns `404`.
+couldn't be loaded. A name that isn't on the list returns `404`. A bad path or
+setting for the machine's routes returns `409`, and nothing is written.
 
 ## Live events
 

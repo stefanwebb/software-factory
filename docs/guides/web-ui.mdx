@@ -112,6 +112,7 @@ Back button all return there. The logo always goes to the board.
   rejects jobs whose PR was closed without merging, and starts a round for new feedback you left on a waiting job's PR.
   The page does this by itself each time you open or reload it; the button does it again on demand. A refresh never
   starts a queued issue.
+- **Settings**: opens the machine's [Settings](#settings) (`#/settings`): its repositories and its server settings.
 - **Run queue**: drains the queue, keeping `concurrency` jobs running until nothing is left to start.
 
 The bar under the top bar holds the
@@ -269,8 +270,13 @@ opens `checks.md` and `checks.log` in a new tab.
 
 ## Job view
 
-A side list on the left shows every job in the same four groups, so you can
-move between jobs without going back to the board.
+The side list of other jobs is collapsed by default, so the job gets the full
+width: a slim strip on the left holds the back link and a `»` button. Click
+the button to expand the list to every job in the same four groups, so you
+can move between jobs without going back to the board; `«` hides it again.
+Expanding or collapsing leaves the open job and its live console alone. The
+choice is remembered in this browser for every repository. On narrow windows
+the strip sits above the detail.
 
 The header shows the title, a stage pill, the job id, links to the issue and
 the PR, and the branch, then the same progress strip as the card with each
@@ -333,6 +339,31 @@ yourself if you agree with it. See
 [Seeing denials](/security/permissions#seeing-denials) for what the kinds and
 suggestions mean. The logo returns to the board.
 
+## Settings
+
+**Settings** in the top bar opens a page (`#/settings`) for the machine rather
+than one repository. The repository tabs stay where they are.
+
+- **Repositories** lists every repository on the machine's list with its path,
+  and either "loaded" or why it couldn't be loaded. Type a repository's full
+  path and press **Add** to put it on the list, as `factory add` does; its tab
+  appears straight away, in every open page. **Remove** takes one off the list
+  after you confirm, as `factory remove` does; its `factory/` folder and jobs
+  are untouched. A repository with jobs still running stays until they finish.
+- **Server and notifications** shows `host`, `port` and `native` from the
+  [machine's settings](/reference/configuration#the-machines-settings), each
+  with its default, and says when a `factory serve --host` or `--port` flag
+  overrides one. It also shows where the machine folder is and whether a login
+  token is saved there (never the token). **Save** writes only what you
+  changed. `native` takes effect at once; `host` and `port` take effect the
+  next time `factory serve` starts, and an installed app and its notification
+  permission belong to the old address. Saving rewrites `config.toml` without
+  its comments. A host other than `localhost`, `127.0.0.1` or `::1` asks you
+  to confirm first: the page has no login.
+
+Only a page on the computer the server runs on can change anything here. Opened
+from anywhere else, the page is read-only and says so.
+
 ## Notifications
 
 The page tells you when a job starts to need you: intake has a question, the
@@ -383,6 +414,9 @@ machine can use it. Requests that change anything must be JSON and come from
 the page's own origin, so another website open in your browser can't drive the
 factory. To serve on another interface, pass `--host` (or set
 `[server] host` in the [machine's settings](/reference/configuration#the-machines-settings)).
-Only do that on a network you trust: the UI has no login. Installing the app
+Only do that on a network you trust: the UI has no login. Even then, the
+[Settings](#settings) page's changes (the list of repositories and the server's
+settings) are accepted only from this computer, judged by both the `Host`
+header and the address the request comes from. Installing the app
 and its notifications need a secure origin, which `localhost` is and a plain
 `http://` address on another interface is not.
