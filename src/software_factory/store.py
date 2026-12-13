@@ -128,6 +128,7 @@ def blank_job(config: Config, job_id: str, number: int, issue_fields: dict, bran
         "body_edited_at": None,  # the issue body's latest edit at that point
         "runs": [],
         "follow_ups": [],  # what agents suggested doing next (see followups.py)
+        "actions": [],  # who ran, answered, merged… the job: {"action", "by" (a Tailscale login or None), "at"}
         "requests": [],  # each move to needs-info or needs-human, by step and cause (see input_requests.py)
         "error": None,
         "started": now(),

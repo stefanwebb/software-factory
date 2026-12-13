@@ -189,10 +189,15 @@ Be clear-eyed about what isn't covered:
   serves the raw file, token included. Keep that in mind before serving on a
   non-local `--host` or sharing with `--tailnet`.
 - **`--tailnet` shares the page with everyone your tailnet lets reach this
-  machine.** The page has no login of its own, so anyone your tailnet's access
-  rules let through can run, merge and reject jobs, and read the raw run logs
-  (which can hold the agents' login token) through the job's file route. Check
-  who your tailnet's access rules let reach this machine before you use it.
+  machine, unless `[server] tailnet_users` lists who may use it.** The page has
+  no login of its own. Without the list, anyone your tailnet's access rules let
+  through can run, merge and reject jobs, and read the raw run logs (which can
+  hold the agents' login token) through the job's file route. With it, other
+  Tailscale logins get a 403 on every path, but a request with no
+  `Tailscale-User-Login` header is still let through: this computer, and tagged
+  tailnet devices, which have no user login. Any program on this computer can
+  also send any login. Check who your tailnet's access rules let reach this
+  machine before you use it.
 - **The builder and the merger can rewrite local git refs** other than their
   branch's, since they write the shared git object and ref store. Only the job
   branch is ever pushed.
