@@ -139,16 +139,28 @@ S.railOpen = recall("factory.rail") === "open";  // whether the job view's side 
 S.showDone = recall("factory.done") === "shown";  // whether the board shows its Done column; hidden until asked for
 
 async function act(button, fn) {
+  // Icon buttons keep their SVGs and show they're busy; text buttons show "…" instead of their label.
+  const icon = button.classList.contains("icon");
   const label = button.textContent;
   button.disabled = true;
-  button.textContent = "…";
+  if (icon) {
+    button.classList.add("busy");
+    button.setAttribute("aria-busy", "true");
+  } else {
+    button.textContent = "…";
+  }
   try {
     await fn();
   } catch (e) {
     toast(e.message);
   } finally {
     button.disabled = false;
-    button.textContent = label;
+    if (icon) {
+      button.classList.remove("busy");
+      button.removeAttribute("aria-busy");
+    } else {
+      button.textContent = label;
+    }
   }
 }
 
@@ -287,12 +299,14 @@ function renderBell() {
   bell.disabled = state === "blocked";
   bell.classList.toggle("on", state === "on");
   bell.setAttribute("aria-pressed", String(state === "on"));
-  $("bell-text").textContent = { on: "Notifying", off: "Notify me", blocked: "Notifications blocked" }[state];
-  bell.title = {
-    on: "This page tells you when a job needs you. Click to turn that off.",
-    off: "Get a desktop notification when a job needs you, while this page is open.",
-    blocked: "Your browser is blocking notifications from this page; allow them in its site settings.",
+  bell.classList.toggle("blocked", state === "blocked");
+  const label = {
+    on: "Notifications on: click to turn off",
+    off: "Notifications off: click to turn on",
+    blocked: "Notifications blocked by the browser",
   }[state];
+  bell.setAttribute("aria-label", label);
+  bell.title = label;
 }
 
 // ---- board ---------------------------------------------------------------------
@@ -399,7 +413,10 @@ function renderStats() {
       : null,
   );
   const btn = $("run-queue");
-  btn.textContent = st.draining ? "Draining queue…" : "Run queue";
+  btn.classList.toggle("draining", !!st.draining);
+  const label = st.draining ? "Draining the queue" : "Run queue";
+  btn.setAttribute("aria-label", label);
+  btn.title = label;
 }
 
 function jobCard(job) {
