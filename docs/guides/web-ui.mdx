@@ -45,7 +45,7 @@ flowchart LR
     end
     subgraph sub["Under it"]
         repos["Repositories"]
-        toggle["Board · Graph · Usage · Feedback tabs"]
+        toggle["Board · Graph · Usage · Tests · Feedback tabs"]
         showdone["Show done (N)"]
     end
     subgraph board["Board (front page)"]
@@ -63,6 +63,10 @@ flowchart LR
     subgraph usageview["Usage (…/usage)"]
         breakdowns["Tokens, cost and time<br/>by step · model · round · job"]
     end
+    subgraph testsview["Tests (…/tests)"]
+        setup["What is set up<br/>checks · path rules · reviewers · after approval"]
+        gone["How it has gone<br/>summary · every gate run"]
+    end
     subgraph feedbackview["Feedback (…/feedback)"]
         dens["Denials"]
     end
@@ -71,28 +75,31 @@ flowchart LR
         head["Title · stage · issue / PR / branch<br/>progress · KPIs · banner · actions"]
         tabs["Live · Files · Usage · Activity"]
     end
-    board <-->|"Board · Graph · Usage · Feedback tabs"| graphview
+    board <-->|"Board · Graph · Usage · Tests · Feedback tabs"| graphview
     board <-->|tabs| usageview
+    board <-->|tabs| testsview
     board <-->|tabs| feedbackview
     board -->|click a card| detail
     graphview -->|click a node| detail
     usageview -->|click a job| detail
+    testsview -->|click a job| detail
     feedbackview -->|example job link| detail
-    detail -->|"← Board / ← Graph / ← Usage / ← Feedback, Esc or Back"| board
+    detail -->|"← Board / ← Graph / ← Usage / ← Tests / ← Feedback, Esc or Back"| board
 ```
 
-The front page has four views of the selected repository, switched with the
-**Board | Graph | Usage | Feedback** tabs under the top bar: the board at `#/r/<repo>`, the
+The front page has five views of the selected repository, switched with the
+**Board | Graph | Usage | Tests | Feedback** tabs under the top bar: the board at `#/r/<repo>`, the
 [dependency graph](#graph) at `#/r/<repo>/graph`, [usage](#usage) at
-`#/r/<repo>/usage` and the [Feedback](#feedback) view at `#/r/<repo>/feedback`. Each has its own address, so
+`#/r/<repo>/usage`, the [tests](#tests) at `#/r/<repo>/tests` and the [Feedback](#feedback) view at
+`#/r/<repo>/feedback`. Each has its own address, so
 Back and reload keep the view. The page remembers your last choice in the
 browser (`localStorage`): opening it with no address after the `#` shows that
 view again, and so does switching to another repository. An address that
 names a view always wins.
 
-Clicking a card, node, job in the usage table or example job in the Feedback view opens that job's view, which has
-its own address (`#/r/<repo>/job/<job-id>`). Its back link reads **← Board**, **← Graph**, **← Usage** or
-**← Feedback**,
+Clicking a card, node, job in the usage or tests tables or example job in the Feedback view opens that job's view,
+which has its own address (`#/r/<repo>/job/<job-id>`). Its back link reads **← Board**, **← Graph**, **← Usage**,
+**← Tests** or **← Feedback**,
 whichever front view you came from, and it, <kbd>Esc</kbd> and the browser's
 Back button all return there. The logo always goes to the board.
 
@@ -109,11 +116,11 @@ Back button all return there. The logo always goes to the board.
 - **Run queue**: drains the queue, keeping `concurrency` jobs running until nothing is left to start.
 
 The bar under the top bar holds the
-[repositories](#repositories) on the left and, on the right, the **Board | Graph | Usage | Feedback** tabs, which
-switch the front page between the board, the [dependency graph](#graph), [usage](#usage) and the
-[Feedback](#feedback) view. The current tab is underlined. The tabs are hidden on the job view. Next to them, on the
-board only, **Show done (N)** shows or hides the Done column; N is the number of merged and rejected jobs in the
-repository. The browser remembers the choice (`localStorage`) for every repository.
+[repositories](#repositories) on the left and, on the right, the **Board | Graph | Usage | Tests | Feedback** tabs,
+which switch the front page between the board, the [dependency graph](#graph), [usage](#usage), the
+[tests](#tests) and the [Feedback](#feedback) view. The current tab is underlined. The tabs are hidden on the job
+view. Next to them, on the board only, **Show done (N)** shows or hides the Done column; N is the number of merged
+and rejected jobs in the repository. The browser remembers the choice (`localStorage`) for every repository.
 
 ### Board
 
@@ -233,10 +240,43 @@ doesn't refresh live while jobs run: open it again for new numbers. The same
 figures are served by
 [`GET /api/repos/{repo}/usage`](/reference/http-api#usage).
 
+## Tests
+
+The Tests view shows what stands between an agent's change and a merge, and how
+the [gate](/guides/writing-checks) has gone so far. It only reads: nothing on the
+page runs checks or changes a setting. It loads each time you open it, so
+reopen it (or switch repository and back) to see new gate runs.
+
+**What is set up**
+
+- **Checks**: the `checks_timeout`, the commands in the main checkout's
+  `factory/checks.sh` (every line that isn't blank or a comment) and the whole
+  file. Without the file, the view says the gate has nothing to run.
+- **Path rules**: the `protected_paths`, `forbidden_paths` and `escalate_paths`
+  patterns, each with what it does. A list that isn't valid in
+  `factory/config.toml` shows its error instead.
+- **Reviewers**: the reviewers and models for each risk level (`[routing]`) and
+  each surface (`[surface_reviewers]`).
+- **After approval**: whether auto-merge is on, and the merge method. Either
+  way, merging through the factory syncs with the base and re-runs the gate first.
+
+**How it has gone**
+
+A summary (runs, pass rate, median duration and the jobs that failed most)
+above a table of every gate run, newest first: each job's `round-N/checks.md`
+(kind `build`) and `round-N/merge-checks.md` (kind `merge`). Each row links to
+the job, shows the round, the verdict and the seconds `checks.sh` took, and
+opens `checks.md` and `checks.log` in a new tab.
+
 ## Job view
 
-A side list on the left shows every job in the same four groups, so you can
-move between jobs without going back to the board.
+The side list of other jobs is collapsed by default, so the job gets the full
+width: a slim strip on the left holds the back link and a `»` button. Click
+the button to expand the list to every job in the same four groups, so you
+can move between jobs without going back to the board; `«` hides it again.
+Expanding or collapsing leaves the open job and its live console alone. The
+choice is remembered in this browser for every repository. On narrow windows
+the strip sits above the detail.
 
 The header shows the title, a stage pill, the job id, links to the issue and
 the PR, and the branch, then the same progress strip as the card with each
