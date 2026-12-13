@@ -76,11 +76,12 @@ When a run ends, `denials.py` gives each one a `kind` (`deny-rule` if a deny
 rule matched, else `allowlist` in `dontAsk` or `classifier` in `auto`) and a
 short `pattern` (the tool name, or `Bash: <command words>` such as
 `Bash: uv run`), and redacts the agents' token before the input is cut to 300
-characters. The run stores its `permission_mode`. The Denials page
-(`#/r/<repo>/denials`), `GET /api/repos/<repo>/denials` and `factory status --denials` group every
+characters. The run stores its `permission_mode`. The Denials section of the UI's Feedback view
+(`#/r/<repo>/feedback`; the old `…/denials` address redirects there), `GET /api/repos/<repo>/denials` and `factory status --denials` group every
 job's denials by kind and pattern, with a suggested `builder_bash` or
 `extra_tools` line for Bash patterns the mode refused. Old records are
-classified on read; nothing rewrites `job.json` or the config. Strict allowlists turned out to cost turns: agents tried shell one-liners,
+classified on read; nothing rewrites `job.json` or the config. "Feedback" there means the factory's
+feedback to the operator about the setup, unlike the feedback an operator gives a job. Strict allowlists turned out to cost turns: agents tried shell one-liners,
 were refused, and fell back to file tools. Auto mode avoids that.
 
 **Agents and checks run in an OS sandbox.** Permission rules only match

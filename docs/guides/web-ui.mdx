@@ -40,13 +40,12 @@ flowchart LR
     subgraph top["Top bar"]
         stats["Slots · waiting · tokens · spend"]
         bell["Notify me"]
-        den["Denials"]
         rq["Refresh queue"]
         run["Run queue"]
     end
     subgraph sub["Under it"]
         repos["Repositories"]
-        toggle["Board · Graph"]
+        toggle["Board · Graph · Feedback"]
         showdone["Show done (N)"]
     end
     subgraph board["Board (front page)"]
@@ -61,27 +60,33 @@ flowchart LR
         nodes["Issues and jobs in columns<br/>arrows from prerequisite to dependent"]
         strip["Issues with no dependencies"]
     end
+    subgraph feedbackview["Feedback (…/feedback)"]
+        dens["Denials"]
+    end
     subgraph detail["Job view"]
         list["Side list of every job"]
         head["Title · stage · issue / PR / branch<br/>progress · KPIs · banner · actions"]
         tabs["Live · Files · Usage · Activity"]
     end
-    board <-->|"Board · Graph toggle"| graphview
+    board <-->|"Board · Graph tabs"| graphview
+    board <-->|"Board · Feedback tabs"| feedbackview
     board -->|click a card| detail
     graphview -->|click a node| detail
-    detail -->|"← Board / ← Graph, Esc or Back"| board
+    feedbackview -->|example job link| detail
+    detail -->|"← Board / ← Graph / ← Feedback, Esc or Back"| board
 ```
 
-The front page has two views of the selected repository, switched with the
-**Board | Graph** control under the top bar: the board at `#/r/<repo>` and the
-[dependency graph](#graph) at `#/r/<repo>/graph`. Each has its own address, so
+The front page has three views of the selected repository, switched with the
+**Board | Graph | Feedback** tabs under the top bar: the board at `#/r/<repo>`, the
+[dependency graph](#graph) at `#/r/<repo>/graph` and the [Feedback](#feedback) view at
+`#/r/<repo>/feedback`. Each has its own address, so
 Back and reload keep the view. The page remembers your last choice in the
 browser (`localStorage`): opening it with no address after the `#` shows that
 view again, and so does switching to another repository. An address that
 names a view always wins.
 
 Clicking a card or node opens that job's view, which has its own address
-(`#/r/<repo>/job/<job-id>`). Its back link reads **← Board** or **← Graph**,
+(`#/r/<repo>/job/<job-id>`). Its back link reads **← Board**, **← Graph** or **← Feedback**,
 whichever front view you came from, and it, <kbd>Esc</kbd> and the browser's
 Back button all return there. The logo always goes to the board.
 
@@ -94,12 +99,11 @@ Back button all return there. The logo always goes to the board.
   rejects jobs whose PR was closed without merging, and starts a round for new feedback you left on a waiting job's PR.
   The page does this by itself each time you open or reload it; the button does it again on demand. A refresh never
   starts a queued issue.
-- **Denials**: opens the [Denials](#denials) page (`#/r/<repo>/denials`).
 - **Run queue**: drains the queue, keeping `concurrency` jobs running until nothing is left to start.
 
 The bar under the top bar holds the
-[repositories](#repositories) on the left and, on the right, **Board | Graph**, which switches the front page
-between the board and the [dependency graph](#graph). Next to it, on the board only, **Show done (N)** shows or
+[repositories](#repositories) on the left and, on the right, the **Board | Graph | Feedback** tabs, which switch
+the front page between the board, the [dependency graph](#graph) and the [Feedback](#feedback) view. Next to it, on the board only, **Show done (N)** shows or
 hides the Done column; N is the number of merged and rejected jobs in the repository. The browser remembers
 the choice (`localStorage`) for every repository.
 
@@ -226,15 +230,23 @@ round has used yet; the next **Refresh queue** starts a round for it.
   full, raw stream of every run is in `factory/jobs/<job>/runs/<run>.jsonl`.
 </Tip>
 
-## Denials
+## Feedback
 
-**Denials** in the top bar opens a page (`#/r/<repo>/denials`) listing the tool calls
+The **Feedback** tab (`#/r/<repo>/feedback`) shows what the repository's runs tell you about how the
+factory is set up. It is the factory's feedback to you, not the feedback you give a job (see
+[Human in the loop](/guides/human-in-the-loop)). The view is a list of sections, each loading on its own
+each time you open it, so one that fails doesn't hold up the rest. Today it has one section, Denials.
+The old addresses `#/r/<repo>/denials` and `#/denials` open this view.
+
+### Denials
+
+**Denials** is the first section. It lists the tool calls
 agents were refused, across every job, grouped by kind and pattern, most
 frequent first. Each row shows the count, the kind (`deny-rule`, `allowlist`
 or `classifier`), the pattern (such as `Bash: uv run`), how many jobs and
 which roles hit it, the latest example (hover for the full input, with the
 agents' token redacted) and a link to its job, and a suggested config line
-where one would help. The page loads fresh each time you open it. The factory
+where one would help. The section loads fresh each time you open the view. The factory
 never changes your config: copy a suggestion into `factory/config.toml`
 yourself if you agree with it. See
 [Seeing denials](/security/permissions#seeing-denials) for what the kinds and
