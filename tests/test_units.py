@@ -1022,9 +1022,11 @@ def test_top_bar_shows_base_checks():
         start = css.index(f"@media {query} {{")
         return css[start:css.index("\n}\n", start)]
     assert "base-checks" not in block("(max-width: 1100px)") and "base-pill" not in block("(max-width: 1100px)")
+    shared = block("(max-width: 600px), (max-width: 900px) and (max-height: 500px)")  # upright or sideways
+    assert ".base-pill .long { display: none; }" in shared and ".base-pill .short { display: inline; }" in shared
+    assert re.search(r"a\.base-pill \{ min-height: 44px; \}", shared)
     phone = block("(max-width: 600px)")
-    assert ".base-pill .long { display: none; }" in phone and ".base-pill .short { display: inline; }" in phone
-    assert re.search(r"a\.base-pill \{ min-height: 44px; \}", phone)
+    assert "base-pill" not in phone and ".base-checks { flex: 0 1 auto; }" in phone  # moved, not copied
     assert re.search(r"^\.base-pill \.short \{ display: none; \}", css, re.M)
 
 
