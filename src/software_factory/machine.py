@@ -4,7 +4,8 @@ There is one factory server per machine. It serves every repository on a list
 kept in the machine's factory folder, ~/.software-factory/ (or $FACTORY_HOME):
 
     repos.json    the list: [{"name": ..., "path": ...}]; `factory add` and `factory remove` edit it
-    config.toml   optional and written by hand: [server] host and port, [notify] native
+    config.toml   optional: [server] host and port, [notify] native; written by hand or from the page's
+                  Settings view, which rewrites the whole file and so drops its comments (save_settings)
     oauth-token   the agents' Claude login token (see sandbox.py)
 
 Each repository keeps its own factory/config.toml and its jobs; nothing about
@@ -13,7 +14,9 @@ a repository is stored here except where it is.
 
 from __future__ import annotations
 
+import datetime
 import json
+import math
 import os
 import re
 import tomllib
@@ -44,6 +47,82 @@ def settings() -> dict[str, dict[str, Any]]:
     return {table: values | user.get(table, {}) for table, values in DEFAULTS.items()}
 
 
+SETTINGS = {"host": "server", "port": "server", "native": "notify"}  # what the page can change, and its table
+
+
+def save_settings(changes: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Write already-checked settings (keys of SETTINGS) into config.toml, keeping everything else in it.
+
+    The file is parsed and written out again, so its comments and formatting are lost; a file that
+    isn't valid TOML is never overwritten.
+    """
+    path = home() / "config.toml"
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    except tomllib.TOMLDecodeError as e:
+        raise ConfigError(f"{path}: {e}") from e
+    for key, value in changes.items():
+        table = data.setdefault(SETTINGS[key], {})
+        if not isinstance(table, dict):
+            raise ConfigError(f"{path}: {SETTINGS[key]} isn't a table")
+        table[key] = value
+    _save_text("config.toml", _toml(data))
+    return settings()
+
+
+_BARE = re.compile(r"[A-Za-z0-9_-]+")
+_ESCAPES = {"\\": "\\\\", '"': '\\"', "\b": "\\b", "\t": "\\t", "\n": "\\n", "\f": "\\f", "\r": "\\r"}
+
+
+def _string(text: str) -> str:
+    return '"' + "".join(_ESCAPES.get(c) or (f"\\u{ord(c):04x}" if ord(c) < 0x20 or ord(c) == 0x7F else c)
+                         for c in text) + '"'
+
+
+def _key(key: str) -> str:
+    return key if _BARE.fullmatch(key) else _string(key)
+
+
+def _value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if math.isnan(value):
+            return "nan"
+        if math.isinf(value):
+            return "inf" if value > 0 else "-inf"
+        return repr(value)
+    if isinstance(value, str):
+        return _string(value)
+    if isinstance(value, (datetime.datetime, datetime.date, datetime.time)):
+        return value.isoformat()
+    if isinstance(value, list):
+        return "[" + ", ".join(_value(v) for v in value) + "]"
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{_key(k)} = {_value(v)}" for k, v in value.items()) + "}"
+    raise TypeError(f"can't write {type(value).__name__} as TOML")
+
+
+def _tables(value: Any) -> bool:
+    """Whether a value is an array of tables, written as [[header]] sections."""
+    return isinstance(value, list) and bool(value) and all(isinstance(v, dict) for v in value)
+
+
+def _toml(data: dict, path: tuple[str, ...] = ()) -> str:
+    """`data` as TOML that tomllib reads back equal. Comments, key quoting and string styles aren't kept."""
+    out = "".join(f"{_key(k)} = {_value(v)}\n" for k, v in data.items() if not isinstance(v, dict) and not _tables(v))
+    for k, v in data.items():
+        header = ".".join(_key(p) for p in (*path, k))
+        if isinstance(v, dict):
+            out += f"\n[{header}]\n" + _toml(v, (*path, k))
+        elif _tables(v):
+            for item in v:
+                out += f"\n[[{header}]]\n" + _toml(item, (*path, k))
+    return out if path else out.lstrip("\n")
+
+
 @dataclass(frozen=True)
 class Repo:
     name: str
@@ -65,13 +144,18 @@ def repos() -> list[Repo]:
         raise ConfigError(f"{path} is damaged ({e}); fix or delete it, then `factory add` each repository") from e
 
 
-def _write(listed: list[Repo]) -> None:
+def _save_text(name: str, text: str) -> None:
+    """Replace a file in the machine folder in one step, so a reader never sees half of it."""
     folder = home()
     folder.mkdir(parents=True, exist_ok=True)
     folder.chmod(0o700)  # it also holds the agents' login token
-    tmp = _file().with_suffix(".tmp")
-    tmp.write_text(json.dumps({"repos": [{"name": r.name, "path": str(r.path)} for r in listed]}, indent=2) + "\n")
-    tmp.replace(_file())
+    tmp = folder / f".{name}.tmp"
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(folder / name)
+
+
+def _write(listed: list[Repo]) -> None:
+    _save_text("repos.json", json.dumps({"repos": [{"name": r.name, "path": str(r.path)} for r in listed]}, indent=2) + "\n")
 
 
 def slug(text: str) -> str:

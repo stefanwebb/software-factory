@@ -386,4 +386,9 @@ and the server-side notification covers the same case on the same machine.
   No agent loads project or local Claude Code settings (`--setting-sources
   user`), and the gate fails a branch that touches `forbidden_paths`.
 - The server binds to localhost, checks the `Host` header, and refuses writes
-  that aren't JSON or come from another origin.
+  that aren't JSON or come from another origin. The Settings view's writes
+  (`POST /api/repos`, `/api/repos/remove`, `/api/settings`) also need a loopback
+  `Host` and a loopback peer address, whatever `--host` allows: they decide
+  where the server listens and which folders agents run in, and once `--host`
+  opens the server up, a remote client can send any `Host` it likes. A proxy on
+  this machine would still look local (left to #49).

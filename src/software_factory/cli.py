@@ -251,6 +251,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
               url=url, notify=bool(settings["notify"]["native"]))
     app = create_app(hub)
     app.state.allow_remote = remote
+    app.state.flags = {"host": args.host, "port": args.port}  # the Settings view says what they override
     if args.open:
         webbrowser.open(url)
     # An open page holds its event stream for as long as it likes; without a limit, stopping the server

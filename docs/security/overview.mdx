@@ -122,7 +122,12 @@ flowchart TB
   <Accordion title="The server is local" icon="house-lock">
     The web server binds to localhost, checks the `Host` header, and refuses
     requests that change state unless they're JSON from the page's own origin,
-    so other websites can't drive it.
+    so other websites can't drive it. The [Settings](/guides/web-ui#settings)
+    page's writes (adding or removing repositories, changing where the server
+    listens) are refused unless both the `Host` header and the connection's
+    peer address are loopback, even when `--host` serves the page to other
+    machines: `--host` lets a remote client send any `Host` it likes, and these
+    routes decide where the server listens and which folders agents run in.
   </Accordion>
 </AccordionGroup>
 
