@@ -161,6 +161,15 @@ on the repo's PRs, every merge will stop for a human.
   <Step title="Pass on your base branch">
     If the checks fail on the base, they fail on every job's PR.
   </Step>
+  <Step title="Also run on pushes to the base branch">
+    When a PR's checks fail, the factory reads the checks of the base commit
+    it merged in. If the same checks fail there too, the job isn't to blame:
+    it waits for the base's checks to pass instead of going to the merger and
+    then to you (see [The merge step](/concepts/pipeline#the-merge-step)).
+    That only works if the workflow runs on pushes to the base branch too, with
+    the same job names, as the starter above does. Without checks on the base,
+    the factory can't tell a broken base from a broken branch.
+  </Step>
 </Steps>
 
 ## Split a slow suite into parallel jobs

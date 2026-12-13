@@ -346,6 +346,34 @@ service, or a re-run request that fails, means no re-run at all. The failed
 wait's `ci-<k>.md` ends with `## Re-run`; the wait after it writes the next
 `<k>`.
 
+**A job whose checks fail only as the base's do is held, not handed to a
+human.** When the base branch's own checks are broken, every PR that merges
+it in fails the same way, and the merger can't fix that in the branch. So
+when the checks still fail after the re-runs, the orchestrator reads the
+checks of the exact base commit the branch was synced with
+(`GitHub.commit_checks`, GraphQL `statusCheckRollup` on that commit), waiting
+up to `[ci] timeout` while any is still running, and splits the PR's failed
+checks by exact name (`base_failures`). If every one also fails on the base,
+the job is held: it stays `merging` with phase `base`, gives up its turn and
+holds no slot, keeps its place in `merge_queue` (`_merge_next` skips it), and
+posts one `### Factory: waiting for the base's checks` comment the first time
+(`base_hold_commented`). No merger runs, and nothing goes to `needs-human`.
+It looks again whenever the queue changes and every `[ci] poll` seconds, and
+tries again (from the sync, waiting for its turn) once the base on origin has
+moved, or the held checks pass on the held commit. In that second case the
+PR's head is unchanged and its checks still show the old failure, so its
+failed Actions jobs are re-run once more, outside `[ci] reruns`. A job seeing
+the base move lets every job held on the older commit go at once, so they
+take their turns in arrival order. When only some failures are the base's,
+the merger runs and its message names them as not the branch's to fix; when
+the base has no checks, the read fails or its checks never finish, the merge
+step goes on as if it hadn't looked. The hold lives in memory
+(`merge_hold` on the job), like `merge_phase`; `[merge] fix_attempts` is
+counted across holds. Each queue refresh also reads the base branch's checks
+into the repository's state (`base_checks`), keeping the last result marked
+`stale` when a read fails. This only works if the checks also run on pushes
+to the base branch.
+
 **Humans approve by merging.** `auto_merge` is off by default: APPROVE marks
 the PR ready and labels the issue `factory:approved`. An approved PR can then
 be merged with the Merge button in the UI, which sends the job to the merge
