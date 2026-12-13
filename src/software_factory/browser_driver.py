@@ -13,6 +13,7 @@ Exit codes: 0 when every step passed, 1 when a step failed (or Chromium didn't s
 from __future__ import annotations
 
 import base64
+import fcntl
 import json
 import os
 import select
@@ -158,11 +159,19 @@ class Pipe:
         self.log = tempfile.TemporaryFile()
         argv = [binary, *FLAGS, f"--user-data-dir={profile}", "--remote-debugging-pipe",
                 f"--window-size={options.width},{options.height}"]
+
+        def onto_3_and_4() -> None:
+            # Lift both ends above 4 first so one dup2 can't overwrite the other. Not a
+            # `sh -c 'exec "$@" 3<&N'` redirect: dash (Ubuntu's sh) rejects fd numbers above 9.
+            high_r = fcntl.fcntl(commands_r, fcntl.F_DUPFD, 10)
+            high_w = fcntl.fcntl(replies_w, fcntl.F_DUPFD, 10)
+            os.dup2(high_r, 3)
+            os.dup2(high_w, 4)
+
         try:
             self.process = subprocess.Popen(
-                ["sh", "-c", f'exec "$@" 3<&{commands_r} 4>&{replies_w}', "sh", *argv],
-                pass_fds=(commands_r, replies_w), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                stderr=self.log, start_new_session=True)
+                argv, pass_fds=(3, 4), preexec_fn=onto_3_and_4, stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=self.log, start_new_session=True)
         finally:
             os.close(commands_r)
             os.close(replies_w)
