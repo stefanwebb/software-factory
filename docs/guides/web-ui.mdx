@@ -219,9 +219,9 @@ A **Next steps** card is a follow-up that the builder, a reviewer or the
 approver suggested: work it noticed that isn't part of its job (see
 [follow-ups](/reference/agent-outputs#follow-ups)). It shows the title, the
 agent's role and a link to the job it came from; **Details** expands the
-agent's text. Three buttons act on it:
+agent's text. Three icon buttons act on it (hover one for its name):
 
-- **File issue** creates the issue on GitHub: the title, the agent's text
+- **File issue** (check mark icon) creates the issue on GitHub: the title, the agent's text
   quoted below a note on where it came from, and your queue label. The issue
   goes last in the queue, and its job starts as soon as a slot is free, after
   the issues ahead of it; jobs that stopped with an error aren't restarted.
@@ -229,13 +229,13 @@ agent's text. Three buttons act on it:
   [agent-written and less trusted](/security/overview#trust-boundaries).
   The card leaves the column. If GitHub refuses the issue, a message says why
   and the card stays.
-- **Open issue** opens GitHub's new-issue page in a new tab, pre-filled with
+- **Open issue** (pencil icon) opens GitHub's new-issue page in a new tab, pre-filled with
   the same title, text and label, so you can edit it before deciding whether
   to submit. Nothing is filed until you submit that page, and the card stays:
   dismiss it once you have submitted the page or decided not to. The link
   is capped at 8000 characters, so a long text is cut, with a note saying
   where the full text is.
-- **Dismiss** removes the card.
+- **Dismiss** (cross icon) removes the card.
 
 **Filed and dismissed (N)** at the bottom of the column lists the
 suggestions you handled. A filed one links to its issue (`#N`); a dismissed
