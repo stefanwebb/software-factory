@@ -149,6 +149,19 @@ def browser_driver() -> str:
     return text
 
 
+def python_reads() -> tuple[list[Path], str]:
+    """The folders of the factory's own Python that `browser run`'s driver needs to read inside the sandbox, or no
+    folders and the reason. A Python installed straight into the home folder, or into a folder directly in it such as
+    ~/.local, would open far more than Python, so then the roles get no browser."""
+    home = Path.home().resolve()
+    folders = [Path(sys.executable).resolve().parent, Path(sys.base_prefix).resolve()]
+    for folder in folders:
+        if folder == home or folder in home.parents or folder.parent == home:
+            return [], (f"the factory's Python is in {folder}, and letting the sandbox read that folder would open "
+                        "too much of your home folder")
+    return folders, ""
+
+
 def _paths(items: list[str]) -> list[Path]:
     return [Path(p).expanduser().resolve() for p in items]
 
@@ -190,8 +203,11 @@ class Sandbox:
         return role in self.loopback
 
     def browser(self, role: str) -> Path | None:
-        """The headless browser binary this role's sandbox gets: only a role that may use local ports has one."""
-        return find_browser(self.browser_setting) if self.enabled and self.local_ports(role) else None
+        """The headless browser binary this role's sandbox gets: only a role that may use local ports has one, and
+        only when the factory's Python can be made readable for `browser run` without opening the home folder."""
+        if not (self.enabled and self.local_ports(role)) or not python_reads()[0]:
+            return None
+        return find_browser(self.browser_setting)
 
     @staticmethod
     def browser_command(job_dir: Path) -> Path:
@@ -310,7 +326,7 @@ class Sandbox:
         if browser := self.browser(role):
             # `browser run` needs a Python inside the sandbox: the factory's own, which may live in the home folder.
             python = Path(sys.executable).resolve()
-            reads += [browser.parent, python.parent, Path(sys.base_prefix).resolve()]
+            reads += [browser.parent, *python_reads()[0]]
             script = self.browser_command(job_dir)
             script.parent.mkdir(parents=True, exist_ok=True)
             driver = script.parent / "browser_driver.py"

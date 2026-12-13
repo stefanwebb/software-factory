@@ -139,8 +139,11 @@ What a role in `loopback` gets:
   few steps, it also copies a small driver script next to it and makes the
   factory's own Python installation readable (the interpreter's folder and
   its standard library), read-only, so the driver runs inside the sandbox.
-  Only roles with a browser get that read access. Without a browser the role
-  gets the ports only.
+  Only roles with a browser get that read access. If either folder is your
+  home folder, one above it, or a folder directly in it (a Python built with
+  `--prefix=$HOME/.local`, say), reading it would open far more than Python,
+  so those roles get no browser and `factory doctor` says why. Without a
+  browser the role gets the ports only.
   [Browser checks and local apps](/guides/local-apps) shows how agents use it.
 
 The script starts Chromium as **one process** (`--headless --no-sandbox

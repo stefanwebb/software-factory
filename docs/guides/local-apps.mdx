@@ -141,7 +141,10 @@ factory's own Python and no extra packages.
   pages served from this machine, not the internet, and not your home folder.
 - **No browser, ports only.** When no browser is found, the listed roles
   still get local ports (a dev server and `curl` work) but no script and no
-  browser commands in their prompt.
+  browser commands in their prompt. The same happens when the factory's own
+  Python is installed straight into your home folder or a folder directly in
+  it, such as `~/.local`: `run` needs to read that Python inside the
+  sandbox, and that would open too much. `factory doctor` says which.
 - **The sandbox must be on.** With `[sandbox] enabled = false` the factory
   writes no browser script.
 

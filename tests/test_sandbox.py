@@ -94,6 +94,42 @@ async def test_agents_run_in_their_own_profiles(sandbox):
         assert (python in reads) == browser_role, name
 
 
+def test_no_browser_when_its_python_would_open_the_home_folder(sandbox, tmp_path, monkeypatch, capsys):
+    from software_factory.sandbox import python_reads
+    home = tmp_path / "home"
+    uv = home / ".local" / "share" / "uv" / "python" / "cpython-3.12"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(sys, "executable", str(uv / "bin" / "python3.12"))
+    monkeypatch.setattr(sys, "base_prefix", str(uv))
+    assert python_reads() == ([(uv / "bin").resolve(), uv.resolve()], "")
+    f = sandbox.factory()
+    f.sandbox.loopback, f.sandbox.browser_setting = ["builder"], str(FAKE_BIN / "gh")  # any program will do
+    assert f.sandbox.browser("builder") == (FAKE_BIN / "gh").resolve()
+    cfg = sandbox.repo / "factory" / "config.toml"
+    cfg.write_text(cfg.read_text().replace("[sandbox]\n", f'[sandbox]\nloopback = ["builder"]\n'
+                                                          f'browser = "{FAKE_BIN / "gh"}"\n'))
+    monkeypatch.setenv("FACTORY_SRT", "/nonexistent/srt")  # keep the sandbox self-test out of this
+    cli.main(["doctor", "--repo", str(sandbox.repo)])
+    assert f"note  headless browser for those roles: {(FAKE_BIN / 'gh').resolve()}" in capsys.readouterr().out
+
+    # A Python installed into the home folder, a folder directly in it, or above it: the roles get no browser.
+    for executable, prefix in ((uv / "bin" / "python3", home / ".local"), (home / "python3", uv),
+                               (uv / "bin" / "python3", home), (uv / "bin" / "python3", tmp_path)):
+        monkeypatch.setattr(sys, "executable", str(executable))
+        monkeypatch.setattr(sys, "base_prefix", str(prefix))
+        folders, reason = python_reads()
+        assert folders == [] and "would open too much of your home folder" in reason, (executable, prefix)
+        assert f.sandbox.browser("builder") is None
+    launch = f.sandbox.agent(tmp_path / "job", "01-builder", role="builder", cwd=sandbox.repo, claude="claude",
+                             git_dirs=(sandbox.repo / ".git", sandbox.repo / ".git"))
+    assert str(tmp_path.resolve()) not in launch.profile["filesystem"]["allowRead"]
+    assert not (tmp_path / "job" / "sandbox" / "browser").exists()
+    cli.main(["doctor", "--repo", str(sandbox.repo)])
+    out = capsys.readouterr().out
+    assert "note  no headless browser for those roles: the factory's Python is in" in out
+    assert "they get the ports only" in out
+
+
 def test_find_browser_prefers_the_setting_then_playwrights_newest_shell(tmp_path, monkeypatch):
     from software_factory import sandbox as sandbox_mod
     monkeypatch.setattr(sandbox_mod, "PLAYWRIGHT_CACHES", (str(tmp_path / "cache"),))

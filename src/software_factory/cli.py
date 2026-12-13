@@ -22,7 +22,7 @@ from . import __version__, costs, denials, machine, roles, tailnet
 from .config import (MIN_WATCH_INTERVAL, Config, ConfigError, Paths, check_claude_extra_args, check_escalate_paths,
                      check_forbidden_paths, check_watch_interval, find_repo, load)
 from .roles import ROLES
-from .sandbox import Sandbox, find_browser
+from .sandbox import Sandbox, find_browser, python_reads
 
 if TYPE_CHECKING:
     from .store import Store
@@ -521,9 +521,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             check("[sandbox] loopback roles", not unknown, f"unknown: {', '.join(unknown)}" if unknown else
                   ", ".join(sandbox.loopback))
             browser = find_browser(sandbox.browser_setting)
+            _, unsafe = python_reads()
             print(f"note  [sandbox] loopback: {', '.join(sandbox.loopback)} can reach every service on this machine's "
                   "loopback, this factory's own server included")
-            print(f"note  headless browser for those roles: {browser}" if browser else
+            print(f"note  no headless browser for those roles: {unsafe}; they get the ports only" if browser and unsafe
+                  else f"note  headless browser for those roles: {browser}" if browser else
                   "note  no headless browser for those roles: none found ([sandbox] browser, or "
                   "`npx playwright install chromium`); they get the ports only")
     else:
