@@ -37,6 +37,9 @@ base's head on origin, as it stands at the first look at each head and attempt (
 
 `issue create` adds an OPEN issue numbered one past the highest issue or PR number, authored by the state's
 `login`, with a label event for each `--label`, and prints its URL. With `issue_create_fails` set, it fails.
+`created_unlisted` (a number) makes that many `issue list --label` reads leave the new issue out, as GitHub's
+list lags; `created_label_late` (a number) makes that many reads of the new issue's history (`api graphql`)
+show no label event yet.
 """
 import fcntl, json, os, subprocess, sys
 from datetime import datetime, timezone
@@ -217,9 +220,13 @@ elif group == "api" and cmd == "graphql":
     number = [a.split("=", 1)[1] for a in opts("-F") if a.startswith("number=")][0]
     issue = state["issues"][number]
     edits = issue.get("edits", [])
+    late = issue.get("label_late", 0) > 0
+    if late:
+        issue["label_late"] -= 1
+        save()
     out({"data": {"repository": {"issue": {
         "timelineItems": {"nodes": [{"createdAt": e["at"], "actor": {"login": e["actor"]}, "label": {"name": e["label"]}}
-                                    for e in issue.get("label_events", [])]},
+                                    for e in ([] if late else issue.get("label_events", []))]},
         "userContentEdits": {"totalCount": issue.get("edits_total", len(edits)),
                              "nodes": [{"editedAt": e["at"], "editor": {"login": e["editor"]} if e["editor"] else None}
                                        for e in edits]}}}}})
@@ -279,6 +286,9 @@ elif group == "issue":
             "number": number, "title": opt("--title"), "url": url, "state": "OPEN", "body": body(),
             "author": {"login": state["login"]}, "labels": opts("--label"), "comments": [],
             "label_events": [{"label": l, "actor": state["login"], "at": stamp()} for l in opts("--label")]}
+        for setting, key in (("created_unlisted", "unlisted"), ("created_label_late", "label_late")):
+            if setting in state:
+                state["issues"][str(number)][key] = state[setting]
         log(["issue-create", number])
         save()
         print(url)
@@ -287,9 +297,17 @@ elif group == "issue":
             print("fake gh: queue list failed", file=sys.stderr)
             sys.exit(1)
         label = opt("--label")
+        shown = []
+        for i in state["issues"].values():
+            if i["state"] != "OPEN" or label not in i["labels"]:
+                continue
+            if i.get("unlisted", 0) > 0:
+                i["unlisted"] -= 1  # GitHub's list lags behind a new issue
+                continue
+            shown.append(i)
+        save()
         out([{"number": i["number"], "title": i["title"], "url": i["url"], "author": i["author"], "body": i["body"],
-              "updatedAt": "2026-01-01T00:00:00Z", "labels": [{"name": l} for l in i["labels"]]}
-             for i in state["issues"].values() if i["state"] == "OPEN" and label in i["labels"]])
+              "updatedAt": "2026-01-01T00:00:00Z", "labels": [{"name": l} for l in i["labels"]]} for i in shown])
     else:
         issue = state["issues"][args[2]]
         if cmd == "view":

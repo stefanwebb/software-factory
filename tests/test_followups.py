@@ -295,12 +295,19 @@ async def test_filing_while_auto_refresh_is_off_starts_nothing(sandbox):
     f, job = await suggested(sandbox, "Add retries")
     assert not f.auto_on
     before = len(sandbox.gh_calls())
+    events, unsubscribe = f.bus.subscribe(lambda e: e["type"] == "issues")
     await f.file_follow_up(job["id"], job["follow_ups"][0]["id"])
+    unsubscribe()
     await settle(f)
     n = job["follow_ups"][0]["issue"]
     assert n and str(n) in sandbox.gh()["issues"] and f.store.by_issue(n) is None
-    assert [c[:2] for c in sandbox.gh_calls()[before:]] == [["issue", "list"], ["issue", "create"]]
+    calls = [c[:2] for c in sandbox.gh_calls()[before:]]  # the login is read before the create unless cached
+    assert calls in ([["issue", "list"], ["issue", "create"]], [["issue", "list"], ["api", "user"], ["issue", "create"]])
     assert f.auto_checked_at is None and list(f.store.jobs) == [job["id"]]
+    published = []
+    while not events.empty():
+        published = events.get_nowait()["issues"]
+    assert published[-1]["number"] == n and published[-1]["job"] is None
 
 
 async def test_file_issue_uses_the_configured_queue_label(sandbox):
@@ -354,6 +361,7 @@ async def test_filing_starts_the_issues_ahead_of_it_first(sandbox):
     f, job = await suggested(sandbox, "Add retries", intake=[slow, slow, {"decision": "REJECT"}], **ON)
     sandbox.add_issue(62, "Queued")
     sandbox.add_issue(63, "Queued too")
+    await f.refresh_issues()  # filing reads no list: the queue is what the last check read, and the filed issue
 
     await f.file_follow_up(job["id"], job["follow_ups"][0]["id"])
     n = job["follow_ups"][0]["issue"]
@@ -390,6 +398,132 @@ async def test_filing_never_restarts_an_interrupted_job(sandbox):
     await settle(g, timeout=120)  # #61 finishing refills the slot
     untouched()
     assert g.store.by_issue(n)
+
+
+def set_gh(sandbox, **settings) -> None:
+    state = sandbox.gh()
+    state.update(settings)
+    sandbox.gh_state.write_text(json.dumps(state))
+
+
+def hold_every_slot(f: Factory) -> None:
+    """An interrupted job holds the factory's one slot; no check restarts it, so nothing else starts."""
+    stuck = f.store.create({"number": 43, "title": "Interrupted", "url": "u"})
+    stuck["stage"], stuck["error"] = "build", "Interrupted"
+    f.store.save(stuck)
+
+
+def drained(events) -> list[dict]:
+    out = []
+    while not events.empty():
+        out.append(events.get_nowait())
+    return out
+
+
+async def test_filing_starts_the_new_issue_without_a_check(sandbox):
+    f, job = await suggested(sandbox, "Add retries", **ON)
+    checked = f.auto_checked_at
+    before = len(sandbox.gh_calls())
+    await f.file_follow_up(job["id"], job["follow_ups"][0]["id"])
+    calls = sandbox.gh_calls()[before:]
+    n = job["follow_ups"][0]["issue"]
+    filed = f.store.by_issue(n)
+    assert filed and filed["stage"] == "intake" and filed["id"] in f.tasks
+    assert f.auto_checked_at == checked
+    assert len([c for c in calls if c[:3] == ["issue", "list", "--label"]]) == 1, calls
+    assert not [c for c in calls if c[:2] == ["pr", "view"] or c[:4] == ["issue", "list", "--state", "all"]
+                or (c[:2] == ["api", "graphql"] and "statusCheckRollup" in " ".join(c))], calls
+    await settle(f)
+
+
+async def test_filed_issue_stays_queued_until_github_lists_it(sandbox):
+    f, job = await suggested(sandbox, "Add retries", concurrency=1, **ON)
+    hold_every_slot(f)
+    set_gh(sandbox, created_unlisted=2)
+    notices, _ = f.bus.subscribe(lambda e: e["type"] == "notice")
+    events, _ = f.bus.subscribe(lambda e: e["type"] == "issues")
+    await f.file_follow_up(job["id"], job["follow_ups"][0]["id"])
+    n = job["follow_ups"][0]["issue"]
+    published = drained(events)[-1]["issues"]
+    for check in (f.quick_tick, f.watch_tick):  # GitHub's list leaves the new issue out of both reads
+        assert await check()
+        published = ([e["issues"] for e in drained(events)] or [published])[-1]
+        for queue in (f.issues, published):
+            assert queue[-1]["number"] == n and queue[-1]["job"] is None
+    assert drained(notices) == [] and f.store.by_issue(n) is None
+
+    assert await f.quick_tick()  # listed at last: from now on the list alone decides
+    assert f.issues[-1]["number"] == n
+    state = sandbox.gh()
+    state["issues"][str(n)]["labels"] = []
+    sandbox.gh_state.write_text(json.dumps(state))
+    assert await f.quick_tick()
+    assert n not in [i["number"] for i in f.issues]
+
+
+async def test_filed_issue_leaves_the_queue_when_github_never_lists_it(sandbox):
+    f, job = await suggested(sandbox, "Add retries", concurrency=1, **ON)
+    hold_every_slot(f)
+    set_gh(sandbox, created_unlisted=999)
+    clock = [0.0]
+    f.watch_clock = lambda: clock[0]
+    notices, _ = f.bus.subscribe(lambda e: e["type"] == "notice")
+    events, _ = f.bus.subscribe(lambda e: e["type"] == "issues")
+    await f.file_follow_up(job["id"], job["follow_ups"][0]["id"])
+    n = job["follow_ups"][0]["issue"]
+
+    clock[0] = 299
+    assert await f.quick_tick()
+    assert f.issues[-1]["number"] == n and drained(notices) == []
+    clock[0] = 300
+    assert await f.quick_tick()
+    assert n not in [i["number"] for i in f.issues]
+    assert n not in [i["number"] for i in drained(events)[-1]["issues"]]
+    [notice] = drained(notices)
+    assert f"Issue #{n} was filed" in notice["text"] and "still doesn't show it after 5 minutes" in notice["text"]
+    assert await f.watch_tick()
+    assert drained(notices) == [] and n not in [i["number"] for i in f.issues]
+
+
+async def test_filed_issue_waits_quietly_for_its_label_time(sandbox):
+    f, job = await suggested(sandbox, "Add retries", **ON)
+    set_gh(sandbox, created_label_late=1)
+    clock = [0.0]
+    f.watch_clock = lambda: clock[0]
+    notices, _ = f.bus.subscribe(lambda e: e["type"] == "notice")
+    await f.file_follow_up(job["id"], job["follow_ups"][0]["id"])
+    n = job["follow_ups"][0]["issue"]
+    assert f.store.by_issue(n) is None and n not in f.blocked
+    [entry] = [i for i in f.issues if i["number"] == n]
+    assert entry["blocked"] is None and drained(notices) == []
+
+    clock[0] = 30
+    assert await f.quick_tick()
+    assert f.store.by_issue(n)
+    await settle(f)
+
+
+async def test_filed_issue_blocked_when_its_label_time_never_appears(sandbox):
+    f, job = await suggested(sandbox, "Add retries", **ON)
+    set_gh(sandbox, created_label_late=999)
+    clock = [0.0]
+    f.watch_clock = lambda: clock[0]
+    notices, _ = f.bus.subscribe(lambda e: e["type"] == "notice")
+    await f.file_follow_up(job["id"], job["follow_ups"][0]["id"])
+    n = job["follow_ups"][0]["issue"]
+    with pytest.raises(Refused, match="hasn't recorded when issue"):
+        await f.run_issue(n)
+
+    clock[0] = 119
+    assert await f.quick_tick()
+    assert f.store.by_issue(n) is None and n not in f.blocked and drained(notices) == []
+    clock[0] = 120
+    assert await f.quick_tick()
+    reason = f"couldn't find when issue #{n} was labelled factory, so it won't be built; re-apply the label"
+    assert f.blocked[n] == reason
+    assert await f.quick_tick() and await f.watch_tick()
+    assert [e["text"] for e in drained(notices)] == [reason]
+    assert f.store.by_issue(n) is None
 
 
 async def test_a_follow_up_is_filed_once(sandbox):
