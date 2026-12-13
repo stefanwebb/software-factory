@@ -7,8 +7,11 @@ marks the first one's running jobs as interrupted. This script touches nothing
 real. It builds a scratch repository with a local bare `origin`, runs a few
 jobs through the pipeline with the test suite's fake `claude`, `gh` and `srt`
 (tests/fake_bin), so the board has cards in several columns, and serves that.
-Two approved jobs start merging once the server is up: the first waits for
-checks that stay pending for the whole session, the second waits for its turn.
+The base branch's own checks fail (`CI / tests`), and three approved jobs
+start merging once the server is up: the first is held, waiting for the
+base's checks, since its own checks fail only as the base's do; the second
+waits for checks that stay pending for the whole session; the third waits for
+its turn.
 Everything lives in a temporary folder (or --dir), and $FACTORY_HOME points
 there too, so this machine's list of repositories and its settings are neither
 read nor changed. Ctrl-C (or SIGTERM) stops it.
@@ -40,7 +43,7 @@ FOLLOW_UP = {"title": "Log how long each step took", "body": "Add it to costs.py
 
 
 async def populate(sandbox, factory) -> None:
-    """One job in each of the states a human sees, two approved jobs to merge, one that intake put on hold, and
+    """One job in each of the states a human sees, three approved jobs to merge, one that intake put on hold, and
     three issues in the queue."""
     sandbox.scenario(intake=[{"decision": "NEEDS-INFO", "questions": ["Which file should it go in?"]}])
     sandbox.add_issue(1, "Add an export button")
@@ -70,6 +73,9 @@ async def populate(sandbox, factory) -> None:
         sandbox.add_issue(number, title)
         await factory.run_issue(number)
     await settle(factory)
+    sandbox.add_issue(11, "Check the import file's columns")
+    await factory.run_issue(11)
+    await settle(factory)
 
     sandbox.scenario(intake=[{"decision": "WAIT", "waits_for": [3], "why": "It changes the report code of #3."}])
     sandbox.add_issue(10, "Add a time zone to report dates")
@@ -84,14 +90,20 @@ async def populate(sandbox, factory) -> None:
     await factory.refresh_issues()
 
 
-def merge_on_start(app, factory, job_ids: list[str]) -> None:
-    """Start merging these approved jobs, in order, once the server is up. They can't be started before it:
-    the merge queue lives in memory, and the server's startup marks a running job as interrupted."""
+def merge_on_start(app, sandbox, factory, held: str, job_ids: list[str]) -> None:
+    """Once the server is up, start merging `held` until the base's failing checks hold it, then these approved
+    jobs, in order, with checks that stay pending. They can't be started before the server: the merge queue lives
+    in memory, and the server's startup marks a running job as interrupted."""
     serve = app.router.lifespan_context
 
     @asynccontextmanager
     async def lifespan(app):
         async with serve(app) as state:
+            await factory.merge(held)
+            while held not in factory.merge_held and held in factory.tasks:
+                await asyncio.sleep(0.1)
+            # The checks of the next job to merge stay pending all session, so the Merging column keeps every card.
+            sandbox.set_ci(ci_pending=10**9)
             for job_id in sorted(job_ids):
                 await factory.merge(job_id)
             yield state
@@ -120,14 +132,15 @@ def main() -> int:
     if not args.empty:
         asyncio.run(populate(sandbox, factory))
         factory = sandbox.factory()  # a fresh one for the server's own event loop
-        asyncio.run(factory.refresh_issues())  # so the queue shows without a click on Refresh
-        # The checks of the first job to merge stay pending all session, so the Merging column keeps both cards.
+        # The base's own tests fail, and so does every PR's `CI / tests` that has that base merged in.
+        sandbox.set_base_ci({"*": {"lint": "pass", "tests": "fail"}}, ci_from_base=True)
+        asyncio.run(factory.refresh_issues())  # so the queue and the base's checks show without a click on Refresh
         factory.config.data["ci"] = {**factory.config.data.get("ci", {}), "timeout": 24 * 3600, "poll": 1}
-        sandbox.set_ci(ci_pending=10**9)
     print(f"factory demo: http://127.0.0.1:{args.port}/#/r/repo  (data in {folder})", flush=True)
     app = create_app(factory)
     if not args.empty:
-        merge_on_start(app, factory, [job["id"] for job in factory.store.jobs.values() if job["issue"] in (8, 9)])
+        merge_on_start(app, sandbox, factory, factory.store.by_issue(11)["id"],
+                       [job["id"] for job in factory.store.jobs.values() if job["issue"] in (8, 9)])
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning",
                 timeout_graceful_shutdown=2)
     return 0

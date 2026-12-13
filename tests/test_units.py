@@ -683,7 +683,13 @@ def test_app_js_merging_column():
                 {"stage": "merging", "merge_position": 0, "merge_phase": None},
                 {"stage": "merging", "merge_position": 1},
                 {"stage": "merging", "merge_position": 2, "merge_waits_for": 46},
-                {"stage": "approved", "merge_after": 5}, {"stage": "merging"}, {"stage": "build"}]
+                {"stage": "approved", "merge_after": 5}, {"stage": "merging"}, {"stage": "build"},
+                {"stage": "merging", "merge_position": 1, "merge_phase": "base", "merge_hold": {
+                    "base": "main", "commit": "abc1234def", "since": "t", "checks": [
+                        {"name": "CI / tests", "url": "https://x/runs/1"}, {"name": "lint", "url": None}]}},
+                {"stage": "merging", "merge_position": 1, "merge_phase": "base", "merge_hold": {
+                    "base": "main", "commit": "abc1234def", "since": "t", "checks": [
+                        {"name": "deploy", "url": None}]}}]
     parity = [{"stage": "needs-info"}, {"stage": "needs-human"}, {"stage": "approved", "pr": 7},
               {"stage": "build", "error": "boom"}, {"stage": "cancelled"}, {"stage": "build"},
               {"stage": "approved", "pr": 7, "merge_after": 3}, {"stage": "merging", "merge_position": 1},
@@ -707,7 +713,9 @@ def test_app_js_merging_column():
         {"tone": "idle", "text": "Waiting for its turn (2nd)"},
         {"tone": "idle", "text": "Waits for #46 to merge first"},
         {"tone": "idle", "text": "Merges after #5"},
-        None, None]
+        None, None,
+        {"tone": "idle", "text": "Waiting for main's checks · CI / tests, lint", "url": "https://x/runs/1"},
+        {"tone": "idle", "text": "Waiting for main's checks · deploy", "url": None}]
     assert out["ordinals"] == ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "23rd", "101st",
                                "111th"]
     assert out["slots"] == [True, False]

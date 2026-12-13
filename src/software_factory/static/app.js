@@ -375,6 +375,11 @@ function ordinal(n) {
 function mergeStatus(job) {
   if (setAside(job)) return { tone: "idle", text: `Merges after #${job.merge_after}` };
   if (job.stage !== "merging" || typeof job.merge_position !== "number") return null;
+  if (job.merge_phase === "base" && job.merge_hold) {
+    const hold = job.merge_hold;
+    return { tone: "idle", text: `Waiting for ${hold.base}'s checks · ${hold.checks.map((c) => c.name).join(", ")}`,
+      url: (hold.checks[0] || {}).url || null };
+  }
   if (job.merge_position === 0) {
     const phase = {
       sync: `bringing in ${job.base}`,
@@ -503,7 +508,9 @@ function jobCard(job) {
       stagePill(job)),
     h("div", { class: "title", title: job.title }, job.title),
     finished ? null : track(job),
-    need ? h("div", { class: `cta ${need.tone}`, title: need.why || null }, need.text,
+    need ? h("div", { class: `cta ${need.tone}`, title: need.why || null },
+      need.url ? h("a", { href: need.url, target: "_blank", rel: "noopener", onclick: (e) => e.stopPropagation() },
+        need.text) : need.text,
       need.why ? h("span", { class: "why" }, need.why) : null) : null,
     h("div", { class: "meta" },
       job.round ? h("span", {}, `round ${job.round}/${job.round_limit}`) : null,
@@ -1149,6 +1156,13 @@ async function renderBanner(job) {
   } else if (job.stage === "approved") {
     fill(el, h("div", { class: "banner info" },
       `Approved. Merge PR #${job.pr} here or on GitHub to finish, or send feedback for another round.`));
+  } else if (job.merge_phase === "base" && job.merge_hold) {
+    const hold = job.merge_hold;
+    const url = (hold.checks[0] || {}).url;
+    fill(el, h("div", { class: "banner info" },
+      `Waiting for ${hold.base}'s checks: ${hold.checks.map((c) => c.name).join(", ")} fail on ${hold.base} at `
+      + `${hold.commit.slice(0, 7)} too. The factory merges this PR once they pass.`,
+      url ? [" ", h("a", { href: url, target: "_blank", rel: "noopener" }, "See the failing run ↗")] : null));
   } else if (onHold(job)) {
     const waits = (job.requires || []).map((n) => `#${n}`).join(", ") || "other work";
     fill(el, h("div", { class: "banner info" },
