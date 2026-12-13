@@ -347,6 +347,7 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
 /* collapsed, Done is a narrow strip: its arrows button with the count under it */
 .column.done.collapsed .column-head { flex-direction: column; padding: 9px 6px; }
 .column.done.collapsed .column-head :is(.dot, h2, .caption) { display: none; }
+.column.done.collapsed { background: transparent; }  /* collapsed, no panel: just the button and the count on the page */
 .column-body { flex: 1; overflow-y: auto; padding: 3px 10px 12px; display: flex; flex-direction: column; gap: 8px; }
 .none {
   margin: 4px 0;

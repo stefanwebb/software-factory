@@ -1100,6 +1100,10 @@ def test_app_js_board_collapses_done_column():
     phone = css[css.index("@media (max-width: 600px), (max-width: 900px) and (max-height: 500px)"):]
     phone = phone[:phone.index("\n}\n")]
     assert "done-toggle" not in phone  # the phone layout hides .rail-toggle, but not this button
+    column = css[css.index(".column {"):]
+    assert "background: var(--tray)" in column[:column.index("}")]
+    assert ".column.done.collapsed { background: transparent; }" in css  # collapsed, the strip draws no panel
+    assert css.count(".column.done.collapsed { scroll-snap-align: none; }") == 2
 
 
 def test_page_has_a_feedback_view():
