@@ -155,6 +155,12 @@ class Sandbox:
         state["issue_list_fails"] = flag
         self.gh_state.write_text(json.dumps(state))
 
+    def set_queue_list_fails(self, flag: bool) -> None:
+        """Make `gh issue list --label` (the open queued issues) fail, and no other call."""
+        state = self.gh()
+        state["queue_list_fails"] = flag
+        self.gh_state.write_text(json.dumps(state))
+
     def comment_as(self, number: int, login: str | None, body: str) -> None:
         """A comment on an issue; `login=None` is one whose author account was deleted."""
         state = self.gh()

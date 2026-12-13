@@ -15,6 +15,7 @@ from typing import Any
 
 FIXED_ROLES = ("intake", "spec-writer", "builder", "approver", "merger")
 MIN_WATCH_INTERVAL = 30
+MIN_ISSUES_INTERVAL = 5
 
 
 class ConfigError(Exception):
@@ -25,6 +26,14 @@ def check_watch_interval(value: object) -> int:
     """A watch interval is 0 (off) or a whole number of seconds, at least MIN_WATCH_INTERVAL."""
     if isinstance(value, bool) or not isinstance(value, int) or (value != 0 and value < MIN_WATCH_INTERVAL):
         raise ConfigError(f"[watch] interval must be 0 (off) or at least {MIN_WATCH_INTERVAL} seconds, got {value}")
+    return value
+
+
+def check_issues_interval(value: object) -> int:
+    """A quick-check interval is 0 (off) or a whole number of seconds, at least MIN_ISSUES_INTERVAL."""
+    if isinstance(value, bool) or not isinstance(value, int) or (value != 0 and value < MIN_ISSUES_INTERVAL):
+        raise ConfigError(f"[watch] issues_interval must be 0 (off) or a whole number of at least "
+                          f"{MIN_ISSUES_INTERVAL} seconds, got {value}")
     return value
 
 
@@ -174,6 +183,10 @@ class Config:
     @property
     def watch_interval(self) -> int:
         return check_watch_interval(self.data.get("watch", {}).get("interval", 0))
+
+    @property
+    def watch_issues_interval(self) -> int:
+        return check_issues_interval(self.data.get("watch", {}).get("issues_interval", 0))
 
     @property
     def escalate_paths(self) -> list[str]:

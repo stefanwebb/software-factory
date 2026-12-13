@@ -81,11 +81,17 @@ class Factory:
         # Auto-refresh: `watch` None means no flag (the saved state), 0 starts it off, N > 0 starts it on every N s.
         watch = None if watch is None else check_watch_interval(watch)
         self.auto_interval = watch or config.watch_interval or 60
+        # Quick checks (the queued issues alone) between full checks; 0 when off or no shorter than a full check.
+        quick = config.watch_issues_interval
+        self.issues_interval = quick if 0 < quick < self.auto_interval else 0
         self.auto_checked_at: str | None = None  # when the last check read the queue
         self._stopping = False  # shutdown has begun: jobs it cancels start no check
         self._sleeping = False  # the auto-refresh loop is waiting for its next check
         self.watcher: asyncio.Task | None = None
         self.watch_sleep = asyncio.sleep
+        self.watch_clock = time.monotonic  # when the next full check is due, between quick checks
+        self._quick_ok = True  # quick checks may run: no check has failed since the last one that succeeded
+        self._quick_failure_said = False  # a failed quick check was noticed since the last successful check
         self.paths = config.paths
         self.store = Store(config)
         self.gh = gh or GitHub(self.paths.repo)
@@ -100,6 +106,7 @@ class Factory:
         self.auto_on = self._load_auto() if watch is None else watch > 0
         self.dependencies: dict = {"edges": [], "cycles": []}
         self._cycles_seen: set[frozenset[int]] = set()
+        self._outside: dict[int, dict | None] = {}  # required issues outside the queue, as the last check read them
         self.blocked: dict[int, str] = {}  # issue number → why `_create` refused it as unapproved
         self.merge_queue: list[str] = []  # jobs at the merge step, in order of arrival; one merges at a time
         self.merge_holder: str | None = None  # the job whose turn it is
@@ -235,18 +242,30 @@ class Factory:
                 except Exception as e:  # noqa: BLE001 - one PR's feedback shouldn't stop the refresh
                     self.notice(f"{job['id']}: couldn't take feedback from PR #{job['pr']}: {e}")
         issues = await self.gh.list_issues(self.config.labels["queue"])
-        entries = {}
-        for i in issues:
-            job = self.store.by_issue(i["number"])
-            entries[i["number"]] = self._entry(i["number"], i["title"], i["url"], author_login(i), job)
+        queued = {i["number"] for i in issues}
         for job in list(self.store.jobs.values()):  # on hold, and its issue was closed or lost the label meanwhile
-            if job["stage"] == "on-hold" and job["issue"] not in entries and job["id"] not in self.tasks:
+            if job["stage"] == "on-hold" and job["issue"] not in queued and job["id"] not in self.tasks:
                 (self.job_dir(job) / "rejection.md").write_text(
                     f"REJECTED\n\nIssue #{job['issue']} left the queue (closed, or its "
                     f"{self.config.labels['queue']} label removed) while the job was on hold.\n")
                 move(job, "rejected")
                 self.note(job, f"issue #{job['issue']} left the queue while the job was on hold")
                 await self._cleanup(job)
+        outside: dict[int, dict | None] = {}
+        await self._rebuild_queue(issues, outside)
+        self._outside = outside
+        self.issues_at = now()
+        self._publish_issues()
+        await self._read_base_checks()
+        await self.sync_checkout()
+
+    async def _rebuild_queue(self, issues: list[dict], outside: dict[int, dict | None]) -> None:
+        """Set the queue and its dependencies from the queued issues GitHub listed. `outside` holds what is known
+        about required issues outside the queue; one it has no answer for is looked up and added."""
+        entries = {}
+        for i in issues:
+            job = self.store.by_issue(i["number"])
+            entries[i["number"]] = self._entry(i["number"], i["title"], i["url"], author_login(i), job)
         edges = {(i["number"], n) for i in issues for n in deps.parse_requires(i["number"], i.get("body") or "")}
         found = deps.cycles(edges, set(entries))
         cyclic = {(a, b) for c in found for a in c for b in c}
@@ -256,7 +275,6 @@ class Factory:
                 self.notice(f"Dependency cycle among {', '.join(f'#{n}' for n in c)}: "
                             "ignoring those declarations; they run in issue-number order.")
         self._cycles_seen = {frozenset(c) for c in found}
-        outside: dict[int, dict | None] = {}
         for number, entry in entries.items():
             requires = sorted(n for a, n in edges if a == number)
             entry["requires"] = requires
@@ -264,10 +282,6 @@ class Factory:
         self._entries, self._default_order = entries, deps.start_order(sorted(entries), edges)
         self.issues = self._ordered()
         self.dependencies = {"edges": [{"issue": a, "requires": n} for a, n in sorted(edges)], "cycles": found}
-        self.issues_at = now()
-        self._publish_issues()
-        await self._read_base_checks()
-        await self.sync_checkout()
 
     async def _read_base_checks(self) -> None:
         """Keep the base branch's own checks in `base_checks`, when the PR's checks are required. A failed read
@@ -347,7 +361,8 @@ class Factory:
         os.replace(tmp, path)
 
     def auto_state(self) -> dict:
-        return {"on": self.auto_on, "interval": self.auto_interval, "checked_at": self.auto_checked_at}
+        return {"on": self.auto_on, "interval": self.auto_interval, "issues_interval": self.issues_interval,
+                "checked_at": self.auto_checked_at}
 
     def _publish_auto(self) -> None:
         self.bus.publish({"type": "auto", "auto": self.auto_state()})
@@ -434,17 +449,8 @@ class Factory:
                     continue  # waits for what it depends on; Run on the issue overrides this
                 job = self.store.by_issue(issue["number"])
                 if job is None:
-                    before = self.blocked.get(issue["number"])
-                    try:
-                        await self._create(issue["number"])
-                    except Unapproved as e:
-                        if str(e) != before:
-                            self.notice(str(e))
-                        continue
-                    except Exception as e:  # noqa: BLE001
-                        self.notice(f"Issue #{issue['number']}: {e}")
-                        continue
-                    free -= 1
+                    if await self._start_issue(issue["number"]):
+                        free -= 1
                 elif job["stage"] == "on-hold" and job["id"] not in self.tasks:
                     await self._reopen_intake(job, "what it was waiting for has merged")
                     self._start(job)
@@ -456,6 +462,64 @@ class Factory:
                         free -= 1
             self.bus.publish({"type": "state", "state": self.snapshot()})
             return True
+
+    async def _start_issue(self, number: int) -> bool:
+        """Create and start the job for a queued issue; False, with a notice, when it can't be."""
+        before = self.blocked.get(number)
+        try:
+            await self._create(number)
+        except Unapproved as e:
+            if str(e) != before:
+                self.notice(str(e))
+            return False
+        except Exception as e:  # noqa: BLE001
+            self.notice(f"Issue #{number}: {e}")
+            return False
+        return True
+
+    async def _quick_fill(self) -> bool:
+        """A quick check: re-read only the queued issues and start jobs for new ones; False when the list couldn't
+        be read. Everything else (PRs, feedback, needs-info and on-hold jobs, base checks) waits for a full check.
+        It publishes nothing when the queue is unchanged and nothing started."""
+        async with self.lock:
+            try:
+                issues = await self.gh.list_issues(self.config.labels["queue"])
+            except Exception as e:  # noqa: BLE001 - surfaced to the UI once; the full check goes on
+                self._quick_failed(e)
+                return False
+            before = (self.issues, self.dependencies)
+            await self._rebuild_queue(issues, self._outside)
+            started = False
+            free = self.config.concurrency - self.slots_used()
+            for issue in self.issues:
+                if free <= 0:
+                    break
+                if issue["blocked_by"] or self.store.by_issue(issue["number"]) is not None:
+                    continue
+                if await self._start_issue(issue["number"]):
+                    started = True
+                    free -= 1
+            if started or (self.issues, self.dependencies) != before:
+                self.issues_at = now()
+                self._publish_issues()
+                self.bus.publish({"type": "state", "state": self.snapshot()})
+            self._quick_ok, self._quick_failure_said = True, False
+            return True
+
+    def _quick_failed(self, error: Exception) -> None:
+        """Pause quick checks until a check succeeds; say so once per run of failures."""
+        self._quick_ok = False
+        if not self._quick_failure_said:
+            self._quick_failure_said = True
+            self.notice(f"Auto-refresh: couldn't check for new issues: {error}")
+
+    async def quick_tick(self) -> bool:
+        """One quick check; True when it read the queued issues."""
+        try:
+            return await self._quick_fill()
+        except Exception as e:  # noqa: BLE001 - surfaced to the UI; the loop goes on
+            self._quick_failed(e)
+            return False
 
     def slots_used(self) -> int:
         """Jobs holding a concurrency slot: every running job except those waiting for their turn to merge."""
@@ -469,15 +533,36 @@ class Factory:
         self.watcher = asyncio.create_task(self._watch(), name="watcher")
 
     async def _watch(self) -> None:
+        """Full checks every `auto_interval`; with `issues_interval`, quick checks every `issues_interval` between
+        them, while the last check succeeded. The last wait before a full check is shortened to keep it on time."""
         while self.auto_on and not self._stopping:
             await self.watch_tick()
             if not self.auto_on:
                 break
-            self._sleeping = True
-            try:
-                await self.watch_sleep(self.auto_interval)
-            finally:
-                self._sleeping = False
+            if not self.issues_interval:
+                await self._wait(self.auto_interval)
+                continue
+            due = self.watch_clock() + self.auto_interval
+            while True:
+                left = due - self.watch_clock()
+                if self._quick_ok and left > self.issues_interval:
+                    await self._wait(self.issues_interval)
+                    if not self.auto_on or self._stopping:
+                        return
+                    await self.quick_tick()
+                    if not self.auto_on:
+                        return
+                    continue
+                if left > 0:
+                    await self._wait(left)
+                break
+
+    async def _wait(self, seconds: float) -> None:
+        self._sleeping = True
+        try:
+            await self.watch_sleep(seconds)
+        finally:
+            self._sleeping = False
 
     async def watch_tick(self) -> bool:
         """One auto-refresh check; True when it read the queue."""
@@ -485,8 +570,11 @@ class Factory:
             read = await self._fill()
         except Exception as e:  # noqa: BLE001 - surfaced to the UI; the loop goes on
             self.notice(f"Auto-refresh: couldn't check the queue: {e}")
+            self._quick_ok = False
             return False
+        self._quick_ok = read
         if read:
+            self._quick_failure_said = False
             self.auto_checked_at = now()
             self._publish_auto()
         return read
