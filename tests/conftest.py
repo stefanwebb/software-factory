@@ -261,14 +261,23 @@ def machine_home(tmp_path: Path, monkeypatch) -> Path:
     return home
 
 
+def identify(repo: Path) -> None:
+    """Give a test repository its own git identity. Agents commit with the identity in their repository's
+    config and nothing from the environment (`Sandbox._gitconfig`), so every repository a test's agents
+    commit in needs this: a clone without it only works where git can guess an identity or the developer
+    has a global one, which CI's runners can't and don't. `useConfigOnly` stops the guessing everywhere."""
+    for k, v in (("user.email", "factory@example.com"), ("user.name", "Factory Test"), ("user.useConfigOnly", "true"),
+                 ("commit.gpgsign", "false")):
+        sh(repo, "git", "config", k, v)
+
+
 def build_sandbox(tmp_path: Path, setenv) -> Sandbox:
     """A scratch repository with a bare `origin`, set up for the fake CLIs; `setenv(name, value)` sets the
     environment they read. The `sandbox` fixture uses it, and so does scripts/demo_server.py."""
     origin, repo = tmp_path / "origin.git", tmp_path / "repo"
     sh(tmp_path, "git", "init", "-q", "--bare", "-b", "main", str(origin))
     sh(tmp_path, "git", "clone", "-q", str(origin), str(repo))
-    for k, v in (("user.email", "factory@example.com"), ("user.name", "Factory Test"), ("commit.gpgsign", "false")):
-        sh(repo, "git", "config", k, v)
+    identify(repo)
     (repo / "factory").mkdir()
     (repo / "factory" / "config.toml").write_text(CONFIG.format(auto_merge="false",
                                                                 token_file=tmp_path / "no-token-file"))
