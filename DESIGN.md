@@ -433,7 +433,7 @@ GitHub shows #N closed by a merged PR (read with `gh api graphql`, because
 `gh issue view` can't tell). A rejected job, an issue closed without a
 merged PR (a direct commit included), an open issue outside the queue, or a
 lookup that fails all keep blocking. Auto-refresh's checks (on the timer,
-after a job finishes, after filing a follow-up) skip a blocked issue without using a slot, and doesn't restart a
+after a job finishes) and the start that follows filing a follow-up skip a blocked issue without using a slot, and doesn't restart a
 blocked `needs-info` or `on-hold` job. The queue is ordered prerequisites first, lowest
 number on ties, so with no declarations it is still issue-number order.
 Issues that require each other in a cycle raise one notice, and those edges
@@ -588,6 +588,8 @@ measures the full interval from the end of its own full check on
 wait is shortened. A failed check of either kind pauses quick checks until
 one succeeds, and a failing quick check gives one notice per run of failures.
 An interval at or above the full one has no effect and shows as 0 in `auto`.
+Filing a follow-up runs no check: it only runs a quick check's start loop
+(`_start_queued`) on the queue it already holds (see follow-ups below).
 
 The state is per repository, in `factory/auto-refresh.json` (`{"on": bool}`,
 written atomically, gitignored), so it survives a restart and every window
@@ -623,7 +625,7 @@ usually none) in their structured output. The orchestrator keeps the items on
 the job and in `follow-ups.md`, skipping titles the job already has, and the
 board lists the open ones under **Next steps**. **File issue** makes
 the server call `gh issue create` with the title, a quoted body and the queue
-label, record the issue on the follow-up and, while Auto-refresh is on, run a check. No
+label, record the issue on the follow-up and put it in the queue at once. No
 link has to fit a URL, so the body isn't capped below GitHub's own limit.
 **Open issue** keeps the older path for a suggestion worth editing first: it
 opens GitHub's new-issue page pre-filled with the same title, body and label
@@ -632,11 +634,24 @@ is filed until the operator submits that page. The
 factory never files a suggestion by itself: an agent's text would otherwise
 become a labelled issue, and so the factory's next job, with no human reading
 it first. The click on the board is that human step. A follow-up is filed at
-most once (a lock, and a filed one can't be restored). The new issue has the
-highest number, so it goes last in the queue; with Auto-refresh on, its job
-starts when a slot is free, and like every check, the one after filing never
-restarts a job that stopped with an error. With it off, filing reads nothing
-more from GitHub. One click is a thin review, though, so the body starts with a hidden
+most once (a lock, and a filed one can't be restored). The factory already
+knows the new issue's number, URL, title, body, label and author (the
+operator's login, read before the create), so no GitHub call follows the
+create: `_rebuild_queue` adds the issue last in the queue from what was sent,
+and the Queue column shows it at once, whether Auto-refresh is on or off. A
+required issue that would need a lookup counts as unknown until the next check
+reads it. With Auto-refresh on, filing then runs the quick check's start loop
+(`_start_queued`): the issues ahead start first, the new one starts if a slot is
+still free, and nothing is reopened or restarted. GitHub's issue list lags
+behind a create, so checks keep a filed issue queued until the list has shown
+it once; from then on the list alone decides. If it never does within
+`FILED_KEEP` (5 minutes on `watch_clock`), it leaves the queue with one notice.
+GitHub's label event can lag too: for an issue filed less than
+`LABEL_TIME_GRACE` (2 minutes) ago, an unknown label time is `LabelPending`, a
+quiet refusal that sets no blocked reason, so the next check tries again; after
+that, it blocks as for any issue, so the approval check still fails closed. Run
+during the grace answers 409. Both are kept in memory only: after a restart the
+issue arrives from GitHub's list like any other, with no grace. One click is a thin review, though, so the body starts with a hidden
 `<!-- software-factory:follow-up -->` marker. `issue_markdown` then gives the
 issue an "Agent-written" section in `issue.md`, and intake's prompt treats
 such issues as untrusted: it checks their claims, gives a vague one the
