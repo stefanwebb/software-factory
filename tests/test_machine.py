@@ -63,8 +63,8 @@ def test_the_list_names_repositories_uniquely(sandbox, tmp_path, machine_home):
 
 
 def test_only_a_set_up_repository_can_be_listed(tmp_path, machine_home, monkeypatch):
-    # tmp_path may itself sit inside a checkout (a sandbox's TMPDIR can): don't let git look above it
-    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.resolve().parent))
+    # git must not find a repository above tmp_path (the temp folder can sit inside one, as in a factory sandbox)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
     bare = tmp_path / "bare"
     bare.mkdir()
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=bare, check=True)
@@ -259,16 +259,20 @@ def test_page_keeps_every_view_and_call_inside_a_repository():
     js = STATIC.joinpath("app.js").read_text()
     # Calls about jobs, issues, follow-ups and the queue go through repoPath(); only the machine's routes are spelled out.
     assert set(re.findall(r'[`"](/api/[a-z/]*)', js)) == {"/api/repos/", "/api/repos/sync", "/api/events"}
-    # The graph and the pipeline are views of one repository, like its board, its jobs and its denials.
-    assert r"new RegExp(`^#\\/r\\/([^/]+)(?:\\/(job)\\/([^/]+)|\\/(${NAMED_VIEWS}))?$`)" in js
-    assert 'const NAMED_VIEWS = [...FRONT_VIEWS.slice(1), "denials"].join("|");' in js
+    # The dependency graph, pipeline, usage and feedback are views of one repository, like its board and its jobs;
+    # the old denials address still matches, and opens the feedback view.
+    assert "`^#/r/([^/]+)(?:/(job)/([^/]+)|/(${NAMED_VIEWS}))?$`" in js
+    assert 'graph: { label: "Graph", rest: "/graph"' in js and 'usage: { label: "Usage", rest: "/usage"' in js
+    assert 'pipeline: { label: "Pipeline", rest: "/pipeline"' in js
+    assert 'feedback: { label: "Feedback", rest: "/feedback"' in js and '"denials"].join("|")' in js
     assert "S.deps = r ? r.deps : NO_DEPS;" in js
-    assert not re.search(r'[`"]#/(job|graph|pipeline|denials)', js)
-    # The repository tabs and the Board | Graph | Pipeline tabs share the bar under the top bar.
+    assert not re.search(r'[`"]#/(job|graph|pipeline|usage|feedback|denials)', js)
+    # The repository tabs and the Board | Graph | Pipeline | Usage | Feedback tabs share the bar under the top bar.
     index = STATIC.joinpath("index.html").read_text()
     bar = index[index.index('<div class="subbar"'):]
     bar = bar[:bar.index("</div>")]
-    assert 'id="repos"' in bar and all(f'data-view="{v}"' in bar for v in ("board", "graph", "pipeline"))
+    views = ("board", "graph", "pipeline", "usage", "feedback")
+    assert 'id="repos"' in bar and all(f'data-view="{v}"' in bar for v in views)
 
 
 def test_page_script_registers_the_worker_and_notifies():

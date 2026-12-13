@@ -10,6 +10,7 @@ Everything about one repository is under /api/repos/{repo}:
     GET  …/state                              jobs, queue, totals
     GET  …/denials                            every job's refused tool calls, grouped by pattern
     GET  …/pipeline                           the pipeline as this repository's config sets it up
+    GET  …/usage?period=all|7d|30d            tokens, cost and time by step, model, round and job
     GET  …/jobs/{id}                          one job, with its files
     GET  …/jobs/{id}/runs/{run}/stream        SSE: one run's output, replayed then live
     GET  …/jobs/{id}/files/{path}             a file the job wrote
@@ -166,6 +167,13 @@ def create_app(target: Hub | Factory) -> FastAPI:
     @one.get("/pipeline")
     async def repo_pipeline(factory: Factory = Depends(repository)):
         return pipeline.describe(factory.config)
+
+    @one.get("/usage")
+    async def usage(period: str = "all", factory: Factory = Depends(repository)):
+        try:
+            return factory.usage(period)
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
 
     @one.get("/jobs/{job_id}")
     async def job(job_id: str, factory: Factory = Depends(repository)):
