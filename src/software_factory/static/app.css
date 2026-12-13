@@ -16,8 +16,8 @@
   --warn-bg: light-dark(#fbecc6, #35280c);
   --bad: light-dark(#b42318, #ff8577);
   --bad-bg: light-dark(#fde2dd, #3b1714);
-  --info: light-dark(#1d58c2, #8fb9ff);
-  --info-bg: light-dark(#dde8fc, #15263f);
+  --info: light-dark(#6d28d9, #c4b5fd);  /* not blue: the accent is */
+  --info-bg: light-dark(#ede9fe, #2a2050);
   --idle-bg: light-dark(#e8e5de, #2d2a26);
   --console-bg: light-dark(#191713, #0c0b0a);
   --console-text: #ddd8ce;
