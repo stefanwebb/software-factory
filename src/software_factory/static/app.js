@@ -473,7 +473,9 @@ function renderStats() {
     h("div", { class: "stat tokens" }, h("b", {}, fmtN(tok)), h("span", {}, "tokens")),
     h("div", { class: "stat" }, h("b", {}, fmtUSD(total)), h("span", {}, "API-equivalent")),
     st.auto && st.auto.on
-      ? h("div", { class: "stat" }, h("b", {}, `every ${st.auto.interval}s`),
+      ? h("div", { class: "stat" }, h("b", {}, st.auto.issues_interval
+            ? `issues every ${st.auto.issues_interval}s · full check every ${st.auto.interval}s`
+            : `every ${st.auto.interval}s`),
           h("span", {}, st.auto.checked_at ? `checked ${new Date(st.auto.checked_at).toLocaleTimeString()}` : "waiting for first check"))
       : null,
   );
