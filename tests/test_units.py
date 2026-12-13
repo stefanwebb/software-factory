@@ -697,7 +697,7 @@ def test_app_js_has_suggested_column_without_inner_html():
     js = resources.files("software_factory").joinpath("static/app.js").read_text()
     columns = js[js.index("const COLUMNS = ["):]
     columns = columns[:columns.index("];")]
-    assert re.findall(r'key: "(\w+)"', columns) == ["queue", "running", "waiting", "suggested", "done"]
+    assert re.findall(r'key: "(\w+)"', columns) == ["queue", "running", "merging", "waiting", "suggested", "done"]
     assert '{ key: "suggested", title: "Suggested next steps", empty: "No suggestions." }' in columns
     card = js[js.index("function suggestionCard("):]
     card = card[:card.index("\n}\n")]
@@ -726,7 +726,7 @@ def test_app_js_board_hides_done_until_asked():
     css = static.joinpath("app.css").read_text()
     assert 'body:not([data-view="board"]) .done-toggle' in css
     no_done = css[css.index(".kanban.no-done {"):]
-    assert "repeat(4," in no_done[:no_done.index("}")]
+    assert "repeat(5," in no_done[:no_done.index("}")]
 
 
 def test_page_has_a_feedback_view():
