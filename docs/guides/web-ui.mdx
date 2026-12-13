@@ -47,7 +47,6 @@ flowchart LR
     subgraph sub["Under it"]
         repos["Repositories"]
         toggle["Board · Graph · Pipeline · Usage · Tests · Feedback tabs"]
-        showdone["Show done (N)"]
     end
     subgraph board["Board (front page)"]
         queue["Queue · label factory"]
@@ -55,7 +54,7 @@ flowchart LR
         merging["Merging"]
         waiting["Waiting on you"]
         suggested["Next steps"]
-        done["Done (when shown)"]
+        done["Done (collapsed to a strip until opened)"]
         queue --- running --- merging --- waiting --- suggested --- done
     end
     subgraph graphview["Graph (…/graph)"]
@@ -134,14 +133,14 @@ The bar under the top bar holds the
 [repositories](#repositories) on the left and, on the right, the
 **Board | Graph | Pipeline | Usage | Tests | Feedback** tabs, which switch the front page between the board, the
 [dependency graph](#graph), the [pipeline](#pipeline), [usage](#usage), the [tests](#tests) and the
-[Feedback](#feedback) view. The current tab is underlined. The tabs are hidden on the job view. Next to them, on
-the board only, **Show done (N)** shows or hides the Done column; N is the number of merged and rejected jobs in
-the repository. The browser remembers the choice (`localStorage`) for every repository.
+[Feedback](#feedback) view. The current tab is underlined. The tabs are hidden on the job view.
 
 ### Board
 
 Five columns, left to right in the order work moves. Each scrolls separately
-and shows its count. Done is hidden until you press **Show done**, which adds it as a sixth column on the right. Columns
+and shows its count. After the fifth column, Done is collapsed to a narrow strip holding a **«** button and the number
+of merged and rejected jobs. Press **«** to open Done as a sixth column on the right, and **»** at the start of its
+header to collapse it again. The browser remembers the choice (`localStorage`) for every repository. Columns
 keep a minimum width: in a narrow window the board scrolls sideways, and on a phone it shows one column at a time.
 
 | Column | Shows |
@@ -151,7 +150,7 @@ keep a minimum width: in a narrow window the board scrolls sideways, and on a ph
 | **Merging** | Jobs at the merge step, in merge order: the one merging now first, then those waiting for their turn, then approved jobs set aside until another issue merges. One PR merges at a time. |
 | **Waiting on you** | `needs-info`, `needs-human`, `approved` and `cancelled` jobs, and jobs that stopped with an error and need **Resume**, including a stopped merge. An approved job set aside until another issue merges is in **Merging** instead. |
 | **Next steps** | Open follow-ups that agents suggested, across all jobs, newest first. |
-| **Done** | Only when shown: the last 30 merged or rejected jobs, newest first, with their total spend. |
+| **Done** | Only when opened: the last 30 merged or rejected jobs, newest first, with their total spend. |
 
 A job's card shows its issue number, a link to its PR, the stage, the title,
 round, risk, the review verdicts, cost and elapsed time. Once the merge step

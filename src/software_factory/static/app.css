@@ -201,9 +201,6 @@ body:not([data-view="pipeline"]) .pipeline, body[data-view="pipeline"] .kanban, 
 body:not([data-view="usage"]) .usage-view, body[data-view="usage"] .kanban, body[data-view="usage"] .layout { display: none; }
 body:not([data-view="blank"]) .blank, body[data-view="blank"] .kanban, body[data-view="blank"] .layout { display: none; }
 body[data-view="job"] .view-toggle, body[data-view="blank"] .view-toggle { display: none; }
-body:not([data-view="board"]) .done-toggle { display: none; }
-.done-toggle { flex: none; }
-.done-toggle[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 /* the front views as tabs: they fill the bar's height, so the current one's underline sits on its bottom edge */
 .view-toggle { position: relative; flex: none; align-self: stretch; display: flex; gap: 2px; margin: -6px 0; }
 .view-toggle a {
@@ -320,7 +317,7 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
   padding: 16px calc(20px + var(--safe-r)) calc(20px + var(--safe-b)) calc(20px + var(--safe-l));
   overflow-x: auto;
 }
-.kanban.no-done { grid-template-columns: repeat(5, minmax(250px, 1fr)); }  /* the Done column is hidden */
+.kanban.no-done { grid-template-columns: repeat(5, minmax(250px, 1fr)) auto; }  /* Done is collapsed to a strip */
 .column {
   display: flex;
   flex-direction: column;
@@ -349,6 +346,9 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
   font-variant-numeric: tabular-nums;
 }
 .column-head .caption { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+/* collapsed, Done is a narrow strip: its arrows button with the count under it */
+.column.done.collapsed .column-head { flex-direction: column; padding: 9px 6px; }
+.column.done.collapsed .column-head :is(.dot, h2, .caption) { display: none; }
 .column-body { flex: 1; overflow-y: auto; padding: 3px 10px 12px; display: flex; flex-direction: column; gap: 8px; }
 .none {
   margin: 4px 0;
@@ -571,7 +571,7 @@ button.pill { margin: 0; border: none; text-align: inherit; }
 .board { border-right: 1px solid var(--border); overflow-y: auto; padding: 12px 12px calc(14px + var(--safe-b)) calc(12px + var(--safe-l)); background: var(--tray); }
 .board .back { display: inline-block; margin: 0 2px; font-weight: 600; font-size: 13px; }
 .rail-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 12px; }
-.rail-toggle { font-size: 14px; line-height: 1.2; }
+.rail-toggle, .done-toggle { font-size: 14px; line-height: 1.2; }
 .layout.rail-collapsed { grid-template-columns: auto 1fr; }
 .layout.rail-collapsed .board { padding: 12px 8px; overflow: hidden; }
 .layout.rail-collapsed .rail-head { flex-direction: column; align-items: flex-start; }
@@ -684,7 +684,9 @@ table.usage tfoot td { font-weight: 650; border-bottom: none; }
 }
 @media (max-width: 1100px) {
   .kanban, .kanban.no-done { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(270px, 78vw); scroll-snap-type: x proximity; }
+  .kanban.no-done { grid-template-columns: repeat(5, minmax(270px, 78vw)) auto; }
   .column { scroll-snap-align: start; }
+  .column.done.collapsed { scroll-snap-align: none; }
   .stats .stat:nth-child(n+3) { display: none; }
 }
 @media (max-width: 900px) {
@@ -790,7 +792,6 @@ table.usage tfoot td { font-weight: 650; border-bottom: none; }
   .repos { flex: 1 0 100%; }
   .view-toggle { flex: 1; min-width: 0; margin: 0; overflow-x: auto; scrollbar-width: none; }
   .view-toggle a { flex: none; padding: 0 10px; }
-  .done-toggle { flex: none; }
 
   /* the board: one column at a time, the next one peeking in */
   .kanban, .kanban.no-done {
@@ -799,7 +800,9 @@ table.usage tfoot td { font-weight: 650; border-bottom: none; }
     padding: 12px calc(12px + var(--safe-r)) calc(12px + var(--safe-b)) calc(12px + var(--safe-l));
     scroll-snap-type: x mandatory;
   }
+  .kanban.no-done { grid-template-columns: repeat(5, calc(100% - 24px)) auto; }
   .column { scroll-snap-align: center; }
+  .column.done.collapsed { scroll-snap-align: none; }
 
   .pane { padding: 12px calc(12px + var(--safe-r)) calc(16px + var(--safe-b)) calc(12px + var(--safe-l)); }
   .table-wrap td:first-child, .table-wrap th:first-child { min-width: 8em; white-space: normal; }
