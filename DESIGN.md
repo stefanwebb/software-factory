@@ -327,6 +327,23 @@ for them. The marker can only lower trust, so anyone may add it. Follow-ups
 are read from output that `_agent` has already redacted, and a replay records
 none.
 
+Repeats are stopped in two layers. First, each builder, reviewer and approver
+run reads the repository's issues once (`gh issue list --state all`, 500 at
+most), and its prompt lists existing suggestion and issue titles as data:
+capped, JSON-quoted one per line, redacted and fenced, so the agent can skip
+work that is already known even when it would word it differently. Second,
+the orchestrator drops any item whose normalised title (case-folded,
+whitespace collapsed, trailing punctuation removed) matches a suggestion in
+the pool or an issue that counts, and notes each skip in the activity log.
+The pool is every suggestion of every job in this repository's store,
+whatever its status, so it is per repository. An issue counts while it is
+open or once it is closed as not planned; one closed as completed doesn't,
+since its work may need doing again. Matching is by title only: anything
+smarter would need a model call. If the issue read fails, the run carries on
+with the pool alone and the log says the issue check was skipped, so GitHub
+being down never fails a job. A replay neither reads issues nor shows the
+block.
+
 **One server per machine.** The page is meant to be one app you leave open,
 so one server serves every repository instead of one each. The list of
 repositories is the machine's (`~/.software-factory/repos.json`, edited by
