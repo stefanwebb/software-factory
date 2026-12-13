@@ -170,6 +170,12 @@ class Factory:
         log.info("%s: %s", job["id"], text)
         self.save(job)
 
+    def _acted(self, job: dict, action: str, by: str | None) -> None:
+        """Record that `by` (a Tailscale login; None for this computer) did `action` on the job, and save it."""
+        job.setdefault("actions", []).append({"action": action, "by": by, "at": now()})
+        del job["actions"][:-200]
+        self.save(job)
+
     def notice(self, text: str, level: str = "error") -> None:
         log.log(logging.ERROR if level == "error" else logging.INFO, text)
         self.bus.publish({"type": "notice", "level": level, "text": text})
@@ -312,16 +318,20 @@ class Factory:
             return None
         return {"issue": n, "kind": "closed", "reason": f"#{n} was closed without a merged PR"}
 
-    async def run_queue(self) -> None:
+    async def run_queue(self, *, by: str | None = None) -> None:
         """Drain the queue: keep `concurrency` jobs going until nothing is left to start."""
         self.drain_failed = set()
         self._set_draining(True)
-        await self._fill()
+        await self._fill(by=by, acted=True)
 
-    async def _fill(self, watch: bool = False) -> None:
+    async def _fill(self, watch: bool = False, *, by: str | None = None, acted: bool = False) -> None:
         """Start what the queue allows. A watch tick (`watch`) never restarts a job that stopped with an
         error, and leaves `draining` alone if the queue can't be read: retrying on a timer would spend
-        money on a broken job forever, so only a human's Resume or Run queue does that."""
+        money on a broken job forever, so only a human's Resume or Run queue does that.
+
+        With `acted` (a human's Run queue, never a watch tick or a refill), each job this call starts gets a
+        `run` entry by `by`."""
+        acted = acted and not watch
         async with self.lock:
             try:
                 await self.refresh_issues()
@@ -335,6 +345,8 @@ class Factory:
                 if (job["id"] not in self.tasks and job["id"] not in self.drain_failed
                         and not (watch and job.get("error"))):
                     self._start(job)
+                    if acted:
+                        self._acted(job, "run", by)
             free = self.config.concurrency - self.slots_used()
             for issue in self.issues:
                 if free <= 0:
@@ -345,7 +357,7 @@ class Factory:
                 if job is None:
                     before = self.blocked.get(issue["number"])
                     try:
-                        await self._create(issue["number"])
+                        created = await self._create(issue["number"])
                     except Unapproved as e:
                         if str(e) != before:
                             self.notice(str(e))
@@ -353,11 +365,15 @@ class Factory:
                     except Exception as e:  # noqa: BLE001
                         self.notice(f"Issue #{issue['number']}: {e}")
                         continue
+                    if acted:
+                        self._acted(created, "run", by)
                     free -= 1
                 elif job["stage"] == "needs-info" and job["id"] not in self.drain_failed:
                     if replied_since_question(await self.gh.issue(job["issue"]), operator):
                         await self._reopen_intake(job, "the author replied")
                         self._start(job)
+                        if acted:
+                            self._acted(job, "run", by)
                         free -= 1
             if not self.tasks:
                 self._set_draining(False)
@@ -389,14 +405,16 @@ class Factory:
         except Exception as e:  # noqa: BLE001 - surfaced to the UI; the loop goes on
             self.notice(f"Watch: couldn't check the queue: {e}")
 
-    async def run_issue(self, number: int) -> dict:
+    async def run_issue(self, number: int, *, by: str | None = None) -> dict:
         async with self.lock:
             job = self.store.by_issue(number)
             if job is None:
                 if self.slots_used() >= self.config.concurrency:
                     raise Refused(f"concurrency {self.config.concurrency} reached; wait for a job to finish")
-                return await self._create(number)
-        return await self.resume(job["id"])
+                job = await self._create(number)
+                self._acted(job, "run", by)
+                return job
+        return await self.resume(job["id"], by=by, action="run")
 
     async def _create(self, number: int) -> dict:
         issue = await self.gh.issue(number)
@@ -1403,15 +1421,17 @@ class Factory:
             raise Refused(f"{job_id} is {job['stage']}, not {' or '.join(stages)}")
         return job
 
-    async def feedback(self, job_id: str, text: str) -> dict:
+    async def feedback(self, job_id: str, text: str, *, by: str | None = None) -> dict:
         job = self._idle(job_id, "needs-human", "approved")
         if not text.strip():
             raise Refused("the feedback is empty")
         login = await self.gh.login()
         stage = job["stage"]
-        return await self._feedback_round(
+        await self._feedback_round(
             job, lambda k: f"# Feedback {k}\n\nFrom @{login} while the job was {stage}.\n\n{text.strip()}\n",
             mark_start=True)
+        self._acted(job, "feedback", by)
+        return job
 
     async def _pending_feedback(self, job: dict, operator: str) -> list[dict]:
         """What the operator wrote on the job's PR that no round has consumed yet (see `pr_feedback`)."""
@@ -1472,7 +1492,7 @@ class Factory:
         move(job, "build")
         return k
 
-    async def merge(self, job_id: str) -> dict:
+    async def merge(self, job_id: str, *, by: str | None = None) -> dict:
         job = self._idle(job_id, "approved")
         if not job["pr"]:
             raise Refused(f"{job_id} has no PR to merge")
@@ -1487,15 +1507,17 @@ class Factory:
         self.note(job, f"merge of PR #{job['pr']} requested by @{login}"
                        + (", without waiting for what it depends on" if job["merge_unordered"] else ""))
         self._start(job)
+        self._acted(job, "merge", by)
         return job
 
-    async def answer(self, job_id: str, text: str) -> dict:
+    async def answer(self, job_id: str, text: str, *, by: str | None = None) -> dict:
         job = self._idle(job_id, "needs-info")
         if not text.strip():
             raise Refused("the answer is empty")
         await self.gh.comment_issue(job["issue"], text.strip(), marker=False)
         await self._reopen_intake(job, "you answered on the issue")
         self._start(job)
+        self._acted(job, "answer", by)
         return job
 
     async def _reopen_intake(self, job: dict, why: str) -> None:
@@ -1510,7 +1532,7 @@ class Factory:
         move(job, "intake")
         self.note(job, f"back to intake: {why}")
 
-    async def reject(self, job_id: str, text: str) -> dict:
+    async def reject(self, job_id: str, text: str, *, by: str | None = None) -> dict:
         job = self._idle(job_id, *WAITING)
         if not text.strip():
             raise Refused("give a reason")
@@ -1527,9 +1549,10 @@ class Factory:
         move(job, "rejected")
         self.note(job, f"rejected by @{login}")
         await self._cleanup(job)
+        self._acted(job, "reject", by)
         return job
 
-    async def cancel(self, job_id: str) -> dict:
+    async def cancel(self, job_id: str, *, by: str | None = None) -> dict:
         job = self.store.get(job_id)
         task = self.tasks.get(job_id)
         if task:
@@ -1540,9 +1563,11 @@ class Factory:
             self.note(job, f"cancelled during {job['resume_stage']}")
         else:
             raise Refused(f"{job_id} isn't running")
+        self._acted(job, "cancel", by)
         return job
 
-    async def resume(self, job_id: str) -> dict:
+    async def resume(self, job_id: str, *, by: str | None = None, action: str = "resume") -> dict:
+        """Start a cancelled or stopped job again; `action` is what gets recorded (run_issue records `run`)."""
         job = self._idle(job_id)
         if job["stage"] == "cancelled":
             move(job, job["resume_stage"])
@@ -1550,6 +1575,7 @@ class Factory:
             raise Refused(f"{job_id} is {job['stage']}; nothing to resume")
         self.note(job, f"resumed at {job['stage']}")
         self._start(job)
+        self._acted(job, action, by)
         return job
 
     def set_follow_up(self, job_id: str, fid: str, status: str) -> dict:
