@@ -246,10 +246,15 @@ setting.
 ## The machine's settings
 
 There is one server per machine, so where it listens isn't a repository's
-setting. It lives in `~/.software-factory/config.toml`, an optional file you
-write by hand, next to the [list of repositories](/reference/cli#factory-add)
-and the agents' login token. A `[server]` table in a repository's
-`factory/config.toml` is ignored.
+setting. It lives in `~/.software-factory/config.toml`, an optional file
+next to the [list of repositories](/reference/cli#factory-add) and the agents'
+login token. A `[server]` table in a repository's `factory/config.toml` is
+ignored.
+
+Write the file by hand, or change these three settings from the web UI's
+[Settings](/guides/web-ui#settings) page on the same computer. Saving from the
+page rewrites the whole file: other tables and keys are kept, but comments and
+formatting are not. A file that isn't valid TOML is never overwritten.
 
 ```toml
 [server]
@@ -269,7 +274,8 @@ native = true
 </ParamField>
 <ParamField path="notify.native" type="boolean" default="true">
   Send a desktop notification when a job starts to need you and no open page is showing notifications of its own.
-  See [Notifications](/guides/web-ui#notifications).
+  See [Notifications](/guides/web-ui#notifications). Changed from the Settings page, it takes effect at once;
+  `host` and `port` take effect the next time `factory serve` starts.
 </ParamField>
 
 `FACTORY_HOME` moves the whole folder.
