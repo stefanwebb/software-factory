@@ -131,9 +131,19 @@ textarea {
 .badge.bad { background: var(--bad-bg); color: var(--bad); }
 
 /* notifications and installing */
-.bell { display: inline-flex; align-items: center; gap: 6px; }
-.bell svg { width: 14px; height: 14px; fill: currentColor; }
 .bell.on { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.bell.blocked { border-style: dashed; }
+.bell .i-bell, .bell.on .i-bell-off { display: none; }
+.bell.on .i-bell { display: block; }
+
+/* the top bar's icon buttons: one fixed size, whatever their state, so the bar doesn't shift */
+button.icon { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; }
+button.icon svg { width: 16px; height: 16px; fill: currentColor; }
+button.icon.busy { cursor: progress; }
+button.icon.busy svg { opacity: .5; }
+#run-queue .i-drain, #run-queue.draining .i-play { display: none; }
+#run-queue.draining .i-drain { display: block; animation: spin 1.6s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
 [hidden] { display: none !important; }
 .down {
   padding: 8px 20px;
@@ -640,7 +650,7 @@ table.usage tfoot td { font-weight: 650; border-bottom: none; }
   .layout.rail-collapsed .rail-head { flex-direction: row; justify-content: flex-start; margin-bottom: 0; }
   .runs { width: 200px; }
   .stats { display: none; }
-  .bell span, #install { display: none; }
+  #install { display: none; }
   .top-actions { margin-left: auto; }  /* push the actions right now that .stats is hidden */
 }
 @media (prefers-reduced-motion: reduce) {
