@@ -88,11 +88,11 @@ class Sandbox:
         state["issues"][str(number)]["labels"] = list(labels)
         self.gh_state.write_text(json.dumps(state))
 
-    def close_issue(self, number: int, merged_pr: int | None = None) -> None:
-        """Close an issue; with `merged_pr`, as closed by that pull request, merged."""
+    def close_issue(self, number: int, merged_pr: int | None = None, reason: str = "COMPLETED") -> None:
+        """Close an issue with state reason `reason`; with `merged_pr`, as closed by that pull request, merged."""
         state = self.gh()
         issue = state["issues"][str(number)]
-        issue["state"] = "CLOSED"
+        issue["state"], issue["state_reason"] = "CLOSED", reason
         if merged_pr is not None:
             issue["closed_by_pr"] = merged_pr
             pr = state["prs"].setdefault(str(merged_pr), {
@@ -124,6 +124,12 @@ class Sandbox:
     def set_offline(self, flag: bool) -> None:
         state = self.gh()
         state["offline"] = flag
+        self.gh_state.write_text(json.dumps(state))
+
+    def set_issue_list_fails(self, flag: bool) -> None:
+        """Make `gh issue list --state all` (the read of every issue) fail, and no other call."""
+        state = self.gh()
+        state["issue_list_fails"] = flag
         self.gh_state.write_text(json.dumps(state))
 
     def comment_as(self, number: int, login: str | None, body: str) -> None:

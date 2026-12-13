@@ -531,6 +531,8 @@ class Factory:
         outcome = RunOutcome(session_id=session)
         emit = self._log_writer(job, run)
         output, leaked = {}, False
+        suggests = role in ("builder", "approver") or role.startswith("reviewer-")
+        issues = None
         try:
             extra_args = self.config.claude_extra_args
             launch = await self._agent_launch(job, run, spec, cwd)
@@ -540,6 +542,9 @@ class Factory:
             prompt = self._header(job, cwd, role)
             if role.startswith("reviewer-") or role == "approver":
                 prompt += await self._base_guidance(job)
+            if suggests:
+                issues = await self._existing_issues(job, run)
+                prompt += self._existing_work(issues)
             await run_agent(binary=self.claude_bin, spec=spec, prompt=prompt + task, cwd=cwd,
                             session_id=session, resume=resume, add_dirs=[self.job_dir(job)],
                             extra_args=extra_args, emit=emit,
@@ -547,9 +552,8 @@ class Factory:
                             launch=launch)
             output, leaked = redact_data(outcome.output or {}, self.sandbox.secrets())
             run["status"] = "ok"
-            if (role in ("builder", "approver") or role.startswith("reviewer-")) and isinstance(output, dict) \
-                    and isinstance(items := output.get("follow_ups") or [], list):
-                self._record_follow_ups(job, run, role, items)
+            if suggests and isinstance(output, dict) and isinstance(items := output.get("follow_ups") or [], list):
+                self._record_follow_ups(job, run, role, items, issues)
         except asyncio.CancelledError:
             run["status"] = "cancelled"
             raise
@@ -570,9 +574,28 @@ class Factory:
             await self._update_pr(job)
         return output
 
-    def _record_follow_ups(self, job: dict, run: dict, role: str, items: list) -> None:
-        """Keep a run's suggested follow-ups on the job; `_agent` saves the job afterwards."""
-        if followups.record(job, run, role, items):
+    async def _existing_issues(self, job: dict, run: dict) -> list[dict] | None:
+        """The issues that count as existing work, read afresh for each run; None when GitHub can't be read."""
+        try:
+            return followups.counted_issues(await self.gh.issue_titles(followups.MAX_ISSUE_READ))
+        except Exception as e:
+            error = redact(str(e) or type(e).__name__, self.sandbox.secrets())[:200]
+            self.note(job, f"run {run['id']}: issue check skipped, couldn't read the repository's issues ({error})")
+            return None
+
+    def _existing_work(self, issues: list[dict] | None) -> str:
+        """The prompt block of existing suggestions and issues that agents are told not to suggest again."""
+        return redact(followups.prompt_block(self.store.jobs.values(), issues, issues is None),
+                      self.sandbox.secrets())
+
+    def _record_follow_ups(self, job: dict, run: dict, role: str, items: list, issues: list[dict] | None) -> None:
+        """Keep a run's suggested follow-ups on the job, skipping repeats of existing work; `_agent` saves the job."""
+        known = followups.known((j for j in self.store.jobs.values() if j["id"] != job["id"]), issues)
+        added, skipped = followups.record(job, run, role, items, known)
+        for title, what in skipped:
+            self.note(job, f'follow-up skipped ({role}, run {run["id"]}): "{title[:followups.MAX_PROMPT_TITLE]}" '
+                           f"duplicates {what}")
+        if added:
             self._write_follow_ups(job)
 
     def _write_follow_ups(self, job: dict) -> None:

@@ -131,7 +131,11 @@ spec writer don't have the field.
 
 The orchestrator records each item on the job (`follow_ups` in
 [job.json](/concepts/job-folder)) and in `follow-ups.md`, skipping
-items with an empty title and titles the job already has. They appear on the
+items with an empty title. It also drops repeats: an item whose title, compared
+case-insensitively and ignoring extra spaces and trailing punctuation, matches a
+suggestion already made in this repository (open, filed or dismissed) or an issue
+that is open or closed as not planned. Each one dropped is noted in the job's
+activity log. They appear on the
 board under [Suggested next steps](/guides/web-ui#board), where you can file
 one as a GitHub issue yourself. The factory never files them, and intake
 treats an issue filed this way as agent-written and less trusted.
