@@ -484,7 +484,9 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
 .card.suggestion details.body { margin-top: 6px; font-size: 12.5px; }
 .card.suggestion details.body summary, .handled summary { cursor: pointer; color: var(--muted); }
 .card.suggestion details.body .text { margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.card.suggestion .actions { display: flex; gap: 6px; margin-top: 8px; }
+.card.suggestion .actions { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+.card.suggestion .actions button.icon { width: 24px; height: 24px; }
+.card.suggestion .actions button.icon svg { width: 14px; height: 14px; }
 .handled { padding: 4px 2px; font-size: 12.5px; }
 .handled-item { padding: 6px 0; border-top: 1px solid var(--border); }
 .handled-item .title { font-weight: 500; }
@@ -700,6 +702,7 @@ table.usage tfoot td { font-weight: 650; border-bottom: none; }
    not a mouse. Every control is at least 44px to tap, and text fields don't make Safari zoom in on focus ---- */
 @media (max-width: 600px), (max-width: 900px) and (max-height: 500px) {
   button.icon { width: 44px; height: 44px; }
+  .card.suggestion .actions button.icon { width: 44px; height: 44px; }
   .brand { min-width: 44px; min-height: 44px; justify-content: center; }
   .top-actions a.ghost { display: inline-flex; align-items: center; min-height: 44px; }
   .top-actions a#settings-link { width: 44px; height: 44px; }

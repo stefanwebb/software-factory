@@ -635,6 +635,29 @@ def test_settings_link_is_an_icon_at_every_width():
     assert "display: none" not in gear
 
 
+def test_suggestion_card_icon_buttons_css():
+    import re
+    from importlib import resources
+    css = resources.files("software_factory").joinpath("static/app.css").read_text()
+    medias, base, rest = [], [], css
+    while "@media" in rest:
+        before, rest = rest.split("@media", 1)
+        base.append(before)
+        end = rest.index("\n}\n")
+        medias.append("@media" + rest[:end])
+        rest = rest[end:]
+    base = "".join(base) + rest
+    rule = re.search(r"^\.card\.suggestion \.actions button\.icon \{([^}]*)\}", base, re.M).group(1)
+    assert "width: 24px" in rule and "height: 24px" in rule
+    phone = next(m for m in medias
+                 if m.startswith("@media (max-width: 600px), (max-width: 900px) and (max-height: 500px)"))
+    rule = re.search(r"\.card\.suggestion \.actions button\.icon \{([^}]*)\}", phone).group(1)
+    assert "width: 44px" in rule and "height: 44px" in rule
+    # the top bar's icon buttons keep their own size
+    rule = re.search(r"^button\.icon \{([^}]*)\}", base, re.M).group(1)
+    assert "width: 34px; height: 34px" in rule
+
+
 def test_act_keeps_icon_button_children():
     from importlib import resources
     js = resources.files("software_factory").joinpath("static/app.js").read_text()
@@ -821,7 +844,20 @@ def test_app_js_has_suggested_column_without_inner_html():
     card = card[:card.index("\n}\n")]
     assert "innerHTML" not in card and "act(e.currentTarget, () => fileFollowUp(job, f))" in card
     assert card.count("window.open") == 1  # Open issue only: File issue never opens a tab
-    assert 'onclick: () => window.open(f.new_issue_url, "_blank", "noopener") }, "Open issue")' in card
+    assert 'onclick: () => window.open(f.new_issue_url, "_blank", "noopener")' in card
+    assert 'act(e.currentTarget, () => setFollowUp(job, f, "dismissed"))' in card
+    # three icon buttons that keep their names as accessible names, with a tooltip saying what a click does
+    for name in ("File issue", "Open issue", "Dismiss"):
+        assert f'"aria-label": "{name}"' in card and f'"{name}")' not in card
+    assert 'title: "File issue: create it on GitHub and add it to the queue"' in card
+    assert 'title: "Open issue: edit it on GitHub\'s new-issue page before submitting"' in card
+    assert 'title: "Dismiss this suggestion"' in card
+    assert card.count("cardIcon(") == 3 and '"small' not in card
+    assert 'class: "icon primary"' in card and card.count('class: "icon"') == 2
+    icon = js[js.index("const cardIcon = "):]
+    icon = icon[:icon.index(";\n")]
+    assert 'viewBox: "0 0 16 16"' in icon and '"aria-hidden": "true"' in icon and 'stroke: "currentColor"' in icon
+    assert "innerHTML" not in icon
     file = js[js.index("const fileFollowUp = "):]
     assert file[:file.index(";")].rstrip().endswith('/file`))')
     handled = js[js.index("function handledSuggestions("):]

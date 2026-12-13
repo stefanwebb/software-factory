@@ -684,20 +684,28 @@ const fileFollowUp = (job, f) =>
 const jobLink = (job) => h("a", { class: "source", href: here(`/job/${encodeURIComponent(job.id)}`), title: job.title },
   `#${job.issue} · ${job.title}`);
 
-// One open follow-up an agent suggested: file it as a queued GitHub issue, open GitHub's pre-filled new-issue
-// page to edit before submitting (the card stays until it's filed or dismissed), or dismiss it.
+// A suggestion card's button icon: one stroked path on a 16x16 grid, in the top bar's line style.
+const cardIcon = (d) => svg("svg", { viewBox: "0 0 16 16", "aria-hidden": "true" },
+  svg("path", { d, fill: "none", stroke: "currentColor", "stroke-width": "1.6", "stroke-linecap": "round",
+    "stroke-linejoin": "round" }));
+
+// One open follow-up an agent suggested: file it as a queued GitHub issue (check mark), open GitHub's pre-filled
+// new-issue page to edit before submitting (pencil; the card stays until it's filed or dismissed), or dismiss it
+// (cross).
 function suggestionCard({ job, f }) {
   return h("div", { class: "card suggestion" },
     h("div", { class: "title", title: f.title }, f.title),
     h("div", { class: "meta" }, h("span", { class: "pill" }, f.role), jobLink(job)),
     keptDetails(`${job.id}/${f.id}`, { class: "body" }, h("summary", {}, "Details"), h("div", { class: "text" }, f.body)),
     h("div", { class: "actions" },
-      h("button", { class: "small primary", onclick: (e) => act(e.currentTarget, () => fileFollowUp(job, f)) },
-        "File issue"),
-      h("button", { class: "small", title: "Open GitHub's new-issue page, pre-filled, to edit before submitting",
-        onclick: () => window.open(f.new_issue_url, "_blank", "noopener") }, "Open issue"),
-      h("button", { class: "small", onclick: (e) => act(e.currentTarget, () => setFollowUp(job, f, "dismissed")) },
-        "Dismiss")));
+      h("button", { class: "icon primary", "aria-label": "File issue",
+        title: "File issue: create it on GitHub and add it to the queue",
+        onclick: (e) => act(e.currentTarget, () => fileFollowUp(job, f)) }, cardIcon("M3 8.5l3.2 3.2L13 4.8")),
+      h("button", { class: "icon", "aria-label": "Open issue",
+        title: "Open issue: edit it on GitHub's new-issue page before submitting",
+        onclick: () => window.open(f.new_issue_url, "_blank", "noopener") }, cardIcon("M10.6 2.4l3 3L6 13H3v-3zM9 4l3 3")),
+      h("button", { class: "icon", "aria-label": "Dismiss", title: "Dismiss this suggestion",
+        onclick: (e) => act(e.currentTarget, () => setFollowUp(job, f, "dismissed")) }, cardIcon("M4 4l8 8M12 4l-8 8"))));
 }
 
 // The issue a follow-up was filed as: a link when its URL is GitHub's (https), otherwise plain text.
