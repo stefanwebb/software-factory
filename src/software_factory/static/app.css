@@ -167,14 +167,15 @@ button.icon.busy svg { opacity: .5; }
 .conn.live { color: var(--ok); }
 .conn.live::after { content: "live"; }
 
-/* ---- the views: board, graph, usage, tests, feedback, job, blank, settings ---- */
-.kanban, .graph, .layout, .usage-view, .tests, .feedback, .blank, .settings { flex: 1; min-height: 0; }
+/* ---- the views: board, graph, pipeline, usage, tests, feedback, job, blank, settings ---- */
+.kanban, .graph, .pipeline, .layout, .usage-view, .tests, .feedback, .blank, .settings { flex: 1; min-height: 0; }
 body:not([data-view="settings"]) .settings, body[data-view="settings"] .kanban, body[data-view="settings"] .layout,
 body[data-view="settings"] .view-toggle { display: none; }
 body[data-view="board"] .layout, body[data-view="job"] .kanban { display: none; }
 body:not([data-view="feedback"]) .feedback, body[data-view="feedback"] .kanban, body[data-view="feedback"] .layout { display: none; }
 body:not([data-view="tests"]) .tests, body[data-view="tests"] .kanban, body[data-view="tests"] .layout { display: none; }
 body:not([data-view="graph"]) .graph, body[data-view="graph"] .kanban, body[data-view="graph"] .layout { display: none; }
+body:not([data-view="pipeline"]) .pipeline, body[data-view="pipeline"] .kanban, body[data-view="pipeline"] .layout { display: none; }
 body:not([data-view="usage"]) .usage-view, body[data-view="usage"] .kanban, body[data-view="usage"] .layout { display: none; }
 body:not([data-view="blank"]) .blank, body[data-view="blank"] .kanban, body[data-view="blank"] .layout { display: none; }
 body[data-view="job"] .view-toggle, body[data-view="blank"] .view-toggle { display: none; }
@@ -380,6 +381,42 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
 .graph-strip { margin-top: 18px; }
 .graph-strip h2 { margin: 0 2px 8px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
 .strip-nodes { display: grid; grid-template-columns: repeat(auto-fill, 230px); gap: 10px; }
+
+/* ---- pipeline: boxes placed by pipelineLayout() in pipeline.js, edges on an SVG on top ---- */
+.pipeline { overflow: auto; padding: 16px 20px 20px; }
+.pipeline-canvas { position: relative; flex: none; background: var(--tray); border-radius: 14px; }
+.pipeline-canvas svg { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
+.pgroup { position: absolute; border: 1px dashed var(--border); border-radius: 12px; background: var(--panel-2); }
+.pgroup-title { padding: 5px 10px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+/* heights are fixed: PIPE_HEAD_H, PIPE_LINE_H and PIPE_CONTROLS_H in pipeline.js size each box to fit its lines */
+.pnode {
+  --tone: var(--info);
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0 11px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--tone);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.pnode.start { --tone: var(--accent); }
+.pnode.gate { --tone: var(--muted); }
+.pnode.wait { --tone: var(--warn); }
+.pnode.end { --tone: var(--ok); }
+.pnode.off { opacity: .5; border-style: dashed; border-left-style: solid; --tone: var(--border); }
+.pnode-title { flex: none; height: 30px; line-height: 30px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
+.pnode-line { flex: none; height: 18px; line-height: 18px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font-size: 12px; font-family: var(--mono); }
+.pnode-controls { flex: none; height: 26px; margin-top: auto; }
+.pedge .line { fill: none; stroke: var(--muted); stroke-width: 1.5px; pointer-events: stroke; }
+.pedge.loop .line { stroke-dasharray: 5 4; }
+.pedge.exit .line { stroke: var(--warn); }
+.pedge text { fill: var(--muted); font-size: 11px; paint-order: stroke; stroke: var(--tray); stroke-width: 4px; pointer-events: auto; }
+.pedge.exit text { fill: var(--warn); }
+#pipe-arrow-next path, #pipe-arrow-loop path { fill: var(--muted); }
+#pipe-arrow-exit path { fill: var(--warn); }
 
 /* ---- cards (board columns and the job view's side list) ---- */
 .card {
