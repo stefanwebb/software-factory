@@ -21,7 +21,8 @@ factory serve --repo ../other   # put another repository on the list first
 
 A bar under the top bar lists the repositories the server serves. The page shows one at a
 time: click a name to switch. Each name carries a count of that repository's
-jobs waiting on you, so you can see what needs you elsewhere without
+jobs waiting on you (the Waiting on you column; jobs in Merging, set-aside
+ones included, don't count), so you can see what needs you elsewhere without
 switching, and the window's title shows the total. The page remembers the
 repository you last looked at.
 
@@ -51,10 +52,11 @@ flowchart LR
     subgraph board["Board (front page)"]
         queue["Queue · label factory"]
         running["Running"]
+        merging["Merging"]
         waiting["Waiting on you"]
         suggested["Suggested next steps"]
         done["Done (when shown)"]
-        queue --- running --- waiting --- suggested --- done
+        queue --- running --- merging --- waiting --- suggested --- done
     end
     subgraph graphview["Graph (…/graph)"]
         nodes["Issues and jobs in columns<br/>arrows from prerequisite to dependent"]
@@ -109,7 +111,8 @@ Back button all return there. The logo always goes to the board.
 
 ### Top bar
 
-- **Stats**: slots in use against `concurrency`, jobs waiting on you (highlighted when there are any), and total tokens and API-equivalent spend. In
+- **Stats**: slots in use against `concurrency`, jobs waiting on you (highlighted when there are any; jobs in
+  **Merging**, set-aside ones included, don't count), and total tokens and API-equivalent spend. In
   [watch mode](/reference/configuration#watch) a further stat shows the interval and the local time of the last
   successful queue check (`every 60s · watching · checked 14:02:31`). A failed check shows as a notice instead.
 - **Notifications** (bell icon): turns [desktop notifications](#notifications) on or off. It shows a plain bell when
@@ -136,14 +139,16 @@ the repository. The browser remembers the choice (`localStorage`) for every repo
 
 ### Board
 
-Four columns, left to right in the order work moves. Each scrolls separately
-and shows its count. Done is hidden until you press **Show done**, which adds it as a fifth column on the right. In a narrow window the board scrolls sideways.
+Five columns, left to right in the order work moves. Each scrolls separately
+and shows its count. Done is hidden until you press **Show done**, which adds it as a sixth column on the right. Columns
+keep a minimum width: in a narrow window the board scrolls sideways.
 
 | Column | Shows |
 |---|---|
 | **Queue** | Labelled issues without a job yet, and issues whose job intake put [on hold](/guides/human-in-the-loop#on-hold), in the order they will start, each with a **Run** button to start just that one. You can [reorder it](#reordering-the-queue). |
-| **Running** | Jobs an agent is working on, and jobs at the merge step. The caption shows slots in use; a job waiting for its turn to merge holds none. |
-| **Waiting on you** | `needs-info`, `needs-human`, `approved` and `cancelled` jobs, and jobs that stopped with an error and need **Resume**. |
+| **Running** | Jobs an agent is working on. The caption shows slots in use: the merging job holds one too, a job waiting for its turn to merge holds none. |
+| **Merging** | Jobs at the merge step, in merge order: the one merging now first, then those waiting for their turn, then approved jobs set aside until another issue merges. One PR merges at a time. |
+| **Waiting on you** | `needs-info`, `needs-human`, `approved` and `cancelled` jobs, and jobs that stopped with an error and need **Resume**, including a stopped merge. An approved job set aside until another issue merges is in **Merging** instead. |
 | **Suggested next steps** | Open follow-ups that agents suggested, across all jobs, newest first. |
 | **Done** | Only when shown: the last 30 merged or rejected jobs, newest first, with their total spend. |
 
@@ -151,8 +156,13 @@ A job's card shows its issue number, a link to its PR, the stage, the title,
 round, risk, the review verdicts, cost and elapsed time. Once the merge step
 has waited for the PR's checks, a `checks` pill shows the last verdict it saw
 (`✓` for PASS, `✗` for FAIL, `?` when there were no checks or they didn't
-finish in time). A job waiting for its turn to merge shows `merge queue: N`,
-its place in the [merge queue](/concepts/pipeline). The strip under
+finish in time). A card in **Merging** says where it stands in the
+[merge queue](/concepts/pipeline): `Merging now` with what the merge step is
+doing (`bringing in main`, `waiting for the checks`, `the merger is fixing a
+conflict` or `the merger is fixing a failing check`), `Waiting for its turn
+(2nd)`, `Waits for #N to merge first` when the issue it depends on is merging
+ahead of it, or `Merges after #N` for a job set aside until #N merges. A set-aside
+job still has its **Merge** button, which merges it without waiting. The strip under
 the title has one segment per step (intake, spec, build, review,
 approve, merge): finished steps are filled and the current one is coloured.
 A card in **Waiting on you** also says what it needs: the first line of the
@@ -567,8 +577,9 @@ It runs `tailscale serve <port>` while the server is up and prints the address,
   the `Host` check accepts exactly one extra name, this machine's tailnet name.
   Writes still have to come from the page's own origin.
 - It never uses `tailscale funnel`, and it refuses to share while Funnel is turned on on this machine (it prints
-  why). The server also refuses any request Tailscale marks as coming over Funnel, so the page stays off the public
-  internet.
+  why). It checks Funnel again when Tailscale first lists the port; if Funnel is on then, the server stops its
+  `tailscale serve`, prints `tailnet: not shared: <reason>` and says so in the page's banner. The server also refuses
+  any request Tailscale marks as coming over Funnel, so the page stays off the public internet.
 - It counts the page as shared only once `tailscale serve status` lists the port. Until then (for example, while
   Serve isn't enabled on your tailnet) it prints `tailnet: not shared yet:` and what Tailscale said, including the
   link to enable Serve, and answers only locally. The page says the same in a banner under the top bar, with the

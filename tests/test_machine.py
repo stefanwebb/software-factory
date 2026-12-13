@@ -295,6 +295,50 @@ def test_serve_tailnet_reports_a_late_exit(sandbox, monkeypatch, capsys, tailsca
     assert ["stopped"] not in calls()  # it had stopped by itself
 
 
+def test_serve_tailnet_refuses_when_funnel_turned_on_while_starting(sandbox, monkeypatch, capsys, tailscale,
+                                                                     tmp_path):
+    _, calls = tailscale
+    (tmp_path / "tailscale.jsonl.funnel").touch()  # the started serve's status has Funnel on
+    started = serve_capturing(monkeypatch, calls)
+    monkeypatch.chdir(sandbox.repo)
+    assert cli.main(["serve", "--port", "8799", "--tailnet"]) == 0
+    out = capsys.readouterr().out
+    assert [line for line in out.splitlines() if line.startswith("  tailnet: not shared")] == [
+        f"  tailnet: not shared: {tailnet.FUNNEL_ON}"]
+    assert "(on your tailnet)" not in out and "ts.net" not in out and "warning" not in out
+    host, remote, during = started[0]
+    assert host is None and remote is False
+    assert ["serve", "8799"] in during and ["stopped"] in during[during.index(["serve", "8799"]):]
+
+
+def test_serve_tailnet_refuses_when_funnel_turned_on_while_pending(sandbox, monkeypatch, capsys, tailscale,
+                                                                    tmp_path):
+    mode, calls = tailscale
+    mode("serve-pending")
+
+    def check(app, client, notices):
+        until(lambda: notices)  # the startup "not shared yet" notice
+        (tmp_path / "tailscale.jsonl.funnel").touch()
+        (tmp_path / "tailscale.jsonl.enable").touch()
+        until(lambda: ["stopped"] in calls())
+        until(lambda: len(notices) == 2)
+        assert app.state.tailnet_host is None
+        assert client.get("/", headers={"host": TAILNET_NAME}).status_code == 403
+        assert client.get("/api/state").json()["tailnet"] == {"state": "refused", "reason": tailnet.FUNNEL_ON}
+        assert client.get("/api/settings").json()["writable"] is False  # still locked
+        return notices[1:]
+
+    ran = serve_running(monkeypatch, check)
+    monkeypatch.chdir(sandbox.repo)
+    assert cli.main(["serve", "--port", "8799", "--tailnet"]) == 0
+    out = capsys.readouterr().out
+    assert [line for line in out.splitlines() if line.startswith("  tailnet: not shared:")] == [
+        f"  tailnet: not shared: {tailnet.FUNNEL_ON}"]
+    assert "tailscale serve stopped" not in out and "(on your tailnet)" not in out
+    assert ran == [[{"type": "notice", "level": "error", "text": f"Not shared on your tailnet: {tailnet.FUNNEL_ON}"}]]
+    assert calls().count(["stopped"]) == 1
+
+
 @pytest.mark.parametrize("mode, reason", [
     ("missing", "tailscale not found (set FACTORY_TAILSCALE)"),
     ("disconnected", "Tailscale isn't connected (BackendState: NeedsLogin)"),
@@ -731,6 +775,8 @@ def test_page_script_registers_the_worker_and_notifies():
         reason = notify.needs_you(job)
         assert reason and reason.replace("PR #7", "PR #${job.pr}") in js
     assert notify.needs_you({"stage": "cancelled"}) is None and notify.needs_you({"stage": "build"}) is None
+    # set aside until another job merges: it waits for that job, not for a person
+    assert notify.needs_you({"stage": "approved", "pr": 7, "merge_after": 3}) is None
 
 
 # ---- notifications -------------------------------------------------------------------

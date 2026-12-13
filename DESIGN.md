@@ -293,7 +293,10 @@ order is arrival order, except that a job whose issue declares `Depends on
 #N` waits until #N's job has merged (`requires` on the job, read when it is
 created). If that job isn't on its way (it waits on a human, stopped with an
 error, or was cancelled), the dependent is set aside as `approved` with
-`merge_after` and a PR comment, and merges by itself once #N merges.
+`merge_after` and a PR comment, and merges by itself once #N merges. On the
+board it sits in the Merging column with the merging and waiting jobs, not in
+Waiting on you: it waits for #N, not for a person, so it raises no
+notification either.
 Pressing Merge on a job that was set aside is the operator saying not to
 wait: the job gets `merge_unordered` and merges without its prerequisites
 holding it back. A feedback round clears both fields. Issues that depend on

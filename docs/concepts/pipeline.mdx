@@ -219,7 +219,8 @@ If #N's job isn't on its way to merging (it is in a waiting stage,
 stopped with an error), the dependent job is set aside instead of holding its place: it goes
 to `approved`, its PR is marked ready, its issue is labelled
 `factory:approved`, and a `### Factory: waiting to merge` comment on the PR
-says which issue it waits for. When #N's job is merged, the dependent goes
+says which issue it waits for. On the board it waits in the **Merging** column
+(`Merges after #N`), not under Waiting on you. When #N's job is merged, the dependent goes
 back to `merging` by itself. To merge it anyway, without waiting, press
 **Merge** on the dependent again: a job that was set aside then merges
 whatever its issue depends on. A prerequisite whose job was rejected holds

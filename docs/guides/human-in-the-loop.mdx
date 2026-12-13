@@ -106,7 +106,11 @@ flowchart LR
   <Accordion title="Merge: land an approved PR" icon="code-merge">
     Asks for confirmation, then moves the job to `merging`. Approved jobs
     merge one at a time per repository, so the job may first wait for its
-    turn; its card shows `merge queue: N` meanwhile. On its turn the factory
+    turn. Its card is in the board's **Merging** column meanwhile, and says
+    `Waiting for its turn (2nd)` or `Merging now · waiting for the checks`.
+    A job set aside until the issue it depends on merges waits there too
+    (`Merges after #N`), not on you: it doesn't count as waiting on you and
+    raises no notification. On its turn the factory
     merges the latest base branch into the job branch, pushes, and waits for
     the pull request's checks on that commit. If the base moved while the
     checks ran, it syncs and waits again, up to 3 times. When the checks have
