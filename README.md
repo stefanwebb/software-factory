@@ -77,7 +77,7 @@ prompt.
 
 ```
 factory init [--agents] [--force] [--no-labels]   set up the current repo
-factory serve [--port N] [--open]                 this machine's one server and its web UI
+factory serve [--port N] [--open] [--tailnet]     this machine's one server and its web UI
 factory add [PATH] | remove NAME | repos          the repositories that server serves
 factory status                                    jobs, stages, tokens and cost
 factory doctor                                    check claude, gh, origin, config, PR checks, sandbox

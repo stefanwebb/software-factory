@@ -541,11 +541,20 @@ and the server-side notification covers the same case on the same machine.
   opens the server up, a remote client can send any `Host` it likes.
 - `factory serve --tailnet` shares the page on the machine's Tailscale tailnet by running a foreground
   `tailscale serve <port>` (never `funnel`, never `--bg`) as a child it stops on exit; a port already served is
-  left alone. The `Host` check then accepts exactly one more name, the machine's own tailnet name; the binding,
-  `allow_remote` and the `Origin` check don't change. Any Tailscale failure prints one line and serving carries on
-  locally. With Funnel turned on anywhere in `tailscale serve status` it refuses to share, and the server refuses
+  left alone. Sharing counts as started only when `tailscale serve status --json` lists the port, at the top level
+  or under a `Foreground.<session>` (where a foreground serve shows up); the child's output is shown, never parsed.
+  `start()` waits up to `SHARE_WAIT` for that; otherwise the share is pending, and the server prints
+  `tailnet: not shared yet:` with what Tailscale said (such as the link to enable Serve) and a notice. A watcher
+  thread then reports a later success (prints the address, starts answering the tailnet name, notice) or the
+  child exiting (one line, stops answering it, notice); notices from that thread go through `Hub.announce`, which
+  hops onto the server's loop. Where sharing stands (pending with Tailscale's lines, shared, or stopped with the
+  reason) is also kept as `tailnet` in the hub snapshot, so a page opened later still shows it as a banner: a
+  notice reaches only the pages connected at the time. The `Host` check then accepts exactly one more name, the machine's own tailnet
+  name, only while sharing is confirmed; the binding, `allow_remote` and the `Origin` check don't change. Any
+  Tailscale failure prints one line and serving carries on locally. With Funnel turned on anywhere in `tailscale serve status` it refuses to share, and the server refuses
   any request carrying Tailscale's `Tailscale-Funnel-Request` header, so the page never reaches the public internet.
   `tailscale serve` is a proxy on this machine, so what comes from the tailnet arrives from a loopback address
-  with whatever `Host` its sender chose, and would pass for local. While the page is shared, the Settings view's
-  writes are therefore refused from everywhere, this machine included: `factory add`, `factory remove` and
+  with whatever `Host` its sender chose, and would pass for local. From the moment a share exists, pending or
+  not, and for the rest of the server's life (`tailnet_locked`, held independently of the tailnet `Host`), the
+  Settings view's writes are therefore refused from everywhere, this machine included: `factory add`, `factory remove` and
   `~/.software-factory/config.toml` still work.

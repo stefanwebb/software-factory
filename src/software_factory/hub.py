@@ -9,7 +9,9 @@ repositories carry on.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -66,6 +68,12 @@ class Hub:
         self.started = False
         self.pages = 0                          # connected pages that show their own notifications
         self.notifier = Notifier(self, enabled=notify)
+        self.loop: asyncio.AbstractEventLoop | None = None  # the server's loop, between start() and stop()
+        self._announcements: list[Event] | None = []  # notices announced before start(), published by it
+        self._announcing = threading.Lock()
+        # `factory serve --tailnet`: {"state": "pending", "lines": [...]}, {"state": "shared", "url": ...} or
+        # {"state": "stopped", "reason": ...}; None without --tailnet
+        self.tailnet: dict | None = None
 
     @classmethod
     def of(cls, factory: Factory, name: str | None = None) -> Hub:
@@ -130,14 +138,45 @@ class Hub:
         for factory in self.factories.values():
             factory.start_watch()
         self.notifier.start()
+        with self._announcing:
+            self.loop = asyncio.get_running_loop()
+            announced, self._announcements = self._announcements or [], None
+        for event in announced:
+            self.bus.publish(event)
 
     async def stop(self) -> None:
+        with self._announcing:
+            self.loop = None
         await self.notifier.stop()
         for factory in self.factories.values():
             await factory.shutdown()
         self.started = False
 
+    def announce(self, text: str, level: str = "info") -> None:
+        """Publish a notice for every page, from any thread: held until start(), dropped after stop()."""
+        event = {"type": "notice", "level": level, "text": text}
+        with self._announcing:
+            if self.loop is None:
+                if self._announcements is not None:
+                    self._announcements.append(event)
+                return
+            self._soon(self.bus.publish, event)
+
+    def set_tailnet(self, status: dict | None) -> None:
+        """Set where `factory serve --tailnet` stands, from any thread; pages read it in the snapshot."""
+        with self._announcing:
+            self.tailnet = status
+            if self.loop is not None:
+                self._soon(lambda: self.bus.publish({"type": "hub", "hub": self.snapshot()}))
+
+    def _soon(self, callback: Callable, *args) -> None:
+        try:
+            self.loop.call_soon_threadsafe(callback, *args)
+        except RuntimeError:  # the loop is closed
+            pass
+
     def snapshot(self) -> dict:
         return {"repos": [{"name": name, "path": str(path), "error": self.errors.get(name),
                            "state": self.factories[name].snapshot() if name in self.factories else None}
-                          for name, path in self.listed.items()]}
+                          for name, path in self.listed.items()],
+                "tailnet": self.tailnet}
