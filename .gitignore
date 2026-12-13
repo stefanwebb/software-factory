@@ -8,4 +8,5 @@ dist/
 /factory/jobs/
 /factory/replays/
 /factory/queue-order.json
+/factory/auto-refresh.json
 /.worktrees/

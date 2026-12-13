@@ -12,6 +12,13 @@ max_rounds = 3
 # The branch every job starts from and its PR targets.
 base_branch = "main"
 
+# When true, the factory brings this checkout's local base branch up to
+# origin's after a merge, on each queue refresh and before each intake run, by
+# fast-forward only. It never commits, resets, stashes or switches branch here:
+# if local commits or uncommitted files are in the way, it says so once and
+# leaves the checkout alone. False: it only fetches, before intake.
+sync_checkout = true
+
 # How `gh pr merge` merges: "merge", "squash" or "rebase".
 merge_method = "squash"
 
@@ -217,10 +224,13 @@ binary = "claude"
 # settings from the branch's .claude/.
 extra_args = []
 
-# Watch mode: while `factory serve` runs, check the queue every `interval`
-# seconds and do what Run queue does (refresh, start new jobs up to
-# `concurrency`, resume needs-info jobs whose author replied). 0 means off;
-# otherwise the minimum is 30. `factory serve --watch [SECONDS]` overrides it.
-# A watch tick never retries a job that stopped with an error: click Resume.
+# Auto-refresh: the web UI's toggle that, while on, checks the queue every
+# `interval` seconds and whenever a job frees a slot (refresh, start new jobs
+# up to `concurrency`, resume needs-info jobs whose author replied). This sets
+# its default: 0 starts it off (and it checks every 60s once turned on);
+# otherwise it starts on, and the minimum is 30. Once the toggle is used, its
+# saved state (factory/auto-refresh.json) wins. `factory serve --watch
+# [SECONDS]` overrides both for one run. A check never retries a job that
+# stopped with an error: click Resume.
 [watch]
 interval = 0

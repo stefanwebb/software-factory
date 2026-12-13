@@ -143,7 +143,7 @@ Each run's exact profile is in `factory/jobs/<job>/sandbox/<run>.json`.
   </Accordion>
   <Accordion title="A needs-info job never restarts">
     It restarts when you **Answer** in the UI, or when the issue's author replies
-    on GitHub and you then press **Run queue**. Replies from other people don't count:
+    on GitHub while **Auto-refresh** is on (its next check notices). Replies from other people don't count:
     only the author's and yours are trusted.
   </Accordion>
   <Accordion title="An issue sits in the queue marked “On hold”">
@@ -151,8 +151,8 @@ Each run's exact profile is in `factory/jobs/<job>/sandbox/<run>.json`.
     decided WAIT instead of asking anyone. The factory added a `Depends on #N`
     line to the issue's description, posted a `### Factory intake: WAIT`
     comment that says why, and put the job on hold. Nothing is wrong and the
-    job holds no slot. It starts again by itself on the next **Run queue**,
-    watch check or freed slot after everything it depends on has merged.
+    job holds no slot. It starts again by itself on Auto-refresh's next check
+    after everything it depends on has merged.
 
     If it stays there, look at the chips on its card:
 
@@ -161,8 +161,8 @@ Each run's exact profile is in `factory/jobs/<job>/sandbox/<run>.json`.
       labelled `factory`, was rejected, or was closed without a merged pull
       request, it won't merge by itself, and the held issue waits until you
       act.
-    - No chips, and watch mode is off: press **Run queue**. A merge on GitHub
-      doesn't start the queue by itself.
+    - No chips, and Auto-refresh is off: turn it on. While it is off, a
+      merge on GitHub doesn't start the queue by itself.
 
     To build it without waiting, press **Run** on the card and confirm, or
     open the job (the **Intake's decision** link) and press **Run now, without
@@ -193,6 +193,24 @@ Each run's exact profile is in `factory/jobs/<job>/sandbox/<run>.json`.
     Every denial is listed on the run. If they're legitimate commands, pre-approve them
     with `builder_bash` or `extra_tools`, or use `auto` mode. If they're not, the
     agent is doing something it shouldn't, so read its console.
+  </Accordion>
+  <Accordion title="“couldn't update the checkout”">
+    The factory brings your checkout's `<base>` branch up to `origin/<base>` after a merge, on each queue
+    refresh and before intake, by fast-forward only (`sync_checkout`). It never commits, resets, stashes or
+    switches branch for you, so it stops when something of yours is in the way, and says so once per reason:
+
+    - **commits that `origin/<base>` lacks**: your local `<base>` has commits of its own. Pull or rebase it
+      yourself.
+    - **files in the way**: uncommitted or untracked files that the incoming commits change. Commit, stash or move
+      them.
+
+    Until then intake is told which commits its checkout lacks. The next update after you've fixed it goes
+    through without asking.
+  </Accordion>
+  <Accordion title="“the checkout now has newer factory code than this server is running”">
+    An update of the checkout changed the files the running server was loaded from (this happens when the
+    factory builds itself). The server keeps running the old code until you restart it: stop `factory serve` and
+    start it again. It says this once per server process.
   </Accordion>
 </AccordionGroup>
 

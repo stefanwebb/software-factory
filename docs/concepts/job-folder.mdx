@@ -208,6 +208,9 @@ change. The important fields:
 `.worktrees/<job>/` is a git worktree of your repository on branch
 `factory/<job>`, created from `origin/<base>` at intake. The spec writer,
 builder, reviewers, approver and merger all work there, so jobs never share a
-working tree and your own checkout is never touched. When a job is merged or
+working tree, and no agent works in your own checkout. The orchestrator only
+ever fast-forwards your checkout's base branch to `origin/<base>` (see
+`sync_checkout`): it never commits, resets, stashes or switches branch there,
+and leaves it alone when your commits or files are in the way. When a job is merged or
 rejected, the worktree and local branch are removed, and so is the remote
 branch after a merge.

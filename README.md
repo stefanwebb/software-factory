@@ -1,7 +1,7 @@
 # <img src="docs/favicon.svg" alt="" width="36" height="36" align="absmiddle"> software-factory
 
 An issue-driven software factory for any GitHub repository. Label an issue
-`factory`, press **Run queue** in the web UI, and a pipeline of headless
+`factory`, turn on **Auto-refresh** in the web UI, and a pipeline of headless
 Claude Code agents decides whether the issue is worth building, writes a
 spec, builds it in its own git worktree, reviews it, and opens a pull request
 that closes the issue. Your lint and tests run as the pull request's checks on
@@ -67,8 +67,8 @@ can install as a desktop app. It notifies you when a job needs you.
 Actions workflow, `.github/workflows/ci.yml`. A repository that already has a
 workflow keeps its own. Edit the workflow until it runs your real lint,
 typecheck, test and build commands on every pull request: the factory merges a
-PR only after its checks pass. Then label an issue `factory` and press
-**Run queue**.
+PR only after its checks pass. Then label an issue `factory` and turn on
+**Auto-refresh**.
 
 `factory init --agents` also copies the agent prompts into `factory/agents/`
 so you can tailor them (say, what the security reviewer should watch for in
@@ -88,9 +88,11 @@ factory token                                     save the agents' login token (
 
 ## The web UI
 
-- **Run queue** drains every open `factory` issue, `concurrency` jobs at a
-  time, and resumes jobs that were interrupted. Each queued issue also has
-  its own **Run** button.
+- **Auto-refresh**, one toggle per repository, checks the queue on a timer
+  and whenever a job frees a slot, and starts open `factory` issues,
+  `concurrency` jobs at a time. While it is off, nothing new starts by
+  itself; jobs under way run to their end. Each queued issue also has its own
+  **Run** button.
 - **Live** shows every run of the selected job: intake, spec writer, each
   build round, every reviewer, the approver, each wait for the PR's checks
   and any merger run. Click one to stream its
@@ -131,6 +133,7 @@ the next refresh, and the factory replies on the PR once it's pushed.
 | `concurrency` | 2 | jobs running at once |
 | `max_rounds` | 3 | build → review rounds before a human is asked |
 | `base_branch` | detected | branch jobs start from and PRs target |
+| `sync_checkout` | `true` | fast-forward your checkout's base branch to origin's after a merge, on refresh and before intake (never anything else) |
 | `merge_method` | `squash` | how the merge step merges |
 | `auto_merge` | `false` | send APPROVEd PRs to the merge step without waiting for you |
 | `protected_paths` | config, agents, MCP servers | files no job may modify or delete |

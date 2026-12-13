@@ -103,6 +103,10 @@ class Paths:
         return self.factory / "queue-order.json"
 
     @property
+    def auto_refresh(self) -> Path:
+        return self.factory / "auto-refresh.json"
+
+    @property
     def worktrees(self) -> Path:
         return self.repo / ".worktrees"
 
@@ -175,6 +179,14 @@ class Config:
     @property
     def base(self) -> str:
         return self.data["base_branch"]
+
+    @property
+    def sync_checkout(self) -> bool:
+        """Whether the orchestrator fast-forwards the main checkout's base branch to origin's."""
+        value = self.data.get("sync_checkout", True)
+        if not isinstance(value, bool):
+            raise ConfigError(f"sync_checkout must be true or false, got {value!r}")
+        return value
 
     @property
     def labels(self) -> dict[str, str]:

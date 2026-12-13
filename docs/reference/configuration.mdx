@@ -22,6 +22,14 @@ so jobs can't change it.
 <ParamField path="base_branch" type="string" default="detected">
   The branch every job starts from and its PR targets. `factory init` detects it.
 </ParamField>
+<ParamField path="sync_checkout" type="boolean" default="true">
+  When true, the factory brings your checkout's local `base_branch` up to `origin/<base>` after a merge, on each
+  queue refresh and before each intake run, by fast-forward only. With `base_branch` checked out it runs
+  `git merge --ff-only`, leaving uncommitted and untracked files as they are; on another branch it moves only the
+  branch's ref. It never makes a merge commit, rebases, resets, stashes, switches branch or pushes there. When your
+  own commits or files are in the way it shows a notice once and leaves the checkout alone. When false, it only
+  fetches before intake, and intake's prompt lists the commits the checkout lacks.
+</ParamField>
 <ParamField path="merge_method" type="string" default="squash">
   How PRs are merged: `merge`, `squash` or `rebase`.
 </ParamField>
@@ -332,22 +340,28 @@ list of strings without `--setting-sources` (as its own argument or as
 
 ```toml
 [watch]
-interval = 0          # seconds; 0 is off, otherwise at least 30
+interval = 0          # seconds; 0 starts Auto-refresh off, otherwise at least 30
 ```
 
-With a non-zero interval, `factory serve` checks the queue as soon as it
-starts and then `interval` seconds after each check finishes. Each check does
-what **Run queue** does: it refreshes the queue, marks jobs whose PR was merged
-on GitHub, sends `needs-info` jobs whose author replied back to intake, does
-the same for `on-hold` jobs whose dependencies have merged, and
-starts new jobs up to `concurrency`. It never retries a job that stopped with
-an error, or one marked interrupted by a restart: press **Resume** (or Run
-queue) for that. A check that fails, for example with no network, shows a
-notice in the UI and the next one runs as usual.
+`[watch] interval` sets the default state and the timer of the repository's
+**Auto-refresh** toggle in the web UI. Once you use the toggle, its state is
+saved in `factory/auto-refresh.json` and wins over this setting: a non-zero
+interval only means "start on" while nothing is saved. The interval is the
+time between checks whenever Auto-refresh is on; with `0` it is 60 seconds.
+
+While Auto-refresh is on, `factory serve` checks the queue at once and then
+`interval` seconds after each check finishes, and also right after a job frees
+a slot. A check refreshes the queue, marks jobs whose PR was merged on GitHub,
+sends `needs-info` jobs whose author replied back to intake, does the same for
+`on-hold` jobs whose dependencies have merged, and starts new jobs up to
+`concurrency`. It never retries a job that stopped with an error, or one
+marked interrupted by a restart: press **Resume** for that. A check that
+fails, for example with no network, shows a notice in the UI and the next one
+runs as usual.
 
 Any value other than `0` or a whole number of at least 30 seconds stops
-`factory serve` with an error. `factory serve --watch [SECONDS]` overrides this
-setting.
+`factory serve` with an error. `factory serve --watch [SECONDS]` overrides both
+this setting and the saved state for one run, without saving anything.
 
 ## The machine's settings
 

@@ -214,6 +214,21 @@ class Sandbox:
         sh(self.repo, "git", "push", "-q", "origin", "HEAD:main")
         return sh(self.repo, "git", "rev-parse", "HEAD").strip()
 
+    def push_from_elsewhere(self, path: str, text: str, subject: str | None = None) -> str:
+        """Commit `path` with `text` on main in a second clone of origin and push it, leaving the repo's checkout
+        behind; returns the commit."""
+        clone = self.repo.parent / "elsewhere"
+        if not clone.exists():
+            sh(self.repo.parent, "git", "clone", "-q", str(self.origin), str(clone))
+            identify(clone)
+        sh(clone, "git", "pull", "-q", "--ff-only", "origin", "main")
+        (clone / path).parent.mkdir(parents=True, exist_ok=True)
+        (clone / path).write_text(text)
+        sh(clone, "git", "add", path)
+        sh(clone, "git", "commit", "-q", "-m", subject or f"elsewhere changes {path}")
+        sh(clone, "git", "push", "-q", "origin", "HEAD:main")
+        return sh(clone, "git", "rev-parse", "HEAD").strip()
+
     def factory(self, **overrides) -> Factory:
         cfg = config_mod.load(self.repo)
         for k, v in overrides.items():
@@ -294,7 +309,7 @@ def build_sandbox(tmp_path: Path, setenv) -> Sandbox:
     (repo / "factory").mkdir()
     (repo / "factory" / "config.toml").write_text(CONFIG.format(auto_merge="false",
                                                                 token_file=tmp_path / "no-token-file"))
-    (repo / ".gitignore").write_text("/factory/jobs/\n/factory/replays/\n/factory/queue-order.json\n/.worktrees/\n")
+    (repo / ".gitignore").write_text("/factory/jobs/\n/factory/replays/\n/factory/queue-order.json\n/factory/auto-refresh.json\n/.worktrees/\n")
     (repo / "README.md").write_text("demo\n")
     sh(repo, "git", "add", ".")
     sh(repo, "git", "commit", "-q", "-m", "init")

@@ -399,6 +399,86 @@ def test_extra_args_may_not_set_setting_sources():
     assert check_claude_extra_args(["--effort", "low"]) == ["--effort", "low"]
 
 
+def test_sync_checkout_setting_is_a_boolean(sandbox):
+    cfg = sandbox.factory().config
+    assert cfg.sync_checkout is True
+    cfg.data["sync_checkout"] = False
+    assert cfg.sync_checkout is False
+    for bad in ("yes", 1, None):
+        cfg.data["sync_checkout"] = bad
+        with pytest.raises(ConfigError, match="sync_checkout must be true or false"):
+            cfg.sync_checkout
+
+
+async def test_update_checkout_fast_forwards_only(sandbox):
+    from software_factory.gitops import update_checkout
+    repo = sandbox.repo
+    git = lambda *a: subprocess.run(["git", *a], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()  # noqa: E731
+    old = git("rev-parse", "main")
+
+    # current
+    res = await update_checkout(repo, "main")
+    assert res.outcome == "current"
+
+    # updated: the fields say what moved
+    sandbox.push_from_elsewhere("a.txt", "a\n")
+    new = sandbox.push_from_elsewhere("sub/b.txt", "b\n")
+    res = await update_checkout(repo, "main")
+    assert (res.outcome, res.old, res.new, res.count) == ("updated", old, new, 2)
+    assert sorted(res.changed) == ["a.txt", "sub/b.txt"]
+    assert git("rev-parse", "HEAD") == new and (repo / "sub" / "b.txt").read_text() == "b\n"
+
+    # files-in-way: a modified tracked file and an untracked file that the incoming commit both changes
+    sandbox.push_from_elsewhere("a.txt", "a2\n")
+    sandbox.push_from_elsewhere("c.txt", "c\n")
+    (repo / "a.txt").write_text("mine\n")
+    (repo / "c.txt").write_text("mine too\n")
+    res = await update_checkout(repo, "main")
+    assert res.outcome == "files-in-way" and res.behind == 2
+    assert set(res.files) == {"a.txt", "c.txt"}
+    assert git("rev-parse", "HEAD") == new and (repo / "a.txt").read_text() == "mine\n"
+    git("checkout", "--", "a.txt")
+    (repo / "c.txt").unlink()
+
+    # busy: a merge in progress or a locked index
+    for marker in ("MERGE_HEAD", "index.lock"):
+        (repo / ".git" / marker).write_text(new + "\n")
+        assert (await update_checkout(repo, "main")).outcome == "busy"
+        (repo / ".git" / marker).unlink()
+    assert git("rev-parse", "HEAD") == new
+
+    # another branch checked out: the ref moves, HEAD and the tree don't
+    git("switch", "-q", "-c", "other")
+    (repo / "README.md").write_text("edited\n")
+    res = await update_checkout(repo, "main")
+    origin_main = git("rev-parse", "origin/main")
+    assert res.outcome == "updated" and git("rev-parse", "main") == origin_main
+    assert git("branch", "--show-current") == "other" and git("rev-parse", "HEAD") == new
+    assert (repo / "README.md").read_text() == "edited\n" and not (repo / "c.txt").exists()
+    git("checkout", "--", "README.md")
+    git("switch", "-q", "main")
+
+    # local-commits: main has a commit origin lacks
+    sandbox.push_from_elsewhere("d.txt", "d\n")
+    (repo / "mine.txt").write_text("local\n")
+    git("add", "mine.txt")
+    git("commit", "-q", "-m", "local work")
+    local = git("rev-parse", "HEAD")
+    res = await update_checkout(repo, "main")
+    assert res.outcome == "local-commits" and res.behind == 1 and git("rev-parse", "main") == local
+
+    # offline: origin can't be reached
+    url = git("remote", "get-url", "origin")
+    git("remote", "set-url", "origin", str(repo.parent / "missing.git"))
+    assert (await update_checkout(repo, "main")).outcome == "offline"
+    git("remote", "set-url", "origin", url)
+
+    # no-branch: nothing is created
+    git("branch", "-m", "main", "other2")
+    assert (await update_checkout(repo, "main")).outcome == "no-branch"
+    assert git("branch", "--list", "main") == ""
+
+
 async def test_extra_args_setting_sources_stops_the_job_before_claude_runs(sandbox):
     sandbox.add_issue(1, "Bad extra_args")
     f = sandbox.factory()
@@ -534,7 +614,35 @@ def test_page_load_refresh_reads_queue_without_starting_jobs(sandbox):
         assert r.status_code == 200
         state = r.json()
         assert [i["number"] for i in state["issues"]] == [1] and state["issues_at"]
-        assert state["jobs"] == [] and state["draining"] is False
+        assert state["jobs"] == [] and state["auto"] == {"on": False, "interval": 60, "checked_at": None}
+
+
+def test_queue_auto_endpoint_turns_auto_refresh_on_and_off(sandbox):
+    f = sandbox.factory()
+    app = create_app(f)
+    events, unsubscribe = f.bus.subscribe(lambda e: e["type"] == "auto")  # the app gives f the hub's bus
+    with TestClient(app, base_url="http://localhost:8765") as client:
+        for bad in ({}, {"on": "yes"}, {"on": 1}, [True], {"on": None}):
+            r = client.post("/api/repos/repo/queue/auto", json=bad)
+            assert r.status_code == 409 and r.json()["error"] == 'send {"on": true} or {"on": false}', bad
+        assert not f.paths.auto_refresh.exists() and events.empty()
+        r = client.post("/api/repos/repo/queue/auto", json={"on": True})
+        assert r.status_code == 200 and r.json()["auto"]["on"] is True and r.json()["auto"]["interval"] == 60
+        assert json.loads(f.paths.auto_refresh.read_text()) == {"on": True}
+        r = client.post("/api/repos/repo/queue/auto", json={"on": False})
+        assert r.status_code == 200 and r.json()["auto"]["on"] is False
+        assert json.loads(f.paths.auto_refresh.read_text()) == {"on": False}
+        assert client.post("/api/repos/nope/queue/auto", json={"on": True}).status_code == 404
+        assert client.post("/api/repos/repo/queue/run", json={}).status_code in (404, 405)
+        assert client.post("/api/repos/repo/queue/auto", content='{"on": true}',
+                           headers={"content-type": "text/plain"}).status_code == 415
+        assert client.post("/api/repos/repo/queue/auto", json={"on": True},
+                           headers={"origin": "https://evil.example"}).status_code == 403
+    unsubscribe()
+    published = []
+    while not events.empty():
+        published.append(events.get_nowait()["auto"]["on"])
+    assert published[:2] == [True, False] and not f.auto_on
 
 
 def test_page_load_refresh_failure_keeps_cached_queue(sandbox):
@@ -559,7 +667,7 @@ def test_app_js_refreshes_queue_on_load():
     hub = lines[lines.index("function applyHub(hub) {"):lines.index("function onEvent(evt) {")]
     assert "  const first = !S.booted;" in hub and "  if (first) loadQueue(true);" in hub
     load = lines[lines.index("function loadQueue(always) {"):][:6]
-    assert any('act($("refresh"), refreshQueue)' in line for line in load)
+    assert any("refreshQueue().catch((e) => toast(e.message))" in line for line in load)
     onopen = [line for line in lines if "es.onopen" in line or "es.onerror" in line]
     assert onopen and not any("refresh" in line.lower() for line in onopen)
 
@@ -570,7 +678,8 @@ def test_top_bar_icon_buttons_have_names():
     html = static.joinpath("index.html").read_text()
     js = static.joinpath("app.js").read_text()
     actions = html[html.index('<div class="top-actions">'):html.index("</header>")]
-    for button_id, svgs in (("run-queue", 2), ("refresh", 1), ("bell", 2), ("install", 1)):
+    assert 'id="run-queue"' not in html and 'id="refresh"' not in html
+    for button_id, svgs in (("auto-refresh", 2), ("bell", 2), ("install", 1)):
         start = actions.index(f'<button id="{button_id}"')
         button = actions[start:actions.index("</button>", start)]
         tag = button[:button.index(">") + 1]
@@ -579,9 +688,10 @@ def test_top_bar_icon_buttons_have_names():
         assert len(re.findall(r'<svg [^>]*aria-hidden="true"', button)) == svgs, button_id
         # nothing visible but the icons
         assert not re.sub(r"<[^>]*>", "", button[len(tag):]).strip(), button_id
+    assert 'class="i-auto"' in actions and 'class="i-auto-off"' in actions
+    assert re.search(r'<button id="auto-refresh"[^>]*aria-pressed="false"[^>]*disabled', actions)
     assert re.search(r'<button id="install"[^>]*\shidden[\s>]', actions)
     assert "Install app" not in actions
-    assert 'class="i-play"' in actions and 'class="i-drain"' in actions
     assert 'class="i-bell"' in actions and 'class="i-bell-off"' in actions
     assert 'id="bell-text"' not in html and "bell-text" not in js
     css = static.joinpath("app.css").read_text()
@@ -589,7 +699,10 @@ def test_top_bar_icon_buttons_have_names():
     width = int(re.search(r"\bwidth: (\d+)px", rule).group(1))
     height = int(re.search(r"\bheight: (\d+)px", rule).group(1))
     assert width == height >= 32 and "padding: 0" in rule
-    assert re.search(r"\.draining [^{]*\{[^}]*animation:", css)
+    assert ".draining" not in css and "#run-queue" not in css
+    # on and off differ by which icon shows, not only by colour
+    assert re.search(r"\.auto\.on \.i-auto-off[^{]*\{ display: none; \}", css)
+    assert re.search(r"\.auto\.on \.i-auto \{ display: block; \}", css)
     assert re.search(r"\.bell\.blocked \{[^}]*dashed", css)
     narrow = css[css.index("@media (max-width: 900px)"):]
     narrow = narrow[:narrow.index("\n}\n")]
@@ -635,6 +748,29 @@ def test_settings_link_is_an_icon_at_every_width():
     assert "display: none" not in gear
 
 
+def test_suggestion_card_icon_buttons_css():
+    import re
+    from importlib import resources
+    css = resources.files("software_factory").joinpath("static/app.css").read_text()
+    medias, base, rest = [], [], css
+    while "@media" in rest:
+        before, rest = rest.split("@media", 1)
+        base.append(before)
+        end = rest.index("\n}\n")
+        medias.append("@media" + rest[:end])
+        rest = rest[end:]
+    base = "".join(base) + rest
+    rule = re.search(r"^\.card\.suggestion \.actions button\.icon \{([^}]*)\}", base, re.M).group(1)
+    assert "width: 24px" in rule and "height: 24px" in rule
+    phone = next(m for m in medias
+                 if m.startswith("@media (max-width: 600px), (max-width: 900px) and (max-height: 500px)"))
+    rule = re.search(r"\.card\.suggestion \.actions button\.icon \{([^}]*)\}", phone).group(1)
+    assert "width: 44px" in rule and "height: 44px" in rule
+    # the top bar's icon buttons keep their own size
+    rule = re.search(r"^button\.icon \{([^}]*)\}", base, re.M).group(1)
+    assert "width: 34px; height: 34px" in rule
+
+
 def test_act_keeps_icon_button_children():
     from importlib import resources
     js = resources.files("software_factory").joinpath("static/app.js").read_text()
@@ -651,11 +787,11 @@ def test_act_keeps_icon_button_children():
 def test_top_bar_state_labels():
     from importlib import resources
     js = resources.files("software_factory").joinpath("static/app.js").read_text()
-    assert re.search(r'st\.draining \? "Draining the queue" : "Run queue"', js)
-    for label in ("Notifications on: click to turn off", "Notifications off: click to turn on",
+    for label in ("Auto-refresh on: click to turn off", "Auto-refresh off: click to turn on",
+                  "Notifications on: click to turn off", "Notifications off: click to turn on",
                   "Notifications blocked by the browser"):
         assert f'"{label}"' in js
-    for gone in ("Draining queue…", "Notify me", '"Notifying"'):
+    for gone in ("Draining", "Run queue", "Refresh queue", "Notify me", '"Notifying"'):
         assert gone not in js
 
 
@@ -791,10 +927,33 @@ def test_top_bar_wraps_on_narrow_screens():
     assert "flex-wrap: wrap" in css[start:css.index("}", start)]
     start = css.index(".top-actions {")
     assert "flex-wrap: wrap" in css[start:css.index("}", start)]
-    start = css.index("@media (max-width: 900px)")
+    start = css.index("@media (max-width: 1100px)")
     media = css[start:css.index("\n}\n", start)]
     start = media.index(".top-actions {")
     assert "margin-left: auto" in media[start:media.index("}", start)]
+    start = css.index("@media (max-width: 600px) {")
+    media = css[start:css.index("\n}\n", start)]
+    start = media.index(".top-actions {")
+    assert "margin-left: 0" not in media[start:media.index("}", start)]
+
+
+def test_top_bar_has_no_slots_or_waiting_stats():
+    from importlib import resources
+    static = resources.files("software_factory").joinpath("static")
+    js = static.joinpath("app.js").read_text()
+    start = js.index("function renderStats(")
+    stats = js[start:js.index("\nfunction ", start)]
+    for gone in ("in use", "on you", "holdsSlot", '"waiting"'):
+        assert gone not in stats
+    assert '"tokens"' in stats and '"API-equivalent"' in stats and "st.auto && st.auto.on" in stats
+    assert stats.index('"tokens"') < stats.index('"API-equivalent"')
+    css = static.joinpath("app.css").read_text()
+    assert ".stat.attention" not in css and ".stat .long" not in css
+    assert not re.search(r"\.stats? [^{]*:(nth-|first-child|last-child)", css)
+    start = css.index("@media (max-width: 1300px)")
+    assert ".stats .stat.tokens { display: none; }" in css[start:css.index("\n}\n", start)]
+    start = css.index("@media (max-width: 1100px)")
+    assert ".stats { display: none; }" in css[start:css.index("\n}\n", start)]
 
 
 def test_server_serves_graph_js_before_app_js(sandbox):
@@ -829,7 +988,20 @@ def test_app_js_has_suggested_column_without_inner_html():
     card = card[:card.index("\n}\n")]
     assert "innerHTML" not in card and "act(e.currentTarget, () => fileFollowUp(job, f))" in card
     assert card.count("window.open") == 1  # Open issue only: File issue never opens a tab
-    assert 'onclick: () => window.open(f.new_issue_url, "_blank", "noopener") }, "Open issue")' in card
+    assert 'onclick: () => window.open(f.new_issue_url, "_blank", "noopener")' in card
+    assert 'act(e.currentTarget, () => setFollowUp(job, f, "dismissed"))' in card
+    # three icon buttons that keep their names as accessible names, with a tooltip saying what a click does
+    for name in ("File issue", "Open issue", "Dismiss"):
+        assert f'"aria-label": "{name}"' in card and f'"{name}")' not in card
+    assert 'title: "File issue: create it on GitHub and add it to the queue"' in card
+    assert 'title: "Open issue: edit it on GitHub\'s new-issue page before submitting"' in card
+    assert 'title: "Dismiss this suggestion"' in card
+    assert card.count("cardIcon(") == 3 and '"small' not in card
+    assert 'class: "icon primary"' in card and card.count('class: "icon"') == 2
+    icon = js[js.index("const cardIcon = "):]
+    icon = icon[:icon.index(";\n")]
+    assert 'viewBox: "0 0 16 16"' in icon and '"aria-hidden": "true"' in icon and 'stroke: "currentColor"' in icon
+    assert "innerHTML" not in icon
     file = js[js.index("const fileFollowUp = "):]
     assert file[:file.index(";")].rstrip().endswith('/file`))')
     handled = js[js.index("function handledSuggestions("):]
@@ -1529,6 +1701,7 @@ def test_init_scaffolds_a_python_repo(tmp_path, monkeypatch):
     assert (repo / ".gitignore").read_text().count("/factory/jobs/") == 1
     assert (repo / ".gitignore").read_text().count("/factory/replays/") == 1
     assert (repo / ".gitignore").read_text().count("/factory/queue-order.json") == 1
+    assert (repo / ".gitignore").read_text().count("/factory/auto-refresh.json") == 1
 
 
 def test_permission_mode_is_configurable(sandbox):

@@ -27,7 +27,8 @@ from .sandbox import Sandbox, find_browser, python_reads
 if TYPE_CHECKING:
     from .store import Store
 
-GITIGNORE = ("/factory/jobs/", "/factory/replays/", "/factory/queue-order.json", "/.worktrees/")
+GITIGNORE = ("/factory/jobs/", "/factory/replays/", "/factory/queue-order.json", "/factory/auto-refresh.json",
+             "/.worktrees/")
 LABELS = {
     "queue": ("5319E7", "Build this with the software factory"),
     "needs_info": ("FBCA04", "The software factory asked the author a question"),
@@ -302,8 +303,10 @@ def cmd_serve(args: argparse.Namespace) -> int:
                 print(f"  serving {r.name} ({r.path})")
             except ConfigError as e:
                 print(f"factory: {r.name} can't be served: {e}", file=sys.stderr)
-        if args.watch not in (None, "0"):
-            print("  watching every queue" + (f" every {args.watch}s" if args.watch else ""))
+        if args.watch == "0":
+            print("  auto-refresh off for every repository")
+        elif args.watch is not None:
+            print("  auto-refresh on for every repository" + (f" (every {args.watch}s)" if args.watch else ""))
         hub = Hub(watch=(lambda config: resolve_watch(args.watch, config)) if args.watch is not None else None,
                   url=url, notify=bool(settings["notify"]["native"]))
         app = create_app(hub)
@@ -482,6 +485,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         check("[claude] extra_args", True, " ".join(extra) or "none")
     except ConfigError as e:
         check("[claude] extra_args", False, str(e))
+    try:
+        check("sync_checkout", True, "fast-forwards the checkout's base branch" if config.sync_checkout
+              else "off: intake only fetches")
+    except ConfigError as e:
+        check("sync_checkout", False, str(e))
     claude = _out([config["claude"]["binary"], "--version"], repo)
     check("claude CLI", claude is not None, claude or "not found")
     check("gh authenticated", _out(["gh", "auth", "status"], repo) is not None)
@@ -505,8 +513,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     except ConfigError as e:
         check("[ci] / [merge]", False, str(e))
     ignored = _out(["git", "check-ignore", "factory/jobs/x", "factory/replays/x", "factory/queue-order.json",
-                    ".worktrees/x"], repo)
-    check("runtime state gitignored", bool(ignored) and len(ignored.splitlines()) == 4)
+                    "factory/auto-refresh.json", ".worktrees/x"], repo)
+    check("runtime state gitignored", bool(ignored) and len(ignored.splitlines()) == 5)
     mcp = config.data.get("mcp", {})
     if mcp.get("config") or mcp.get("tools"):
         try:
@@ -596,8 +604,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tailnet", action="store_true",
                    help="also share the UI on this machine's Tailscale tailnet with `tailscale serve` (never funnel)")
     p.add_argument("--watch", nargs="?", const="", metavar="SECONDS",
-                   help="check every repository's queue on a timer, overriding each one's [watch] interval "
-                        "(bare: its own interval, or 60); 0 turns it off")
+                   help="start every repository with Auto-refresh on, overriding its saved state and [watch] "
+                        "interval (bare: its own interval, or 60); 0 starts it off. Not saved")
     p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("add", help="put a repository on the list this machine's server serves")

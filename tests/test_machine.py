@@ -444,7 +444,7 @@ def test_api_is_per_repository(sandbox):
         assert client.get("/api/repos/repo/state").json()["name"] == "repo"
         r = client.get("/api/repos/nope/state")
         assert r.status_code == 404 and "no repository named nope" in r.json()["error"]
-        assert client.post("/api/repos/nope/queue/run", json={}).status_code == 404
+        assert client.post("/api/repos/nope/queue/auto", json={"on": True}).status_code == 404
         r = client.get("/api/repos/nope/pipeline")
         assert r.status_code == 404 and "no repository named nope" in r.json()["error"]
         assert client.get("/api/jobs/x").status_code == 404  # the old, repository-less addresses are gone

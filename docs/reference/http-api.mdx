@@ -39,7 +39,7 @@ curl -s http://localhost:8765/api/repos/my-app/jobs/001-add-a-power-operation | 
 | `GET` | `/api/ping` | `{"app": "software-factory", "version": "…"}`: is this a factory server |
 | `GET` | `/api/state` | The machine: `{"repos": [{"name", "path", "error", "state"}]}`. `state` is that repository's state (the next row), or `null` with the reason in `error` when it couldn't be loaded |
 | `GET` | `/api/settings` | The machine's settings: `{"settings": {"server": {"host", "port"}, "notify": {"native"}}, "home", "token_saved", "writable", "tailnet"}`. Each setting is `{"value", "default", "flag"}`, where `flag` is the `factory serve --host`/`--port` value overriding it, or `null`. `token_saved` says whether `oauth-token` is in the machine folder (the token is never sent); `writable` whether this request may change settings; `tailnet` whether `factory serve --tailnet` is sharing the page, in which case nothing is `writable` |
-| `GET` | `/api/repos/{repo}/state` | Every job (with `active`, `totals`, `merge_position`, `merge_phase`, `merge_hold` and `merge_waits_for`), the queue, `merge_queue`, `base_checks`, config summary (including `watch`, the watch interval in seconds or `0`), whether the queue is draining, total spend |
+| `GET` | `/api/repos/{repo}/state` | Every job (with `active`, `totals`, `merge_position`, `merge_phase`, `merge_hold` and `merge_waits_for`), the queue, `merge_queue`, `base_checks`, config summary, `auto` (Auto-refresh: `{"on", "interval", "checked_at"}`, where `checked_at` is the time of the last successful check or `null`), total spend |
 | `GET` | `/api/repos/{repo}/jobs/{id}` | One job, plus `files`, the Markdown and log files it wrote |
 | `GET` | `/api/repos/{repo}/jobs/{id}/files/{path}` | One of those files, as plain text |
 | `GET` | `/api/repos/{repo}/denials` | Every job's refused tool calls, grouped: `{"mode", "patterns": [...]}` (below) |
@@ -52,14 +52,14 @@ curl -s http://localhost:8765/api/repos/my-app/jobs/001-add-a-power-operation | 
 `(kind, pattern)`, most frequent first. It reads `job.json` files only and
 calls nothing on GitHub.
 
-In `/api/state`, `issues` is the queue in the order a drain walks it: the saved queue
+In `/api/state`, `issues` is the queue in the order Auto-refresh's checks walk it: the saved queue
 order's issues first, then the rest in start order (see
 [Queue order](/concepts/pipeline#queue-order)). `queue_order` is the saved order, a list
 of issue numbers, or `[]` when none is saved. Each issue has
 `requires`, the issue numbers its body declares it depends on (see
 [Dependencies between issues](/concepts/pipeline#dependencies-between-issues)),
 and `blocked_by`, one entry per requirement that isn't merged yet. An empty
-`blocked_by` means a drain may start it. `job` is the id of the issue's job,
+`blocked_by` means a check may start it. `job` is the id of the issue's job,
 or `null` while it is queued. `held` is the id of the issue's job when intake
 has put that job [on hold](/concepts/pipeline#on-hold-intake-found-a-dependency),
 otherwise `null`; for a held issue `job` is `null`, because the issue counts
@@ -296,7 +296,7 @@ equal the sum of the jobs' `totals` in `/state`. Like the denials, this reads
 | `POST` | `/api/repos/remove` | `{"name": "…"}` | Local only. Take the repository with that name (not a path) off the list; its folder is untouched. Returns the snapshot plus `name`. One with jobs still running stays, with an `error` saying so, until they finish |
 | `POST` | `/api/settings` | Any of `{"host": "…", "port": 8765, "native": true}` | Local only. Check every value, then rewrite `config.toml` (comments aren't kept). `native` takes effect at once, `host` and `port` at the next `factory serve`. Returns what `GET /api/settings` returns |
 | `POST` | `/api/repos/{repo}/queue/refresh` | `{}` | Re-read open `factory` issues, detect PRs merged or closed on GitHub, take your PR feedback |
-| `POST` | `/api/repos/{repo}/queue/run` | `{}` | Drain the queue up to `concurrency`, skipping issues with a non-empty `blocked_by` |
+| `POST` | `/api/repos/{repo}/queue/auto` | `{"on": true}` or `{"on": false}` | Turn the repository's Auto-refresh on or off, save it in `factory/auto-refresh.json`, and return the `/api/repos/{repo}/state` snapshot without waiting for the first check. While on, checks start queued issues up to `concurrency`, skipping issues with a non-empty `blocked_by`. `409` when `on` isn't a boolean |
 | `POST` | `/api/repos/{repo}/queue/order` | `{"order": [23, 21]}` | Save the queue order and return the `/api/repos/{repo}/state` snapshot. Numbers that aren't queued are dropped, and so are repeats; `{"order": []}` resets to start order. Makes no GitHub call. `409` before the queue has been read, or when `order` isn't a list of whole numbers |
 | `POST` | `/api/repos/{repo}/issues/{n}/run` | `{}` | Start (or resume) the job for issue `n`, even if it is blocked. For an issue whose job is on hold, this sends that job back to intake without waiting |
 | `POST` | `/api/repos/{repo}/jobs/{id}/answer` | `{"text": "…"}` | `needs-info`: post the answer on the issue, rerun intake |
@@ -306,7 +306,7 @@ equal the sum of the jobs' `totals` in `/state`. Like the denials, this reads
 | `POST` | `/api/repos/{repo}/jobs/{id}/cancel` | `{}` | Stop a running job |
 | `POST` | `/api/repos/{repo}/jobs/{id}/resume` | `{}` | Continue a cancelled, failed or interrupted job. `on-hold`: send the job back to intake now, without waiting for what it depends on |
 | `POST` | `/api/repos/{repo}/jobs/{id}/follow-ups/{fid}` | `{"status": "open" \| "dismissed"}` | Any stage: dismiss or restore a suggested follow-up and rewrite `follow-ups.md`. Nothing goes to GitHub. `filed` is refused (use the `/file` route), and so is any change to a follow-up that was filed as an issue |
-| `POST` | `/api/repos/{repo}/jobs/{id}/follow-ups/{fid}/file` | `{}` | Any stage: create a GitHub issue from an open follow-up, labelled for the queue, and start what the queue allows. The new issue goes last in the queue and its job starts when a slot is free; jobs that stopped with an error aren't restarted. Refused when the follow-up isn't open or was already filed, or when GitHub refuses the issue |
+| `POST` | `/api/repos/{repo}/jobs/{id}/follow-ups/{fid}/file` | `{}` | Any stage: create a GitHub issue from an open follow-up, labelled for the queue. While Auto-refresh is on, it then runs a check: the new issue goes last in the queue and its job starts when a slot is free; jobs that stopped with an error aren't restarted. Refused when the follow-up isn't open or was already filed, or when GitHub refuses the issue |
 
 Actions return the updated job. A filed entry of `follow_ups` has
 `status: "filed"`, and `issue` and `issue_url`: the number and address of the
@@ -333,7 +333,7 @@ Both streams are `text/event-stream`. Each `data:` line is one JSON event, and a
   - `job`: a job changed (the full job)
   - `run`: a run started or finished
   - `issues`: the queue was refreshed or reordered, or an issue got a job or was put on hold (`issues`, `issues_at`, `dependencies` and `queue_order`; each issue has the same fields as in `/api/state`, `held` included)
-  - `draining`: the queue started or stopped draining
+  - `auto`: Auto-refresh was turned on or off, or a check read the queue (`auto`, the same object as in `/api/repos/{repo}/state`)
   - `notice`: an error or message for the operator
   - `base_checks`: the base branch's checks were read at a queue refresh (`base_checks`, as in the state; after a failed read, the last result with `stale: true`)
 
