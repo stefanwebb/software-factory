@@ -62,7 +62,9 @@ def test_the_list_names_repositories_uniquely(sandbox, tmp_path, machine_home):
         machine.remove("repo")
 
 
-def test_only_a_set_up_repository_can_be_listed(tmp_path, machine_home):
+def test_only_a_set_up_repository_can_be_listed(tmp_path, machine_home, monkeypatch):
+    # Git must not find a repository above tmp_path, e.g. when TMPDIR lies inside a checkout.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.resolve().parent))
     bare = tmp_path / "bare"
     bare.mkdir()
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=bare, check=True)
