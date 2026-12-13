@@ -37,6 +37,53 @@ def test_moves_are_checked():
     assert job["stage"] == "rejected"
 
 
+def test_move_records_requests_for_input():
+    job = make_job(stage="review", round=3, requests=[])
+    move(job, "needs-human", cause="rounds-used-up")
+    assert [(r["step"], r["stage"], r["round"], r["cause"]) for r in job["requests"]] == [
+        ("review", "needs-human", 3, "rounds-used-up")]
+    move(job, "build", cause="ignored")  # operator feedback: no request
+    move(job, "review")
+    assert len(job["requests"]) == 1
+
+    job = make_job(stage="intake", requests=[])
+    with pytest.raises(ValueError):
+        move(job, "needs-info")
+    assert job["stage"] == "intake" and job["requests"] == []
+
+    old = make_job(stage="approve")  # written before job.json had `requests`
+    move(old, "needs-human", cause="approver-escalate")
+    assert old["stage"] == "needs-human" and "requests" not in old
+
+
+def test_requests_report_counts_by_step_and_cause():
+    from software_factory import input_requests
+
+    def entry(step, cause):
+        return {"at": "t", "step": step, "stage": "needs-human", "round": 1, "cause": cause}
+
+    jobs = [
+        {"id": "a", "requests": [entry("approve", "escalate-paths"), entry("approve", "approver-escalate"),
+                                 entry("approve", "approver-escalate"), entry("merging", "mystery")]},
+        {"id": "b", "requests": [entry("approve", "escalate-paths"), "junk", entry("spec", "x"), entry("gone", "x")]},
+        {"id": "c", "requests": []},
+        {"id": "d", "stage": "merged", "activity": [{"text": "needs a human: old"}]},  # today's job.json: no record
+    ]
+    data = input_requests.report(jobs, {"approve": "Approver"})
+    assert data["total"] == 5 and data["jobs"] == 3 and data["left_out"] == 1
+    assert [r["step"] for r in data["steps"]] == ["intake", "build", "review", "approve", "merging"]
+    by = {r["step"]: r for r in data["steps"]}
+    assert by["intake"] == {"step": "intake", "label": "intake", "requests": 0, "jobs": 0, "causes": []}
+    assert (by["approve"]["label"], by["approve"]["requests"], by["approve"]["jobs"]) == ("Approver", 4, 2)
+    assert by["approve"]["causes"] == [
+        {"cause": "approver-escalate", "label": "approver escalated", "count": 2},
+        {"cause": "escalate-paths", "label": "escalate_paths forced it", "count": 2}]
+    assert by["merging"]["causes"] == [{"cause": "mystery", "label": "mystery", "count": 1}]
+
+    empty = input_requests.report([], {})
+    assert empty["total"] == 0 and empty["jobs"] == 0 and len(empty["steps"]) == 5
+
+
 def test_pr_feedback_filters_orders_and_renders():
     def user(login):
         return {"login": login}
@@ -780,6 +827,22 @@ def test_page_has_a_feedback_view():
     css = static.joinpath("app.css").read_text()
     assert 'data-view="denials"' not in css and 'data-view="feedback"] .view-toggle' not in css
     assert 'body:not([data-view="feedback"]) .feedback' in css
+
+
+def test_feedback_view_has_a_requests_section():
+    from importlib import resources
+    js = resources.files("software_factory").joinpath("static", "app.js").read_text()
+    reports = js[js.index("const REPORTS = ["):]
+    reports = reports[:reports.index("\n];\n")]
+    assert reports.index('key: "denials"') < reports.index('key: "requests"')
+    requests = reports[reports.index('key: "requests"'):]
+    assert 'title: "Requests for input"' in requests and 'repoPath("/requests")' in requests
+    assert "No requests for input recorded across ${jobs}." in requests
+    assert "Couldn't load the requests for input" in requests and "isEmpty: () => false" in requests
+    assert "innerHTML" not in reports
+    assert 'h("td", { class: "causes" }' in requests  # wraps on a narrow screen, unlike other usage cells
+    css = resources.files("software_factory").joinpath("static", "app.css").read_text()
+    assert "table.requests-table td.causes { white-space: normal; }" in css
 
 
 def test_follow_up_link_truncates():

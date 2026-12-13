@@ -731,7 +731,7 @@ class Factory:
         elif decision == "NEEDS-INFO":
             await self.gh.comment_issue(n, f"### Factory intake: NEEDS-INFO\n\n{roles.issue_comment(out)}")
             await self.gh.label_issue(n, add=[labels["needs_info"]])
-            move(job, "needs-info")
+            move(job, "needs-info", cause="needs-info")
             self.note(job, "intake NEEDS-INFO; asked the author on the issue")
         else:
             await self.gh.comment_issue(n, f"### Factory intake: REJECT\n\n{roles.issue_comment(out)}")
@@ -864,7 +864,7 @@ class Factory:
             if c := _sync_conflict(reason):
                 why += f"\n\nThis round began by merging {c['base']} into the branch, which conflicts.\n\n" + _conflict_md(c)
             self._escalate(job, why)
-            await self._to_needs_human(job)
+            await self._to_needs_human(job, "builder-blocked")
             return
 
         problems = await self._branch_problems(job, merged_base=bool(_sync_conflict(reason)))
@@ -929,7 +929,7 @@ class Factory:
         elif job["round"] >= job["round_limit"]:
             self._escalate(job, f"Review rounds are used up. Outstanding CHANGES in round-{job['round']}/ "
                                 f"from: {', '.join(changes)}.")
-            await self._to_needs_human(job)
+            await self._to_needs_human(job, "rounds-used-up")
         else:
             reviewed = job["round"]
             next_round(job)
@@ -945,12 +945,12 @@ class Factory:
             (self.job_dir(job) / "decision.md").write_text(roles.forced_decision_md(out, hits))
             self.note(job, f"escalation forced by escalate_paths ({len(hits)} file{'s' if len(hits) != 1 else ''}); "
                            f"approver said {out['decision']}")
-            await self._to_needs_human(job)
+            await self._to_needs_human(job, "escalate-paths")
             return
         (self.job_dir(job) / "decision.md").write_text(roles.decision_md(out))
         if out["decision"] == "ESCALATE":
             self.note(job, "approver ESCALATE")
-            await self._to_needs_human(job)
+            await self._to_needs_human(job, "approver-escalate")
         elif self.config["auto_merge"]:
             move(job, "merging")
             self.note(job, "approver APPROVE; merging")
@@ -1112,7 +1112,7 @@ class Factory:
                         "workflow that runs on pull requests (`factory init` writes a starter), or set `[ci] "
                         "required = false` in factory/config.toml to merge without checks. Then give feedback to "
                         "run another round, or merge the PR yourself."))
-                    await self._to_needs_human(job)
+                    await self._to_needs_human(job, "no-checks")
                     return
                 if checks["verdict"] == "TIMEOUT":
                     never = (f" These never reported: {', '.join(checks['missing'])} (`[ci] wait_for`)."
@@ -1121,7 +1121,7 @@ class Factory:
                         f"PR #{job['pr']}'s checks hadn't finished on {head[:7]} after {self.config.ci['timeout']:g}s "
                         f"(`[ci] timeout`), so the factory didn't merge.{never} See "
                         f"round-{job['round']}/{checks['file']}."))
-                    await self._to_needs_human(job)
+                    await self._to_needs_human(job, "checks-timeout")
                     return
                 if checks["verdict"] == "PASS":
                     current = await gitops.fetch_base(worktree, base)
@@ -1139,7 +1139,7 @@ class Factory:
                             f"times, so the factory didn't merge.\n\nSomething outside the factory keeps landing "
                             f"changes on {base}. Merge the PR yourself once {base} is quieter, or give feedback to "
                             "run another round."))
-                        await self._to_needs_human(job)
+                        await self._to_needs_human(job, "base-moving")
                         return
                     self.note(job, f"{base} moved while the checks ran ({synced_base[:7]} → {current[:7]}); "
                                    f"syncing again (attempt {moved + 1} of {MERGE_ATTEMPTS})")
@@ -1152,7 +1152,7 @@ class Factory:
                          "(`[merge] fix_attempts`) and the problem remains." if limit
                          else "The merger agent is off (`[merge] fix_attempts = 0`).")
                 self._escalate(job, self._merge_problem(job, problem) + "\n\n" + tried)
-                await self._to_needs_human(job)
+                await self._to_needs_human(job, "merge-unfixed")
                 return
             fixes += 1
             self._merge_phase_is(job, "fix-conflict" if problem["kind"] == "conflict" else "fix-checks")
@@ -1208,14 +1208,14 @@ class Factory:
             if out["status"] == "BLOCKED":
                 self._escalate(job, "The merger is blocked:\n\n" + (out["blocked"].strip() or "(no reason given)")
                                     + "\n\n" + about)
-                await self._to_needs_human(job)
+                await self._to_needs_human(job, "merger-blocked")
                 return False
             problems = await self._branch_problems(job, merged_base=problem["kind"] == "conflict")
             if not problems:
                 break
             if turn:
                 self._escalate(job, "The merger's work can't be pushed: " + "; ".join(problems) + ".\n\n" + about)
-                await self._to_needs_human(job)
+                await self._to_needs_human(job, "merger-unpushable")
                 return False
             self.note(job, "merger left problems: " + "; ".join(problems))
             out = await self._session_run(job, "merger_session", "merge", "merger", (
@@ -1371,7 +1371,7 @@ class Factory:
         (self.job_dir(job) / "decision.md").write_text(
             f"ESCALATE\n\n## Summary\n- {first}\n\n## For the human\n{why.strip()}\n")
 
-    async def _to_needs_human(self, job: dict) -> None:
+    async def _to_needs_human(self, job: dict, cause: str) -> None:
         body = "### Factory: needs a human\n\n" + (self.job_dir(job) / "decision.md").read_text().split("\n", 1)[1].strip()
         if job["pr"]:
             await self.gh.ready_pr(job["pr"])
@@ -1379,7 +1379,7 @@ class Factory:
         else:
             await self.gh.comment_issue(job["issue"], body)
         await self.gh.label_issue(job["issue"], add=[self.config.labels["needs_human"]])
-        move(job, "needs-human")
+        move(job, "needs-human", cause=cause)
         self.note(job, "needs a human: " + body.split("\n- ", 1)[-1].splitlines()[0][:200])
         await self._update_pr(job)
 

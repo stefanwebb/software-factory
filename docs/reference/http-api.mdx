@@ -43,6 +43,7 @@ curl -s http://localhost:8765/api/repos/my-app/jobs/001-add-a-power-operation | 
 | `GET` | `/api/repos/{repo}/jobs/{id}` | One job, plus `files`, the Markdown and log files it wrote |
 | `GET` | `/api/repos/{repo}/jobs/{id}/files/{path}` | One of those files, as plain text |
 | `GET` | `/api/repos/{repo}/denials` | Every job's refused tool calls, grouped: `{"mode", "patterns": [...]}` (below) |
+| `GET` | `/api/repos/{repo}/requests` | How often each step stopped a job for a person: `{"total", "jobs", "left_out", "steps": [{"step", "label", "requests", "jobs", "causes": [{"cause", "label", "count"}]}]}`, one row per step that can, in pipeline order; `jobs` counts the jobs with a `requests` record and `left_out` the older ones without |
 | `GET` | `/api/repos/{repo}/pipeline` | The pipeline as the repository's loaded config sets it up: `{"steps", "groups", "edges", "settings"}` (below) |
 | `GET` | `/api/repos/{repo}/usage?period=all\|7d\|30d` | Tokens, API-equivalent cost and time across every job's runs, by step, model, round and job ([below](#usage)) |
 | `GET` | `/api/repos/{repo}/tests` | The checks, path rules, reviewers and merge behaviour, every wait for a PR's checks and each reviewer's verdicts: `{"checks", "paths", "reviewers", "merge", "history", "summary", "reviews"}` (below) |

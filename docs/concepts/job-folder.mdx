@@ -169,6 +169,15 @@ change. The important fields:
   `follow-ups.md` lists the same records, and is rewritten whenever they
   change. Jobs from before this field existed lack it, and read as having none.
 </ResponseField>
+<ResponseField name="requests" type="array">
+  One `{"at", "step", "stage", "round", "cause"}` entry each time the job moved
+  to `needs-info` or `needs-human`: `step` is the stage it left (`intake`,
+  `build`, `review`, `approve` or `merging`), `stage` where it went, and `cause`
+  a fixed key such as `needs-info`, `builder-blocked` or `approver-escalate`.
+  The Feedback view's Requests for input section counts them. Jobs created
+  before this field existed lack it and never get it; they are reported as
+  left out, not counted.
+</ResponseField>
 <ResponseField name="error" type="string | null">
   Set when a step failed. **Resume** clears it and reruns the step.
 </ResponseField>

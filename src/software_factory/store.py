@@ -125,6 +125,7 @@ def blank_job(config: Config, job_id: str, number: int, issue_fields: dict, bran
         "body_edited_at": None,  # the issue body's latest edit at that point
         "runs": [],
         "follow_ups": [],  # what agents suggested doing next (see followups.py)
+        "requests": [],  # each move to needs-info or needs-human, by step and cause (see input_requests.py)
         "error": None,
         "started": now(),
         "ended": None,
@@ -141,12 +142,19 @@ def upgrade(job: dict) -> dict:
     return job
 
 
-def move(job: dict, stage: str) -> None:
+def move(job: dict, stage: str, cause: str | None = None) -> None:
+    """Move `job` to `stage`. A move to needs-info or needs-human needs a `cause`, and is recorded in
+    `job["requests"]` under the stage the job leaves; a job from before that list existed records nothing."""
     old = job["stage"]
     legal = TRANSITIONS.get(old, set())
     # Any unfinished job is done once its PR is merged on GitHub, however that happened.
     if stage not in legal and not (stage == "merged" and old not in TERMINAL):
         raise Refused(f"{job['id']}: {old} → {stage} is not a legal move")
+    if stage in ("needs-info", "needs-human"):
+        if not cause:
+            raise ValueError(f"{job['id']}: a move to {stage} needs a cause")
+        if isinstance(job.get("requests"), list):
+            job["requests"].append({"at": now(), "step": old, "stage": stage, "round": job["round"], "cause": cause})
     if old == "cancelled":
         job["resume_stage"] = None
     job["stage"] = stage

@@ -1383,6 +1383,34 @@ const REPORTS = [
       ];
     },
   },
+  {
+    key: "requests",
+    title: "Requests for input",
+    load: () => api("GET", repoPath("/requests")),
+    error: "Couldn't load the requests for input",
+    isEmpty: () => false,  // render says so itself: its empty message has a count
+    // How often each step stopped a job for a person (needs-info or needs-human), and why.
+    render: (data) => {
+      const jobs = `${fmtN(data.jobs)} job${data.jobs === 1 ? "" : "s"}`;
+      const leftOut = data.left_out > 0
+        ? h("p", { class: "fine" }, `${fmtN(data.left_out)} older job${data.left_out === 1 ? "" : "s"} `
+          + `${data.left_out === 1 ? "has" : "have"} no record and ${data.left_out === 1 ? "isn't" : "aren't"} counted.`)
+        : null;
+      if (!data.total) return [h("div", { class: "empty" }, `No requests for input recorded across ${jobs}.`), leftOut];
+      return [
+        h("p", { class: "fine" }, `${fmtN(data.total)} request${data.total === 1 ? "" : "s"} for input across ${jobs}.`),
+        h("table", { class: "usage requests-table" },
+          h("thead", {}, h("tr", {}, ["Step", "Requests", "Jobs", "Causes"].map((c) =>
+            h("th", { class: c === "Requests" || c === "Jobs" ? "n" : null }, c)))),
+          h("tbody", {}, data.steps.map((s) => h("tr", {},
+            h("td", {}, s.label),
+            h("td", { class: "n" }, fmtN(s.requests)),
+            h("td", { class: "n" }, fmtN(s.jobs)),
+            h("td", { class: "causes" }, s.causes.length ? s.causes.map((c) => `${c.label} ×${c.count}`).join(", ") : "—"))))),
+        leftOut,
+      ];
+    },
+  },
 ];
 
 // What this repository's runs tell the operator about the setup. Each section is fetched afresh every time the

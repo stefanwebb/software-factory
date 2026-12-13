@@ -93,6 +93,14 @@ classified on read; nothing rewrites `job.json` or the config. "Feedback" there 
 feedback to the operator about the setup, unlike the feedback an operator gives a job. Strict allowlists turned out to cost turns: agents tried shell one-liners,
 were refused, and fell back to file tools. Auto mode avoids that.
 
+The Feedback view's second section, Requests for input, counts how often each step stopped a job for a
+person. `store.move` is where that is recorded: every move to `needs-info` or `needs-human` must name a
+fixed `cause` (listed in `input_requests.py`) and appends `{at, step, stage, round, cause}` to the job's
+`requests`, with the stage the job left as the step. Jobs created before the list existed never get it,
+so they are counted as left out rather than partly; nothing parses `activity` to backfill them.
+`GET /api/repos/<repo>/requests` counts them by step and cause, with one row per running stage that can
+move to `needs-info` or `needs-human` in `TRANSITIONS`.
+
 **Agents run in an OS sandbox.** Permission rules only match tool calls and
 command patterns, and the builder and the merger run tests that a builder
 wrote. So with `[sandbox] enabled` (the default) every agent run is wrapped
