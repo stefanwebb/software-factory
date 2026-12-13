@@ -309,6 +309,12 @@ above a table of every gate run, newest first: each job's `round-N/checks.md`
 the job, shows the round, the verdict and the seconds `checks.sh` took, and
 opens `checks.md` and `checks.log` in a new tab.
 
+When the gate kept a JUnit report for a run (see
+[`checks_report`](/guides/writing-checks#keeping-a-test-report)), a row under it
+shows the counts (`N tests: F failed, E errors, S skipped`) and the failing tests,
+each as `classname::name` with its kind and message, up to 50 (`and N more`
+beyond that). A report the factory can't read says `Test report unreadable.`
+
 ## Job view
 
 The side list of other jobs is collapsed by default, so the job gets the full

@@ -145,7 +145,10 @@ loaded and changes nothing.
   "merge": {"auto_merge": false, "merge_method": "squash", "gate_on_merge": true},
   "history": [
     {"job": "004-add-x", "issue": 12, "title": "Add x", "round": 2, "kind": "build", "verdict": "PASS",
-     "exit": 0, "seconds": 41, "at": "2026-12-01T10:02:11Z", "md": "round-2/checks.md", "log": "round-2/checks.log"}
+     "exit": 0, "seconds": 41, "at": "2026-12-01T10:02:11Z", "md": "round-2/checks.md", "log": "round-2/checks.log",
+     "report": {"unreadable": false, "total": 120, "failed": 1, "errored": 0, "skipped": 2, "more": 0,
+                "failures": [{"kind": "failure", "classname": "tests.test_x", "name": "test_y",
+                              "message": "assert 1 == 2"}]}}
   ],
   "summary": {"runs": 1, "passed": 1, "failed": 0, "pass_rate": 1.0, "median_seconds": 41, "most_failed": []}
 }
@@ -161,6 +164,11 @@ loaded and changes nothing.
   (`kind: "merge"`), newest first by the file's modification time. `verdict`, `exit` and `seconds` are `null`
   when the file doesn't say; `log` is `null` when there is no matching `.log`. `md` and `log` are paths for
   `GET …/jobs/{id}/files/{path}`.
+- `report` is the JUnit report kept for that run (`round-N/checks-report.xml` or `merge-checks-report.xml`,
+  see `checks_report`), or `null` when there isn't one. Counts come from the testcases; `failures` lists the
+  first 50 failed (`kind: "failure"`) or errored (`kind: "error"`) tests, with `more` the number not
+  listed, and messages cut to 300 characters. A report that is malformed, too big, or has a DOCTYPE or ENTITY
+  gives `{"unreadable": true}`.
 - `summary.pass_rate` counts only runs with a known verdict (`null` when there are none); `most_failed`
   lists up to five jobs with failed runs, most failures first.
 

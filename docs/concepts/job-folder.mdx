@@ -23,8 +23,10 @@ factory/jobs/001-add-a-power-operation/
 ├── round-1/
 │   ├── checks.md         # gate verdict, protected paths, last 80 lines
 │   ├── checks.log        # full checks.sh output
+│   ├── checks-report.xml # the JUnit report checks.sh wrote, when checks_report is set
 │   ├── review-code.md    # one per reviewer
-│   └── merge-checks.md   # the gate after syncing with the base, when merging
+│   ├── merge-checks.md   # the gate after syncing with the base, when merging
+│   └── merge-checks-report.xml  # its JUnit report, when checks_report is set
 ├── runs/
 │   ├── 01-intake.jsonl   # every stream-json event of every run, raw
 │   ├── 02-spec-writer.jsonl

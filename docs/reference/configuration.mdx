@@ -80,6 +80,14 @@ so jobs can't change it.
 <ParamField path="checks_timeout" type="integer" default="1800">
   Seconds before `factory/checks.sh` is killed (the gate then fails with exit 124).
 </ParamField>
+<ParamField path="checks_report" type="string" default='""'>
+  A JUnit XML file that `factory/checks.sh` writes, as a path relative to the job's worktree, e.g.
+  `"reports/junit.xml"`. After each gate run the factory keeps a copy in the round folder
+  (`checks-report.xml` or `merge-checks-report.xml`) and the [Tests view](/guides/web-ui#tests) lists the
+  failing tests. It never changes the verdict. Only a regular file inside the worktree (not a symlink), written
+  during that run and at most 5 MiB, is kept. The path may not be absolute or contain `..`; the gate step errors
+  if it does. `""` turns this off. See [Keeping a test report](/guides/writing-checks#keeping-a-test-report).
+</ParamField>
 
 ## [labels]
 

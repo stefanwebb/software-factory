@@ -113,6 +113,37 @@ load on macOS's case-insensitive filesystem. Agents don't load these files
 anyway (`--setting-sources user`), so the gate stops a branch from shipping
 one. `[]` turns the check off. The builder is told the list.
 
+## Keeping a test report
+
+The gate treats `checks.sh` as one command, so on its own it can only say PASS or
+FAIL. To see which tests failed, have `checks.sh` write a JUnit XML report and
+name it in `checks_report`:
+
+```bash factory/checks.sh
+uv run pytest -q --junitxml=reports/junit.xml
+```
+
+```toml factory/config.toml
+checks_report = "reports/junit.xml"
+```
+
+After each gate run the factory copies the report into the round folder as
+`checks-report.xml` (or `merge-checks-report.xml` for the merge gate), and the
+[Tests view](/guides/web-ui#tests) shows its counts and failing tests. The report
+comes from the branch's own tests, so the factory is strict about it:
+
+- **Fresh only.** It's kept only if this run wrote it: the file must have changed
+  since just before `checks.sh` started. A committed or leftover file that the
+  run didn't rewrite isn't kept, and neither is an earlier gate run's copy in the
+  same round folder.
+- **A regular file inside the worktree.** A symlink (even one pointing inside the
+  worktree), a path through a symlinked folder out of the worktree, a directory or
+  a FIFO isn't kept.
+- **At most 5 MiB.**
+
+The report never changes the verdict. Add its folder to `.gitignore` (e.g.
+`/reports/`), so the builder doesn't see it as an uncommitted change.
+
 ## Reading a gate result
 
 Each gate run writes `round-<N>/checks.md`:
@@ -126,6 +157,7 @@ COMMIT: 3f2a91c…
 - Protected paths: none changed
 - Forbidden paths: none changed
 - Commit 3f2a91c
+- Test report: kept reports/junit.xml as checks-report.xml
 
 ## Protected paths
 None changed.
@@ -138,5 +170,7 @@ Exit 1 in 14s. Last 80 lines of checks.log:
 …
 ```
 
-The full output is in `checks.log`. On a FAIL with rounds left, the builder is
+The `Test report` bullet appears only when `checks_report` is set. When nothing
+was kept it says why, e.g. `Test report: none kept: reports/junit.xml wasn't
+written by this run`. The full output is in `checks.log`. On a FAIL with rounds left, the builder is
 resumed and told to read both.
