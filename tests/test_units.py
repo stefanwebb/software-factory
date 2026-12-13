@@ -56,6 +56,18 @@ def test_move_records_requests_for_input():
     assert old["stage"] == "needs-human" and "requests" not in old
 
 
+def test_every_move_to_a_waiting_stage_in_the_factory_names_a_known_cause():
+    """`store.move` refuses a needs-info or needs-human move without a cause, but only when that line runs.
+    Read factory.py instead, so a new stop that forgets its cause fails here and not in a live job."""
+    from software_factory import factory, input_requests
+
+    source = Path(factory.__file__).read_text()
+    moves = re.findall(r'move\(job, "(?:needs-info|needs-human)"([^)]*)\)', source)
+    assert moves and all("cause=" in rest for rest in moves), moves
+    named = set(re.findall(r'cause="([a-z-]+)"', source)) | set(re.findall(r'_to_needs_human\(job, "([a-z-]+)"\)', source))
+    assert named == set(input_requests.CAUSES)
+
+
 def test_requests_report_counts_by_step_and_cause():
     from software_factory import input_requests
 
@@ -1257,6 +1269,89 @@ def test_app_css_pipeline_edge_highlight():
     assert "var(--accent)" in rule(".pnode.hl") and "var(--accent)" in rule(".pgroup.hl")
     assert "var(--accent)" in rule("#pipe-arrow-hl path")
     assert "outline: none" in rule(".pedge")
+
+
+def test_viewport_meta_allows_zoom_and_safe_areas():
+    from importlib import resources
+    html = resources.files("software_factory").joinpath("static", "index.html").read_text()
+    content = re.search(r'<meta name="viewport" content="([^"]*)">', html).group(1)
+    assert content == "width=device-width, initial-scale=1, viewport-fit=cover"
+    for part in ("viewport-fit=cover", "width=device-width", "initial-scale=1"):
+        assert part in content
+    assert "user-scalable=no" not in content and "maximum-scale" not in content
+
+
+def test_blocker_chip_is_a_button_with_its_reason():
+    from importlib import resources
+    js = resources.files("software_factory").joinpath("static", "app.js").read_text()
+    start = js.index("function blockerChip(")
+    body = js[start:js.index("\n}\n", start)]
+    assert 'h("button"' in body and 'type: "button"' in body and '"aria-label"' in body
+    assert "e.stopPropagation()" in body and 'toast(' in body and '"info")' in body
+    assert 'h("span"' not in body
+    # every caller says which queued issue the chip belongs to, for the toast
+    assert "blocked.map(blockerChip)" not in js and js.count("=> blockerChip(b, ") == 2
+
+
+def test_phone_css_keeps_desktop_rules_first():
+    from importlib import resources
+    css = resources.files("software_factory").joinpath("static", "app.css").read_text()
+    desktop = css.index("@media (max-width: 900px) {")
+    touch = css.index("@media (max-width: 600px), (max-width: 900px) and (max-height: 500px) {")
+    phone = css.index("@media (max-width: 600px) {")
+    assert desktop < touch < phone < css.index("@media (prefers-reduced-motion: reduce)")
+    assert "html, body { height: 100%; height: 100dvh;" in css
+    assert "max-height: 62vh; max-height: 62dvh;" in css and "max-height: 26vh; max-height: 26dvh;" in css
+    assert "max-height: 34vh; max-height: 34dvh;" in css
+    for side in ("top", "right", "bottom", "left"):
+        assert f"env(safe-area-inset-{side}, 0px)" in css
+    touch_rules = css[touch:css.index("\n}\n", touch)]
+    fields = re.search(r"\n  (input, textarea, select[^{]*)\{([^}]*)\}", touch_rules)
+    assert fields and "font-size: 16px" in fields.group(2)
+    assert '.settings input[type="text"]' in fields.group(1)  # outranks the Settings view's font: inherit
+    assert "min-height: 44px" in touch_rules and "stroke-width: 24px" in touch_rules
+    assert ".table-wrap { overflow-x: auto; max-width: 100%; }" in css[:desktop]
+
+
+def test_phone_graph_nodes_fit_their_44px_chips():
+    from importlib import resources
+    static = resources.files("software_factory").joinpath("static")
+    js = static.joinpath("app.js").read_text()
+    css = static.joinpath("app.css").read_text()
+    touch = "(max-width: 600px), (max-width: 900px) and (max-height: 500px)"
+    # app.js tests the same media query as app.css's touch block
+    assert f'const TOUCH = "{touch}";' in js and f"@media {touch} {{" in css
+    block = css[css.index(f"@media {touch} {{"):]
+    block = block[:block.index("\n}\n")]
+    assert ".gnode .line1 { height: 44px; }" in block
+    assert ".gnode .blockers .pill { height: 44px;" in block
+    # 24px top line + 20, and a 44px chip + its 4px gap: the node grows by what the CSS adds
+    assert "const TOUCH_LINE_EXTRA = 20;" in js and "const TOUCH_CHIP_H = 48;" in js
+    graph = js[js.index("function renderGraph("):]
+    graph = graph[:graph.index("\n}\n")]
+    assert "matchMedia(TOUCH).matches" in graph and "* chipH" in graph
+    assert 'matchMedia(TOUCH).addEventListener("change"' in js
+    # a Queue card's author gets its own row rather than being squeezed by the 44px buttons
+    assert ".card .line1.reorder .by { order: 1; flex-basis: 100%; }" in block
+
+
+def test_phone_hover_text_is_reachable_by_a_tap():
+    from importlib import resources
+    js = resources.files("software_factory").joinpath("static", "app.js").read_text()
+    graph = js[js.index("function renderGraph("):]
+    graph = graph[:graph.index("\n}\n")]
+    pipeline = js[js.index("async function renderPipeline("):]
+    pipeline = pipeline[:pipeline.index("\n}\n")]
+    for body in (graph, pipeline):
+        assert '"Hover over, tap or tab to an arrow to read it."' in body
+        assert "onclick: () => el.focus()" in body
+    assert 'h("div", { class: "graph-tip", role: "status" }, tipHint)' in pipeline
+    assert 'box.addEventListener("click", () => box.focus())' in pipeline
+    box = js[js.index("function pipelineBox("):]
+    assert 'tabindex: "0"' in box[:box.index("\n}\n")]
+    # the views' tables scroll in their own box
+    assert js.count('h("table"') == js.count('h("div", { class: "table-wrap" }, h("table"') + 1  # usageJobTable
+    assert 'h("div", { class: "table-wrap" }, usageJobTable(data))' in js
 
 
 def test_app_js_front_views():

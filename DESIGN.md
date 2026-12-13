@@ -607,6 +607,12 @@ cached page that says so and how to start it. It caches nothing else, because
 a stale board is worse than none. The page still has no build step: the icons
 are committed PNGs drawn by `scripts/make_icons.py`.
 
+**A phone gets the same page.** The page narrows in steps: at 1300, 1100 and 900 CSS px a desktop window loses
+stats and stacks the job view; at 600 (a phone held upright), and at 900 wide and 500 tall (one turned sideways),
+controls grow to a 44px tap target and the layout becomes a phone's. Anything wider than the screen (the board's
+columns, tables, the graph and pipeline diagrams) scrolls inside its own container: the document never scrolls
+sideways, so the top bar and the view tabs stay put and a phone never zooms out to fit.
+
 **Someone is told when a job needs them, once.** A job "needs you" when it
 enters `needs-info`, `needs-human` or `approved`, or stops with an error
 (`notify.needs_you`, mirrored by `needsYou` in the page; a test holds the two

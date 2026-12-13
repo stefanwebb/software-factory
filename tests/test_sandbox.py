@@ -78,6 +78,7 @@ async def test_agents_run_in_their_own_profiles(sandbox):
                 in call["prompt"]) == has_browser
         assert (f"Bash({script} *)" in call["allowed"]) == has_browser
         assert (f"{script} run goto" in call["prompt"]) == has_browser
+        assert ("`--window-size=390,844`, also accepted by `run`" in call["prompt"]) == has_browser
     text = (job_dir / "sandbox" / "browser").read_text()
     assert text.startswith("#!/bin/sh\n") and f"\n{chrome.resolve()} --headless --no-sandbox --single-process" in text
     assert '--user-data-dir="$TMPDIR/browser-profile" "$@" &\n' in text and "sleep 60; kill" in text
