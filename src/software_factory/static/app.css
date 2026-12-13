@@ -400,6 +400,9 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
 .card.lifted .drag-handle { cursor: grabbing; }
 .drop-marker { flex: none; height: 3px; margin: -2px 4px; border-radius: 2px; background: var(--accent); }
 .column.queue .caption { white-space: normal; text-align: right; }
+/* with a saved order, Reset order drops to its own line in a narrow column instead of spilling past its edge */
+.column.queue .column-head { flex-wrap: wrap; row-gap: 4px; }
+#queue-reset { margin-left: auto; flex: none; }
 .card .blockers { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .card.issue.blocked { border-left: 3px solid var(--warn); }
 .card.issue.blocked .why { margin: 0 0 4px; padding: 6px 9px; border-radius: 7px; font-size: 12.5px; background: var(--warn-bg); color: var(--warn); }
