@@ -19,6 +19,7 @@ ASKING = ("needs-info", "needs-human")
 
 CAUSES = {
     "needs-info": "intake asked the author",
+    "wait-repeated": "intake kept waiting",
     "builder-blocked": "builder blocked",
     "rounds-used-up": "review rounds used up",
     "approver-escalate": "approver escalated",

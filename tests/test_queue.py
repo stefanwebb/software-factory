@@ -569,6 +569,8 @@ async def test_intake_wait_for_work_that_is_not_unmerged_decides_again_then_asks
     issue = sandbox.gh()["issues"]["74"]
     assert "factory:needs-info" in issue["labels"]
     assert issue["comments"][-1]["body"].startswith(f"{MARKER}\n### Factory intake: NEEDS-INFO\n\nIntake keeps deciding to wait for #73")
+    # It is counted as its own kind of request, apart from intake's own questions.
+    assert [(r["step"], r["stage"], r["cause"]) for r in stuck["requests"]] == [("intake", "needs-info", "wait-repeated")]
     sandbox.scenario(intake=[{}])
     await f.answer(stuck["id"], "Build it as it is.")
     await settle(f)
