@@ -186,6 +186,24 @@ Each run's exact profile is in `factory/jobs/<job>/sandbox/<run>.json`.
     with `builder_bash` or `extra_tools`, or use `auto` mode. If they're not, the
     agent is doing something it shouldn't, so read its console.
   </Accordion>
+  <Accordion title="“couldn't update the checkout”">
+    The factory brings your checkout's `<base>` branch up to `origin/<base>` after a merge, on each queue
+    refresh and before intake, by fast-forward only (`sync_checkout`). It never commits, resets, stashes or
+    switches branch for you, so it stops when something of yours is in the way, and says so once per reason:
+
+    - **commits that `origin/<base>` lacks**: your local `<base>` has commits of its own. Pull or rebase it
+      yourself.
+    - **files in the way**: uncommitted or untracked files that the incoming commits change. Commit, stash or move
+      them.
+
+    Until then intake is told which commits its checkout lacks. The next update after you've fixed it goes
+    through without asking.
+  </Accordion>
+  <Accordion title="“the checkout now has newer factory code than this server is running”">
+    An update of the checkout changed the files the running server was loaded from (this happens when the
+    factory builds itself). The server keeps running the old code until you restart it: stop `factory serve` and
+    start it again. It says this once per server process.
+  </Accordion>
 </AccordionGroup>
 
 ## The UI

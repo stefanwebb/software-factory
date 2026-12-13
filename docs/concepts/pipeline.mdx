@@ -102,8 +102,10 @@ A few more moves aren't drawn, to keep the diagram readable:
     before the `factory` label (and never edited) or in reply to a NEEDS-INFO question, quoted as data. (An issue whose
     body someone else edited after it was labelled isn't picked up until the label is re-applied.)
     Intake can only read files, so its prompt also lists what the checkout can't show: the factory's
-    unfinished jobs (issue number, title, stage, PR and branch), and, when the checkout is behind
-    `origin/<base>`, up to 20 of the commits merged there that the checkout lacks.
+    unfinished jobs (issue number, title, stage, PR and branch). Before intake runs, the orchestrator
+    fast-forwards the checkout's `<base>` to `origin/<base>` (`sync_checkout`). As a fallback, when the checkout
+    is still behind (your commits or files are in the way, another branch is checked out, or the setting is off),
+    the prompt also lists up to 20 of the commits merged there that the checkout lacks.
     It decides:
 
     - **ACCEPT**, possibly as a smaller first slice (`rescoped: true`). It writes the `scope` the spec writer will follow. Where the issue leaves a design or behaviour choice open, intake doesn't ask: it picks the most sensible reading and records each choice in `assumptions` (see [Intake settles open questions itself](#intake-settles-open-questions-itself)). The orchestrator comments on the issue, creates the worktree on branch `factory/<job>`, and picks reviewers from the risk and surfaces.
