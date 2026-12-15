@@ -114,7 +114,7 @@ A few more moves aren't drawn, to keep the diagram readable:
 
     - **ACCEPT**, possibly as a smaller first slice (`rescoped: true`). It writes the `scope` the spec writer will follow. Where the issue leaves a design or behaviour choice open, intake doesn't ask: it picks the most sensible reading and records each choice in `assumptions` (see [Intake settles open questions itself](#intake-settles-open-questions-itself)). The orchestrator comments on the issue, creates the worktree on branch `factory/<job>`, and picks reviewers from the risk and surfaces.
     - **WAIT**: the request is fine, but it builds on code that exists only on the branch of another issue's unfinished job. Intake names those issues in `waits_for`, and the job goes to `on-hold` until they have merged (see [On hold](#on-hold-intake-found-a-dependency)).
-    - **REJECT**: explains why on the issue and removes the `factory` label.
+    - **REJECT**: explains why on the issue, removes the `factory` label and closes the issue as not planned. A changed request needs a new issue.
     - **NEEDS-INFO**, as a last resort: intake can't tell what is being asked for at all, or the work needs a fact it can't reasonably choose (an account, a credential, which of two unrelated things is meant). It asks the author the fewest questions that unblock the work, posts them on the issue and labels it `factory:needs-info`.
 
     For every decision it rates `risk` (`low` / `medium` / `high`) and flags `surfaces` (`ui`, `security`).

@@ -319,16 +319,17 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
 /* ---- kanban board ---- */
 .kanban {
   display: grid;
-  grid-template-columns: repeat(6, minmax(250px, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 14px;
   padding: 16px calc(20px + var(--safe-r)) calc(20px + var(--safe-b)) calc(20px + var(--safe-l));
   overflow-x: auto;
 }
-.kanban.no-done { grid-template-columns: repeat(5, minmax(250px, 1fr)) auto; }  /* Done is collapsed to a strip */
+.kanban.no-done { grid-template-columns: repeat(5, minmax(0, 1fr)) auto; }  /* Done is collapsed to a strip */
 .column {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;  /* a card's long content wraps instead of widening its track */
   background: var(--tray);
   border-radius: 14px;
   --tone: var(--muted);
@@ -338,7 +339,7 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
 .column.waiting { --tone: var(--warn); }
 .column.suggested { --tone: var(--accent); }
 .column.done { --tone: var(--ok); }
-.column-head { display: flex; align-items: center; gap: 8px; padding: 13px 14px 9px; }
+.column-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; row-gap: 4px; padding: 13px 14px 9px; }
 .column-head .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--tone); flex: none; }
 .column-head h2 { font-size: 13.5px; letter-spacing: -.005em; }
 .column-head .count {
@@ -353,10 +354,14 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
   font-variant-numeric: tabular-nums;
 }
 .column-head .caption { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
-/* collapsed, Done is a narrow strip: its arrows button with the count under it */
-.column.done.collapsed .column-head { flex-direction: column; padding: 9px 6px; }
+/* collapsed, Done is a narrow strip: its button, arrows pointing down, with the count under it, both as wide as the wider */
+.column.done.collapsed .column-head { flex-direction: column; align-items: stretch; padding: 9px 2px; }
+.column.done.collapsed .done-toggle { padding: 2px 4px; }
+.done-glyph { display: inline-block; }
+.column.done.collapsed .done-glyph { transform: rotate(-90deg); }
 .column.done.collapsed .column-head :is(.dot, h2, .caption) { display: none; }
 .column.done.collapsed { background: transparent; }  /* collapsed, no panel: just the button and the count on the page */
+.column.done.collapsed { min-width: max-content; }  /* the strip keeps its width where the board has no room to spare */
 .column-body { flex: 1; overflow-y: auto; padding: 3px 10px 12px; display: flex; flex-direction: column; gap: 8px; }
 .none {
   margin: 4px 0;
@@ -468,6 +473,7 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
   box-shadow: var(--shadow);
   cursor: pointer;
   transition: border-color .12s, box-shadow .12s, transform .12s;
+  overflow-wrap: anywhere;
 }
 .card:hover { box-shadow: var(--shadow-lift); transform: translateY(-1px); }
 .card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
@@ -500,10 +506,11 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
 .handled-item .title { font-weight: 500; }
 .handled-item .meta { display: flex; gap: 5px; align-items: center; color: var(--muted); font-size: 12px; }
 .handled-item .spacer { flex: 1; }
-.card .line1 { display: flex; align-items: center; gap: 8px; min-height: 22px; }
+.card .line1 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; row-gap: 4px; min-height: 22px; }
 .card .id, .card .by, .card .pr { color: var(--muted); font: 12px var(--mono); }
 .card .by { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }  /* long logins shrink first */
 .card .line1 > button { flex: none; }
+.card .pill { max-width: 100%; white-space: normal; }  /* a pill wider than its card wraps its text */
 /* a Queue card's top line also holds the drag handle and Move up/down: tighter, so it fits a 250px column */
 .card .line1.reorder { gap: 4px; }
 .card .pr:hover { color: var(--accent); }
@@ -519,6 +526,13 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
   line-height: 1.35;
 }
 .card .meta { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.card .card-foot, .card .card-badges { display: flex; gap: 5px; align-items: center; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.card .card-foot { flex-wrap: nowrap; container-type: inline-size; }
+.card .card-foot > * { flex: none; white-space: nowrap; }
+.card .card-foot > .spacer { flex: 1; }
+.card .card-foot > .round { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.card .card-badges { flex-wrap: wrap; margin-top: 5px; }
+@container (max-width: 190px) { .card .card-foot .round .word { display: none; } }
 .cta { margin: 0 0 8px; padding: 6px 9px; border-radius: 7px; font-size: 12.5px; font-weight: 600; background: var(--idle-bg); color: var(--muted); }
 .cta.ok { background: var(--ok-bg); color: var(--ok); }
 .cta.info { background: var(--info-bg); color: var(--info); }

@@ -167,7 +167,8 @@ flowchart LR
     Asks for a reason, which is posted on the issue and saved as
     `rejection.md`. The factory removes all its labels from the issue
     (including `factory`, so it won't be picked up again), closes the PR,
-    deletes the remote branch and cleans up the worktree.
+    deletes the remote branch and cleans up the worktree. It leaves the issue
+    open: only intake's own REJECT closes an issue, as not planned.
 
     Closing the PR on GitHub without merging it also ends the job: the next
     queue refresh moves it to `rejected`, removes the labels, deletes the

@@ -53,6 +53,7 @@ ONCE_MORE = "once more, as the base's checks pass now"  # the re-run after a hol
 FAILED_LOG_LINES = 400  # of each failed check's output kept in round-N/ci-<k>-failed.log
 FILED_KEEP = 300  # seconds a filed issue stays queued while GitHub's list of queued issues doesn't show it yet
 LABEL_TIME_GRACE = 120  # seconds a just-filed issue's unknown label time is retried quietly before it blocks
+REJECT_CLOSING_LINE = "Closed as not planned: the factory won't build this issue again. For a changed request, open a new issue."
 
 
 class Unapproved(Refused):
@@ -1103,8 +1104,15 @@ class Factory:
             move(job, "needs-info", cause="needs-info")
             self.note(job, "intake NEEDS-INFO; asked the author on the issue")
         else:
-            await self.gh.comment_issue(n, f"### Factory intake: REJECT\n\n{roles.issue_comment(out)}")
+            await self.gh.comment_issue(
+                n, f"### Factory intake: REJECT\n\n{roles.issue_comment(out)}\n\n{REJECT_CLOSING_LINE}")
             await self.gh.label_issue(n, remove=[labels["queue"]])
+            try:
+                await self.gh.close_issue(n, "not planned")
+            except Exception as e:  # noqa: BLE001 - the job is rejected whether or not the issue closes
+                text = f"couldn't close issue #{n} on GitHub: {e}"
+                self.note(job, text)
+                self.notice(f"{job['id']}: {text}")
             move(job, "rejected")
             self.note(job, "intake REJECT")
             await self._cleanup(job)
