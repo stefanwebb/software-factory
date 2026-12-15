@@ -11,7 +11,9 @@ The base branch's own checks fail (`CI / tests`), and three approved jobs
 start merging once the server is up: the first is held, waiting for the
 base's checks, since its own checks fail only as the base's do; the second
 waits for checks that stay pending for the whole session; the third waits for
-its turn.
+its turn. One job was paused during spec, so it waits before build, and once
+the server is up another starts with a spec-writer that runs all session and
+is asked to pause, so its card says it is pausing after spec.
 Everything lives in a temporary folder (or --dir), and $FACTORY_HOME points
 there too, so this machine's list of repositories and its settings are neither
 read nor changed. Ctrl-C (or SIGTERM) stops it.
@@ -51,8 +53,8 @@ FOLLOW_UP = {"title": "Log how long each step took", "body": "Add it to costs.py
 
 
 async def populate(sandbox, factory) -> None:
-    """One job in each of the states a human sees, three approved jobs to merge, one that intake put on hold, and
-    three issues in the queue."""
+    """One job in each of the states a human sees, three approved jobs to merge, one that intake put on hold, one
+    paused before build, and three issues in the queue."""
     sandbox.scenario(intake=[{"decision": "NEEDS-INFO", "questions": ["Which file should it go in?"]}])
     sandbox.add_issue(1, "Add an export button")
     await factory.run_issue(1)
@@ -91,6 +93,13 @@ async def populate(sandbox, factory) -> None:
     await factory.run_issue(10)  # intake puts it on hold behind #3, which is approved but not merged
     await settle(factory)
 
+    sandbox.scenario(**{"spec-writer": [{"_sleep": 1}, {}]})
+    sandbox.add_issue(12, "Add a print stylesheet")
+    job = await factory.run_issue(12)
+    await spec_running(job)
+    factory.pause(job["id"])  # spec finishes, then the job waits before build
+    await settle(factory)
+
     sandbox.scenario()
     sandbox.add_issue(5, "Add dark mode")
     sandbox.add_issue(6, "Remember the theme", body="Depends on #5\n\nKeep the choice between visits.")
@@ -98,15 +107,26 @@ async def populate(sandbox, factory) -> None:
     await factory.refresh_issues()
 
 
+async def spec_running(job: dict) -> None:
+    while not any(r["agent"] == "spec-writer" and r["status"] == "running" for r in job["runs"]):
+        await asyncio.sleep(0.05)
+
+
 def merge_on_start(app, sandbox, factory, held: str, job_ids: list[str]) -> None:
-    """Once the server is up, start merging `held` until the base's failing checks hold it, then these approved
-    jobs, in order, with checks that stay pending. They can't be started before the server: the merge queue lives
-    in memory, and the server's startup marks a running job as interrupted."""
+    """Once the server is up, start a job whose spec-writer runs all session and ask it to pause, then merge `held`
+    until the base's failing checks hold it, then these approved jobs, in order, with checks that stay pending. They
+    can't be started before the server: the merge queue lives in memory, and the server's startup marks a running
+    job as interrupted."""
     serve = app.router.lifespan_context
 
     @asynccontextmanager
     async def lifespan(app):
         async with serve(app) as state:
+            sandbox.scenario(**{"spec-writer": [{"_sleep": 10**6}]})
+            sandbox.add_issue(13, "Add keyboard shortcuts")
+            pausing = await factory.run_issue(13)
+            await spec_running(pausing)
+            factory.pause(pausing["id"])
             await factory.merge(held)
             while held not in factory.merge_held and held in factory.tasks:
                 await asyncio.sleep(0.1)

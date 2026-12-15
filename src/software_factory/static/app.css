@@ -526,6 +526,13 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
   line-height: 1.35;
 }
 .card .meta { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.card .card-foot, .card .card-badges { display: flex; gap: 5px; align-items: center; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.card .card-foot { flex-wrap: nowrap; container-type: inline-size; }
+.card .card-foot > * { flex: none; white-space: nowrap; }
+.card .card-foot > .spacer { flex: 1; }
+.card .card-foot > .round { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.card .card-badges { flex-wrap: wrap; margin-top: 5px; }
+@container (max-width: 190px) { .card .card-foot .round .word { display: none; } }
 .cta { margin: 0 0 8px; padding: 6px 9px; border-radius: 7px; font-size: 12.5px; font-weight: 600; background: var(--idle-bg); color: var(--muted); }
 .cta.ok { background: var(--ok-bg); color: var(--ok); }
 .cta.info { background: var(--info-bg); color: var(--info); }

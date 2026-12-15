@@ -18,7 +18,7 @@ issues labelled `factory`
         ▼
 intake ─────── WAIT       → builds on unmerged work: on hold until that has merged
         │      NEEDS-INFO → last resort: asks the author on the issue, waits for a reply
-        │      REJECT     → says why on the issue, removes the label
+        │      REJECT     → says why on the issue, removes the label, closes it as not planned
         ▼ ACCEPT, maybe rescoped; settles open questions itself and records them as
         │ assumptions; rates risk + surfaces → picks reviewers
 spec-writer → spec.md

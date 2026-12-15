@@ -216,12 +216,15 @@ def test_actor_recorded_for_each_action(sandbox):
         post("issues/3/run")  # creates #3's job, whose builder hangs → cancel → resume
         c3 = f.store.by_issue(3)["id"]
         until(lambda: any(r["agent"] == "builder" and r["status"] == "running" for r in f.store.get(c3)["runs"]))
+        assert post(f"jobs/{c3}/pause")["pause_requested"]
+        assert not post(f"jobs/{c3}/unpause")["pause_requested"]
         post(f"jobs/{c3}/cancel")
         assert f.store.get(c3)["stage"] == "cancelled"
         post(f"jobs/{c3}/resume")
         idle(f)
         assert f.store.get(c3)["stage"] == "approved", f.store.get(c3).get("error")
-        assert actions(f, c3) == [("run", alice), ("cancel", alice), ("resume", alice)]
+        assert actions(f, c3) == [("run", alice), ("pause", alice), ("unpause", alice), ("cancel", alice),
+                                  ("resume", alice)]
 
         post(f"jobs/{c3}/reject", text="No.")
         sandbox.set_labels(4, ["factory"])
