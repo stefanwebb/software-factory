@@ -30,7 +30,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import quote
 
-from . import __version__, machine, notify, revision
+from . import __version__, machine, notify, revision, updates
 
 PING_TIMEOUT = 3.0
 STREAM_TIMEOUT = 15.0  # the server sends a keep-alive every 5 s, so this long a silence means it's gone
@@ -55,6 +55,7 @@ class Status:
     starting: bool = False
     start_error: str | None = None
     server_commit: str | None = None  # the commit the connected server reports in /api/ping
+    update: updates.Check | None = None  # the last check for a newer commit that worked
 
 
 @dataclass(frozen=True)
@@ -202,6 +203,14 @@ def _grouped(rows: list[tuple], several: bool, item: Callable[..., Item]) -> lis
     return out
 
 
+def update_item(status: Status) -> Item:
+    """Update to <commit>… while the last check's update still applies, else Check for updates…; both check again."""
+    check = status.update
+    if check is not None and updates.applies(check, status.snapshot is not None, status.server_commit):
+        return Item(f"Update to {check.latest[:7]}…", ("check_updates",))
+    return Item("Check for updates…", ("check_updates",))
+
+
 def menu(status: Status) -> list[Item]:
     snapshot = status.snapshot
     if snapshot is None:
@@ -209,6 +218,7 @@ def menu(status: Status) -> list[Item]:
         items = [Item(title(f"Couldn't start: {status.start_error}"), enabled=False)] if status.start_error else []
         items.append(Item("Starting server…", enabled=False) if status.starting else Item("Start server", ("start",)))
         return items + [Item("Show log", ("open_file", str(log)), enabled=log.exists()),
+                        update_item(status),
                         Item("About Software Factory", ("about",)),
                         Item("Quit menu bar icon", ("quit",))]
 
@@ -244,6 +254,7 @@ def menu(status: Status) -> list[Item]:
         auto,
         [Item("Open the board", ("open", board_url(url, listed[0]) if len(listed) == 1 else url)),
          Item("Stop server…", ("stop", len(running))),
+         update_item(status),
          Item("About Software Factory", ("about",))],
         [Item("Quit menu bar icon", ("quit",))],
     ]
@@ -346,16 +357,24 @@ def _port(info: dict | None) -> int | None:
 
 
 class Client:
-    """Finds the server, follows its events and tells `on_change` each new Status (from its own thread)."""
+    """Finds the server, follows its events and tells `on_change` each new Status (from its own thread).
+
+    With `check` (updates.check), it also checks GitHub for a newer commit than `own` (the icon's) and the server's:
+    when asked, and on each connect to a server."""
 
     def __init__(self, on_change: Callable[[Status], None], transport: Transport | None = None,
-                 read_server: Callable[[], dict | None] = machine.read_server, sleep: Callable[[float], None] = time.sleep):
+                 read_server: Callable[[], dict | None] = machine.read_server, sleep: Callable[[float], None] = time.sleep,
+                 own: str | None = None, check: Callable[[str | None, str | None, bool], updates.Check] | None = None):
         self.on_change = on_change
         self.transport = transport or Transport()
         self.read_server = read_server
         self.sleep = sleep
+        self.own = own
+        self.check = check
         self.status = Status()
         self._lock = threading.Lock()
+        self._checking = False  # an automatic check is running
+        self._again = False  # and another was asked for meanwhile
 
     def _set(self, **changes: Any) -> None:
         with self._lock:
@@ -377,9 +396,11 @@ class Client:
         try:
             for event in parse_sse(self.transport.stream(port, "/api/events")):
                 if event.get("type") == "hub" and isinstance(event.get("hub"), dict):
-                    connected = True
+                    first, connected = not connected, True
                     self._set(snapshot=event["hub"], url=url, port=port, start_error=None,
                               server_commit=revision.valid(answer.get("commit")))
+                    if first and self.check is not None:
+                        self.request_check()
                 elif connected:
                     self._set(snapshot=apply(self.status.snapshot, event))
         except OSError:
@@ -391,6 +412,37 @@ class Client:
         while not stop.is_set():
             if not self.cycle():
                 self.sleep(RETRY)
+
+    def check_now(self) -> updates.Check:
+        """Check GitHub for a newer commit than the icon's and the connected server's. Blocks. A check that worked
+        becomes the status's `update`; one that failed leaves the last one in place."""
+        status = self.status
+        result = self.check(self.own, status.server_commit, status.snapshot is not None)
+        if result.error is None:
+            self._set(update=result)
+        return result
+
+    def request_check(self) -> None:
+        """Check on a thread of its own, one at a time: asked while one runs, exactly one more runs after it."""
+        if self.check is None:
+            return
+        with self._lock:
+            if self._checking:
+                self._again = True
+                return
+            self._checking = True
+        threading.Thread(target=self._checks, daemon=True, name="menubar-updates").start()
+
+    def _checks(self) -> None:
+        while True:
+            result = self.check_now()
+            if result.error is not None:
+                print(f"menubar: couldn't check for updates: {result.error}", file=sys.stderr, flush=True)
+            with self._lock:
+                if not self._again:
+                    self._checking = False
+                    return
+                self._again = False
 
     def _post(self, path: str, body: Any) -> str | None:
         port = self.status.port

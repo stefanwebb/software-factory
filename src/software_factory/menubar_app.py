@@ -25,7 +25,7 @@ from Foundation import (NSURL, NSAffineTransform, NSDate, NSDateFormatter, NSDat
                         NSDateFormatterShortStyle, NSLocale, NSMakeRect, NSObject, NSTimeZone)
 from PyObjCTools import AppHelper
 
-from . import machine, menubar, revision
+from . import machine, menubar, revision, updates
 
 MARK_SIZE = 18  # points; the menu bar's usual icon height
 ABOUT_MARK_SIZE = 64  # points; the About panel's icon
@@ -213,6 +213,13 @@ class Controller(NSObject):
                 self._work(menubar.stop_server)
         elif kind == "start":
             self._work(lambda: self.client.start())
+        elif kind == "check_updates":  # Update to… checks again too: nothing is installed from the menu yet
+            def check() -> None:
+                result = self.client.check_now()
+                status = self.client.status
+                AppHelper.callAfter(self._inform, updates.dialog(result, status.snapshot is not None,
+                                                                 status.server_commit))
+            threading.Thread(target=check, daemon=True, name="menubar-updates").start()
         elif kind == "about":
             self._about()
         elif kind == "quit":
@@ -276,6 +283,15 @@ class Controller(NSObject):
         threading.Thread(target=run, daemon=True).start()
 
     @objc.python_method
+    def _inform(self, dialog: updates.Dialog) -> None:
+        alert = NSAlert.alloc().init()
+        alert.setMessageText_(dialog.title)
+        alert.setInformativeText_(dialog.text)
+        alert.addButtonWithTitle_("OK")
+        NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+        alert.runModal()
+
+    @objc.python_method
     def _alert(self, error: str) -> None:
         alert = NSAlert.alloc().init()
         alert.setMessageText_("The factory couldn't do that")
@@ -290,9 +306,11 @@ def run(fd: int) -> None:
     app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)  # no Dock icon, no app menu
     controller = Controller.alloc().init()
     controller.revision = revision.running()  # at start: a checkout that moves on later doesn't change it
-    client = menubar.Client(lambda status: AppHelper.callAfter(controller.show, status))
+    client = menubar.Client(lambda status: AppHelper.callAfter(controller.show, status),
+                            own=controller.revision.commit, check=updates.check)
     controller.client = client
     controller.show(client.status)
     machine.write_menubar(fd, {"pid": os.getpid()})
+    client.request_check()
     threading.Thread(target=client.run, args=(threading.Event(),), daemon=True, name="menubar-events").start()
     AppHelper.runEventLoop()

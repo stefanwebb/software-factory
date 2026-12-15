@@ -47,7 +47,8 @@ built by the factory itself. Read `DESIGN.md` for how it works and why.
 - `machine.py`: what belongs to the machine, not a repo: the list of repositories and the server's settings
 - `menubar.py`: `factory menubar`, the macOS menu bar icon, a client of the server in its own process: the icon
   and menu worked out from the server's state, following its events, the actions (no PyObjC); `menubar_app.py`:
-  its thin AppKit layer, the only module that imports PyObjC
+  its thin AppKit layer, the only module that imports PyObjC; `updates.py`: the icon's check for a newer factory
+  commit on GitHub, and what its dialogs say
 - `hub.py`: one `Factory` per listed repository, on one event bus; `notify.py`: desktop notifications
 - `deps.py`: `Depends on #N` declarations between queued issues, cycles, start order
 - `followups.py`: agents' suggested follow-ups: recording, de-duplication, `follow-ups.md`, the filed issue's body and the new-issue link

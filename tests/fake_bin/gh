@@ -42,7 +42,11 @@ checks in progress. With `ci_from_base` set, a PR check `<job>` also fails when 
 base's head on origin, as it stands at the first look at each head and attempt (so a re-run sees a fixed base).
 
 `api repos/<owner>/<name>/commits/<sha>` (without `-i`) answers that commit with a committer date of
-2026-01-02T03:04:05Z. With `offline` set, it fails, as every call does.
+2026-01-02T03:04:05Z. With `offline` set, it fails, as every call does. With a ref that isn't a hex hash (a
+branch), it answers `{"sha": <the state's upstream_head>}`, or a 404 when the state has no `upstream_head`.
+`api repos/<owner>/<name>/compare/<base>...<head>` answers `{"status": <the state's upstream_compare[head]>}`; a head
+that isn't listed is `identical` when it is the base and `behind` when not. The value `missing` is a 404 (a commit
+GitHub doesn't know) and `error` a 502.
 
 `issue create` adds an OPEN issue numbered one past the highest issue or PR number, authored by the state's
 `login`, with a label event for each `--label`, and prints its URL. With `issue_create_fails` set, it fails.
@@ -320,6 +324,21 @@ elif group == "api" and cmd == "graphql":
                                        for e in edits]}}}}})
 elif group == "api" and cmd and re.fullmatch(r"repos/[^/{}]+/[^/{}]+/commits/[0-9a-f]+", cmd):
     out({"sha": cmd.rsplit("/", 1)[1], "commit": {"committer": {"date": "2026-01-02T03:04:05Z"}}})
+elif group == "api" and cmd and re.fullmatch(r"repos/[^/{}]+/[^/{}]+/commits/[^/{}]+", cmd):
+    if "upstream_head" not in state:
+        print("gh: No commit found for SHA: main (HTTP 404)", file=sys.stderr)
+        sys.exit(1)
+    out({"sha": state["upstream_head"]})
+elif group == "api" and cmd and (m := re.fullmatch(r"repos/[^/{}]+/[^/{}]+/compare/([^/.]+)\.\.\.([^/.]+)", cmd)):
+    base, head = m.groups()
+    status = state.get("upstream_compare", {}).get(head, "identical" if head == base else "behind")
+    if status == "missing":
+        print("gh: Not Found (HTTP 404)", file=sys.stderr)
+        sys.exit(1)
+    if status == "error":
+        print("gh: something went wrong (HTTP 502)", file=sys.stderr)
+        sys.exit(1)
+    out({"status": status})
 elif group == "api" and cmd == "-i" and args[2].startswith("repos/{owner}/{repo}/"):
     where, _, query = args[2].removeprefix("repos/{owner}/{repo}/").partition("?")
     query = parse_qs(query)

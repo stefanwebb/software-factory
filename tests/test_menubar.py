@@ -9,14 +9,18 @@ import os
 import signal
 import subprocess
 import sys
+import threading
+import time
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import pytest
 from fastapi.testclient import TestClient
 
-from conftest import identify, sh
+from conftest import FAKE_BIN, identify, sh
 
-from software_factory import __version__, cli, machine, menubar, revision
+from software_factory import __version__, cli, machine, menubar, revision, updates
 from software_factory.menubar import SEPARATOR, Item, Status
 from software_factory.server import create_app
 
@@ -37,7 +41,10 @@ def connected(*repos: dict, url: str = "http://localhost:8765/") -> Status:
 
 
 def titles(items: list[Item]) -> list[str]:
-    return ["---" if i is SEPARATOR else i.title for i in items]
+    out = ["---" if i is SEPARATOR else i.title for i in items]
+    # Never both update items.
+    assert not ("Check for updates…" in out and any(t.startswith("Update to ") for t in out)), out
+    return out
 
 
 APPROVED = job("001-a", 1, "approved", pr=11, pr_url="https://github.com/o/r/pull/11")
@@ -94,7 +101,7 @@ def test_the_menu_with_one_repository():
         "Running", "#2 Issue 2 · build", "---",
         "2 queued issue(s)", "---",
         "Auto-refresh", "---",
-        "Open the board", "Stop server…", "About Software Factory", "---",
+        "Open the board", "Stop server…", "Check for updates…", "About Software Factory", "---",
         "Quit menu bar icon"]
     by = {i.title: i for i in items}
     assert not by["Needs you"].enabled and not by["Running"].enabled
@@ -123,7 +130,7 @@ def test_the_menu_with_several_repositories_groups_jobs():
         "Running", "alpha", "#1 Issue 1 · spec", "---",
         "alpha: 1 queued issue(s)", "---",
         "Auto-refresh: alpha", "Auto-refresh: beta", "---",
-        "Open the board", "Stop server…", "About Software Factory", "---",
+        "Open the board", "Stop server…", "Check for updates…", "About Software Factory", "---",
         "Quit menu bar icon"]
     by = {i.title: i for i in items}
     assert not by["alpha"].enabled and by["alpha"].action is None
@@ -136,8 +143,8 @@ def test_the_menu_with_several_repositories_groups_jobs():
 def test_empty_sections_are_left_out():
     items = menubar.menu(connected(repo(jobs=[job("001-a", stage="merged")], issues=[{"number": 1, "job": None}])))
     # Issue 1 has a job, so the queued line (0) isn't there either.
-    assert titles(items) == ["Auto-refresh", "---", "Open the board", "Stop server…", "About Software Factory", "---",
-                             "Quit menu bar icon"]
+    assert titles(items) == ["Auto-refresh", "---", "Open the board", "Stop server…", "Check for updates…",
+                             "About Software Factory", "---", "Quit menu bar icon"]
     by = {i.title: i for i in items}
     assert by["Stop server…"].action == ("stop", 0)
     assert by["About Software Factory"].action == ("about",) and by["About Software Factory"].enabled
@@ -173,16 +180,18 @@ def test_merge_only_for_an_approved_job_with_a_pr():
 
 def test_the_menu_with_no_server(machine_home):
     items = menubar.menu(Status())
-    assert titles(items) == ["Start server", "Show log", "About Software Factory", "Quit menu bar icon"]
+    assert titles(items) == ["Start server", "Show log", "Check for updates…", "About Software Factory",
+                             "Quit menu bar icon"]
     assert items[0].action == ("start",)
-    assert items[2].action == ("about",) and items[2].enabled
+    assert items[2].action == ("check_updates",) and items[2].enabled
+    assert items[3].action == ("about",) and items[3].enabled
     assert items[1].action == ("open_file", str(machine.log_path())) and not items[1].enabled
     machine.log_path().write_text("log\n")
     assert menubar.menu(Status())[1].enabled
 
     items = menubar.menu(Status(start_error="port 8765 is\nbusy"))
-    assert titles(items) == ["Couldn't start: port 8765 is busy", "Start server", "Show log", "About Software Factory",
-                             "Quit menu bar icon"]
+    assert titles(items) == ["Couldn't start: port 8765 is busy", "Start server", "Show log", "Check for updates…",
+                             "About Software Factory", "Quit menu bar icon"]
     assert not items[0].enabled
 
     items = menubar.menu(Status(starting=True, start_error="old"))
@@ -468,10 +477,225 @@ def test_a_start_from_the_menu_reports_through_the_status(machine_home):
     assert c.status.start_error is None and not c.status.starting
 
 
+# ---- checking for updates ------------------------------------------------------------------
+
+LATEST = "c" * 40
+
+
+def found(own=OWN, server=None, connected=False, own_behind=False, server_behind=False) -> updates.Check:
+    return updates.Check(LATEST, None, own, own_behind, connected, server, server_behind)
+
+
+@pytest.fixture
+def upstream(tmp_path, monkeypatch):
+    """The fake gh, with `main` at LATEST: call it with more of the state's fields. Its `calls` are the gh calls."""
+    state = tmp_path / "upstream-gh.json"
+    monkeypatch.setenv("FACTORY_GH", str(FAKE_BIN / "gh"))
+    monkeypatch.setenv("FAKE_GH_STATE", str(state))
+
+    def write(**fields):
+        state.write_text(json.dumps({"upstream_head": LATEST} | fields))
+    write.calls = lambda: json.loads(state.read_text()).get("calls", [])
+    write()
+    return write
+
+
+def compares(upstream) -> list[str]:
+    return [c[1] for c in upstream.calls() if "/compare/" in c[1]]
+
+
+def settle(c: menubar.Client) -> None:
+    deadline = time.monotonic() + 30
+    while c._checking:
+        assert time.monotonic() < deadline, "the check didn't end"
+        time.sleep(0.01)
+
+
+def test_no_update_when_the_icon_and_the_server_are_on_the_newest(upstream):
+    check = updates.check(LATEST, LATEST, True)
+    assert check == updates.Check(LATEST, None, LATEST, False, True, LATEST, False)
+    assert upstream.calls() == [["api", "repos/stefanwebb/software-factory/commits/main"]]
+    assert not updates.applies(check, True, LATEST)
+    assert updates.dialog(check, True, LATEST) == updates.Dialog(
+        "The factory is up to date", "Running commit ccccccc; the newest on GitHub is ccccccc.")
+    upstream(upstream_compare={OWN: "identical"})
+    assert not updates.check(OWN, None, False).own_behind
+    assert compares(upstream) == [f"repos/stefanwebb/software-factory/compare/{LATEST}...{OWN}"]
+
+
+def test_the_icon_behind(upstream):
+    upstream(upstream_compare={OWN: "behind"})
+    check = updates.check(OWN, LATEST, True)
+    assert (check.error, check.own_behind, check.server_behind) == (None, True, False)
+    # The icon's own update applies with a server or without one.
+    assert updates.applies(check, True, LATEST) and updates.applies(check, False, None)
+    assert updates.dialog(check, True, LATEST) == updates.Dialog(
+        "A newer commit of the factory is available",
+        f"Menu bar icon: a1b2c3d\nServer: ccccccc\nNewest on GitHub: ccccccc\n\n{updates.MANUAL}")
+    assert updates.dialog(replace(check, connected=False, server=None), False, None).text == (
+        f"Menu bar icon: a1b2c3d\nNewest on GitHub: ccccccc\n\n{updates.MANUAL}")
+
+
+def test_only_the_server_behind(upstream):
+    check = updates.check(LATEST, OTHER, True)  # OTHER isn't listed: behind
+    assert (check.error, check.own_behind, check.server_behind) == (None, False, True)
+    assert updates.applies(check, True, OTHER)
+    assert updates.dialog(check, True, OTHER).text.startswith("Menu bar icon: ccccccc\nServer: fffffff\n")
+    # The same commit is compared once.
+    upstream()
+    assert updates.check(OTHER, OTHER, True).server_behind and len(compares(upstream)) == 1
+
+
+def test_a_connected_server_with_no_commit_is_behind(upstream):
+    check = updates.check(LATEST, None, True)
+    assert check.server_behind and compares(upstream) == []
+    assert updates.applies(check, True, None) and not updates.applies(check, True, OTHER)
+    assert "\nServer: unknown\n" in updates.dialog(check, True, None).text
+    assert not updates.check(LATEST, None, False).server_behind  # no server connected
+
+
+def test_local_work_is_not_an_update(upstream):
+    for status in ("ahead", "diverged", "missing"):  # missing: GitHub doesn't know the commit (404)
+        upstream(upstream_compare={OWN: status, OTHER: status})
+        check = updates.check(OWN, OTHER, True)
+        assert (check.error, check.own_behind, check.server_behind) == (None, False, False), status
+        assert updates.dialog(check, True, OTHER).title == "The factory is up to date"
+        assert titles(menubar.menu(replace(connected(repo()), server_commit=OTHER, update=check)))[-4] == (
+            "Check for updates…")
+
+
+def test_one_behind_and_the_other_local_is_an_update(upstream):
+    upstream(upstream_compare={OWN: "missing", OTHER: "behind"})
+    check = updates.check(OWN, OTHER, True)
+    assert not check.own_behind and check.server_behind and updates.applies(check, True, OTHER)
+    upstream(upstream_compare={OWN: "behind", OTHER: "diverged"})
+    check = updates.check(OWN, OTHER, True)
+    assert check.own_behind and not check.server_behind and updates.applies(check, True, OTHER)
+
+
+def test_the_icons_commit_unknown(upstream):
+    check = updates.check(None, None, False)
+    assert check == updates.Check(LATEST, None, None, False, False, None, False) and compares(upstream) == []
+    assert not updates.applies(check, False, None)
+    assert updates.dialog(check, False, None) == updates.Dialog(
+        "The running commit can't be determined",
+        "The newest on GitHub is ccccccc, but this install doesn't record which commit it runs.")
+    assert not updates.check(None, LATEST, True).server_behind
+
+
+def test_failed_checks_say_why(upstream, monkeypatch):
+    upstream(offline=True)
+    assert updates.check(OWN, None, False) == updates.Check(None, "fake gh: offline", OWN, False, False, None, False)
+    upstream(upstream_compare={OWN: "error"})
+    assert updates.check(OWN, None, False).error == "gh: something went wrong (HTTP 502)"
+    upstream(upstream_head="not-a-hash")
+    assert updates.check(OWN, None, False).error == "GitHub didn't give a commit for main"
+    monkeypatch.setenv("FAKE_GH_STATE", str(FAKE_BIN / "nothing.json"))
+    monkeypatch.setenv("FACTORY_GH", str(FAKE_BIN / "missing-gh"))
+    check = updates.check(OWN, OTHER, True)
+    assert (check.error, check.own_behind, check.server_behind) == ("gh isn't installed", False, False)
+    assert updates.dialog(check, True, OTHER) == updates.Dialog("Couldn't check for updates", "gh isn't installed")
+
+
+def test_the_update_item_with_a_server_and_without_one():
+    for status in (Status(update=found(own_behind=True)), replace(connected(repo()), update=found(own_behind=True))):
+        items = menubar.menu(status)
+        at = titles(items).index("About Software Factory")
+        assert items[at - 1] == Item("Update to ccccccc…", ("check_updates",))
+        assert "Check for updates…" not in titles(items)
+    assert "Check for updates…" in titles(menubar.menu(Status(update=found())))
+
+
+def test_a_server_only_update_goes_with_the_server():
+    behind = replace(connected(repo()), server_commit=OTHER,
+                     update=found(own=LATEST, server=OTHER, connected=True, server_behind=True))
+    assert "Update to ccccccc…" in titles(menubar.menu(behind))
+    gone = replace(behind, snapshot=None, url=None, port=None, server_commit=None)
+    assert "Check for updates…" in titles(menubar.menu(gone))
+    another = replace(behind, server_commit="d" * 40)
+    assert "Check for updates…" in titles(menubar.menu(another))
+    assert "Update to ccccccc…" in titles(menubar.menu(replace(gone, update=found(own_behind=True))))
+
+
+def test_a_failed_check_at_start_changes_nothing(upstream, monkeypatch, capsys):
+    seen: list[Status] = []
+    c = menubar.Client(seen.append, transport=FakeTransport(), read_server=lambda: None, sleep=lambda s: None,
+                       own=OWN, check=updates.check)
+    upstream(offline=True)
+    c.request_check()
+    settle(c)
+    monkeypatch.setenv("FACTORY_GH", str(FAKE_BIN / "missing-gh"))
+    c.request_check()
+    settle(c)
+    assert seen == [] and c.status == Status()
+    assert titles(menubar.menu(c.status))[2] == "Check for updates…"
+    assert capsys.readouterr().err == ("menubar: couldn't check for updates: fake gh: offline\n"
+                                       "menubar: couldn't check for updates: gh isn't installed\n")
+
+
+def test_a_failed_check_from_the_menu_keeps_the_last_result(upstream):
+    upstream(upstream_compare={OWN: "behind"})
+    c = client(FakeTransport())
+    c.own, c.check = OWN, updates.check
+    assert c.check_now().own_behind and c.status.update.own_behind
+    upstream(offline=True)
+    check = c.check_now()
+    assert updates.dialog(check, False, None) == updates.Dialog("Couldn't check for updates", "fake gh: offline")
+    assert c.status.update.own_behind and "Update to ccccccc…" in titles(menubar.menu(c.status))
+
+
+def test_update_to_checks_again_and_finds_nothing_newer(upstream):
+    c = client(FakeTransport())
+    c.own, c.check = OWN, updates.check
+    c.status = Status(update=found(own_behind=True))
+    assert menubar.update_item(c.status).title == "Update to ccccccc…"
+    upstream(upstream_head=OWN)  # the icon is the newest now
+    check = c.check_now()
+    assert updates.dialog(check, False, None) == updates.Dialog(
+        "The factory is up to date", "Running commit a1b2c3d; the newest on GitHub is a1b2c3d.")
+    assert titles(menubar.menu(c.status))[2] == "Check for updates…"
+
+
+def test_checks_while_one_runs_make_exactly_one_more():
+    started, release, calls = threading.Event(), threading.Event(), []
+
+    def check(own, server, connected):
+        calls.append((own, server, connected))
+        started.set()
+        release.wait(30)
+        return found()
+
+    c = client(FakeTransport())
+    c.own, c.check = OWN, check
+    c.request_check()
+    assert started.wait(30)
+    c.status = connected(repo())  # the second check sees the server
+    c.request_check()
+    c.request_check()
+    release.set()
+    settle(c)
+    assert calls == [(OWN, None, False), (OWN, None, True)]
+
+
+def test_each_connect_checks_once():
+    calls = []
+    hub = sse({"type": "hub", "hub": {"repos": []}}, {"type": "hub", "hub": {"repos": []}})
+    transport = FakeTransport(up=[8765], streams={8765: hub}, commits={8765: OTHER})
+    c = client(transport, {"port": 8765})
+    c.own, c.check = OWN, lambda *args: calls.append(args) or found()
+    c.cycle()
+    settle(c)
+    c.cycle()
+    settle(c)
+    assert len(calls) == 2  # two hub snapshots in one stream are one connect
+    assert c.status.update == found()  # kept while off
+    assert client(transport, {"port": 8765}).cycle() and calls[2:] == []  # no `check`: no automatic checks
+
+
 # ---- the command ---------------------------------------------------------------------------
 
 def test_importing_never_loads_pyobjc():
-    code = ("import software_factory.cli, software_factory.menubar, sys; "
+    code = ("import software_factory.cli, software_factory.menubar, software_factory.updates, sys; "
             "assert not {'objc','AppKit','Foundation','PyObjCTools'} & set(sys.modules)")
     subprocess.run([sys.executable, "-c", code], check=True)
 

@@ -634,7 +634,10 @@ On a Mac, `factory menubar` puts an icon in the menu bar that shows the factory'
 red when a repository couldn't be loaded or its base branch's checks fail. Its menu opens the jobs that need you,
 merges an approved PR, switches Auto-refresh, and starts or stops the server. Its **About Software Factory** item
 says which commit of the factory is running, and when it was made; when the server (whose `/api/ping` answer has
-its `commit`) runs another commit, it shows both. It needs the `menubar` extra; see
+its `commit`) runs another commit, it shows both. When it starts and each time it connects to a server, it asks
+GitHub whether `main` has a newer commit than the icon or the server runs; the menu then shows **Update to
+`<hash>`…** instead of **Check for updates…**. Both check again and show what they found in a dialog; updating
+is still done by hand, by updating the install and restarting the server and the icon. It needs the `menubar` extra; see
 [`factory menubar`](/reference/cli#factory-menubar).
 
 ## Install it as an app

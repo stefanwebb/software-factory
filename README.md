@@ -63,7 +63,9 @@ list, and every repository on the list shows up in the same page, which you
 can install as a desktop app. It notifies you when a job needs you.
 
 On a Mac, `factory menubar` adds an icon to the menu bar that shows whether the server is up, how many jobs are
-running and whether one needs you. It needs the `menubar` extra:
+running and whether one needs you. It also checks GitHub for a newer commit of the factory, at start and when it
+connects to a server, and its menu shows **Update to `<hash>`…** when there is one, or **Check for updates…**
+(updating itself is still done by hand). It needs the `menubar` extra:
 
 ```bash
 uv tool install --reinstall 'software-factory[menubar] @ git+https://github.com/stefanwebb/software-factory'

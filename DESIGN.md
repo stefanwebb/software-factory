@@ -839,8 +839,27 @@ out in `menubar.py`, which imports no PyObjC and is tested anywhere. Its
 **About Software Factory** item opens the standard macOS About panel (one,
 non-modal) with the running commit's short hash and date, the author and a
 link; when the server's `/api/ping` reports another `commit`, it shows both.
-The date is looked up on a worker thread the first time About is chosen, so a
-merely running icon never calls `gh`.
+The date is looked up on a worker thread the first time About is chosen.
+
+**The icon checks GitHub for a newer commit of the factory.** `updates.py`
+(no PyObjC) reads the head of `main` of `stefanwebb/software-factory` with
+`gh` and classes the icon's commit and the connected server's against it with
+GitHub's compare: the same commit or `identical` is current, `behind` is out
+of date, and `ahead`, `diverged` or a commit GitHub doesn't know (404/422) is
+local work, which is never an update. A server that gives no commit counts as
+behind. It compares the commits the two processes started from, never the
+files of a checkout: `gitops.update_checkout` fast-forwards the files after a
+merge while the server and the icon keep running the code they loaded, so the
+files would say "up to date" about processes that aren't. The icon checks
+once at start and on each connect to a server (a reconnect counts), on a
+worker thread, one check at a time with at most one more queued; there is no
+timer. A failed check (no `gh`, offline, signed out, rate-limited) changes
+nothing and writes one line to `menubar.log`. The menu then shows exactly one
+of **Check for updates…** or **Update to `<hash>`…**; an update only the
+server needed stops showing once that server has gone. Both items check again
+and say what was found in a dialog: installing from the menu is a later step,
+so for now **Update to…** names the commits and says to update the install by
+hand and restart the server and the icon.
 
 **The running commit is found once, at start.** `__version__` never changes,
 so `revision.py` (no PyObjC; the server and the icon share it) says which
