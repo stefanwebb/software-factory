@@ -1,5 +1,5 @@
 """`factory` command line: init, serve (--background), stop, menubar, add, remove, repos, status, replay, doctor,
-token."""
+vscode, token."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import __version__, costs, denials, machine, roles, tailnet
+from . import __version__, costs, denials, machine, roles, tailnet, vsix
 from .config import (MIN_WATCH_INTERVAL, Config, ConfigError, Paths, check_claude_extra_args, check_escalate_paths,
                      check_forbidden_paths, check_watch_interval, find_repo, load)
 from .roles import ROLES
@@ -779,6 +779,61 @@ def cmd_replay(args: argparse.Namespace) -> int:
     return result.exit_code
 
 
+def cmd_vscode(args: argparse.Namespace) -> int:
+    """Build the VS Code extension from this factory's copy and install it with `code --install-extension`."""
+    if args.code:
+        code, _ = vsix.find_code(args.code, None)
+        if code is None:
+            print(f"factory: --code {args.code} isn't an executable file", file=sys.stderr)
+            return 1
+    else:
+        code, looked = vsix.find_code(None, os.environ.get("PATH"))
+        if code is None:
+            print("factory: couldn't find VS Code's `code` command. Looked on PATH and in:\n"
+                  + "".join(f"  {p}\n" for p in looked if p != "PATH")
+                  + "For another editor, such as VS Code Insiders or VSCodium, pass --code /path/to/code",
+                  file=sys.stderr)
+            return 1
+    src = vsix.source_dir()
+    if src is None:
+        print("factory: the factory's copy of the VS Code extension wasn't found in "
+              + " or ".join(str(p) for p in vsix.candidates()), file=sys.stderr)
+        return 1
+    with tempfile.TemporaryDirectory() as tmp:
+        package = vsix.build(src, Path(tmp))
+        fp = package.stem.removeprefix("software-factory-")
+        try:
+            result = subprocess.run([code, "--install-extension", str(package), "--force"],
+                                    capture_output=True, text=True)
+            output, failure = result.stdout + result.stderr, f"exit status {result.returncode}"
+            failed = result.returncode != 0
+        except OSError as e:
+            output, failure, failed = "", str(e), True
+    if failed:
+        if output:
+            sys.stderr.write(output if output.endswith("\n") else output + "\n")
+        last = next((line.strip() for line in reversed(output.splitlines()) if line.strip()), failure)
+        print(f"factory: {code} --install-extension failed: {last}", file=sys.stderr)
+        return 1
+    print(f"Installed the Software Factory extension (build {fp}) with {code}.")
+    print("Open VS Code windows pick it up after Developer: Reload Window.")
+    return 0
+
+
+def _extension_line() -> str:
+    """doctor's line about the VS Code extension installed in ~/.vscode/extensions."""
+    src = vsix.source_dir()
+    if src is None:
+        return "note  VS Code extension: the factory's copy of its files wasn't found"
+    fp = vsix.fingerprint(src)
+    state = vsix.installed_state(Path.home(), fp)
+    if state == "up to date":
+        return f"ok    VS Code extension: up to date (build {fp})"
+    if state == "out of date":
+        return "note  VS Code extension: out of date; run `factory vscode` to update it"
+    return "note  VS Code extension: not installed; `factory vscode` installs it"
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     repo = find_repo(Path(args.repo) if args.repo else None)
     ok = True
@@ -839,6 +894,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     ignored = _out(["git", "check-ignore", "factory/jobs/x", "factory/replays/x", "factory/queue-order.json",
                     "factory/auto-refresh.json", ".worktrees/x"], repo)
     check("runtime state gitignored", bool(ignored) and len(ignored.splitlines()) == 5)
+    print(_extension_line())
     mcp = config.data.get("mcp", {})
     if mcp.get("config") or mcp.get("tools"):
         try:
@@ -996,7 +1052,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--repo")
     p.set_defaults(func=cmd_doctor)
 
-    p = sub.add_parser("token", help="save the sandboxed agents' Claude login token (from `claude setup-token`)",
+    p = sub.add_parser("vscode", help="install or update the VS Code extension from this factory's copy",
+                       description="Builds the VS Code extension's .vsix from the files this factory ships and "
+                                   "installs it with `code --install-extension --force`. Needs no Node or network.")
+    p.add_argument("--code", metavar="PATH",
+                   help="the `code` program to install with (default: PATH, then VS Code's usual places)")
+    p.set_defaults(func=cmd_vscode)
+
+    p = sub.add_parser("token",help="save the sandboxed agents' Claude login token (from `claude setup-token`)",
                        description="Reads the token from a hidden prompt, or from stdin (e.g. `pbpaste | factory token`).")
     p.add_argument("--repo")
     p.add_argument("token", nargs="?", help=argparse.SUPPRESS)  # only to explain why it isn't accepted
