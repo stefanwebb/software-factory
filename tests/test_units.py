@@ -1695,6 +1695,24 @@ def test_app_js_board_collapses_done_column():
     assert "background: var(--tray)" in column[:column.index("}")]
     assert ".column.done.collapsed { background: transparent; }" in css  # collapsed, the strip draws no panel
     assert css.count(".column.done.collapsed { scroll-snap-align: none; }") == 2
+    # collapsed, the count is hidden at every width: the button's aria-label and title give the number
+    assert ".column.done.collapsed .column-head :is(.dot, h2, .caption, .count) { display: none; }" in css
+    desktop = css[css.index("@media (min-width: 1101px) {"):]
+    desktop = desktop[:desktop.index("\n}\n")]
+    assert ".kanban.no-done { padding-right: calc(8px + var(--safe-r)); }" in desktop
+    assert ".column.done.collapsed { margin-left: -6px; }" in desktop
+    assert ".column.done.collapsed .column-head { padding: 9px 0; }" in desktop
+    rules = desktop[desktop.index("{") + 1:]
+    assert "done-toggle" not in rules and "width" not in rules and "gap:" not in rules
+    tablet = css[css.index("@media (max-width: 1100px) {"):]
+    tablet = tablet[:tablet.index("\n}\n")]
+    for block in (phone, tablet):  # the narrower strip is for desktop only
+        for line in block.splitlines():
+            if ".column.done.collapsed" in line or ".kanban" in line:
+                assert "margin-left" not in line and "padding-right" not in line
+    kanban = css[css.index("\n.kanban {"):]
+    kanban = kanban[:kanban.index("}")]
+    assert "gap: 14px" in kanban and "padding: 16px calc(20px + var(--safe-r))" in kanban
 
 
 def test_page_has_a_feedback_view():
