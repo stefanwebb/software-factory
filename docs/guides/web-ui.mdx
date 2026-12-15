@@ -639,7 +639,8 @@ GitHub whether `main` has a newer commit than the icon or the server runs; the m
 `<hash>`…** instead of **Check for updates…**. Both check again. On a `uv tool` install from GitHub with no pinned
 revision, or a checkout of `main` with its own `.venv`, a newer commit is installed after an **Update** / **Cancel**
 confirmation, and a running server is stopped and started again in the background with the flags it was started
-with; the icon keeps running the old commit until you restart it. Any other install is updated the way it was
+with; the icon then restarts itself on the new commit (if the new icon doesn't come up, the old one keeps running
+and asks you to restart it). Any other install is updated the way it was
 made. It needs the `menubar` extra; see
 [`factory menubar`](/reference/cli#factory-menubar).
 
