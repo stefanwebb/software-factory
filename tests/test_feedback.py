@@ -292,10 +292,9 @@ async def test_pr_feedback_never_starts_two_rounds(sandbox):
     assert job["round"] == 3 and builder_calls(sandbox) == 4
 
     # Without the factory's later comments (the reply among them), only the consumed ids stop a second round.
-    state = sandbox.gh()
-    pr = state["prs"][str(job["pr"])]
-    pr["comments"] = [c for c in pr["comments"] if c["id"] <= second]
-    sandbox.gh_state.write_text(json.dumps(state))
+    with sandbox.change_gh() as state:
+        pr = state["prs"][str(job["pr"])]
+        pr["comments"] = [c for c in pr["comments"] if c["id"] <= second]
     await f.refresh_issues()
     await settle(f)
     assert job["round"] == 3 and builder_calls(sandbox) == 4
@@ -456,10 +455,9 @@ async def test_pr_closed_on_github_rejects_the_job(sandbox):
     await settle(f)
     assert stuck["stage"] == "review" and "boom" in stuck["error"]
 
-    state = sandbox.gh()
-    for j in (job, stuck):
-        state["prs"][str(j["pr"])]["state"] = "CLOSED"
-    sandbox.gh_state.write_text(json.dumps(state))
+    with sandbox.change_gh() as state:
+        for j in (job, stuck):
+            state["prs"][str(j["pr"])]["state"] = "CLOSED"
     await f.refresh_issues()
 
     gh = sandbox.gh()

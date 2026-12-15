@@ -40,19 +40,31 @@ base's head on origin, as it stands at the first look at each head and attempt (
 `created_unlisted` (a number) makes that many `issue list --label` reads leave the new issue out, as GitHub's
 list lags; `created_label_late` (a number) makes that many reads of the new issue's history (`api graphql`)
 show no label event yet.
+
+$FAKE_GH_STATE is changed only while holding an exclusive `fcntl.flock` on `gh.lock` next to it, and is always
+replaced atomically (a temporary file in the same folder, then `os.replace`), so a reader sees either the old or
+the new state. Tests must change the state through `Sandbox.change_gh()` in `tests/conftest.py`, never with a plain
+write.
 """
 import fcntl, json, os, subprocess, sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 path = Path(os.environ["FAKE_GH_STATE"])
-# Concurrent jobs run gh at the same time: hold a lock until exit so no run overwrites another's state.
+# Concurrent jobs (and tests, via Sandbox.change_gh) change the state: hold a lock until exit so no run overwrites
+# another's state, and replace the file atomically so nobody reads it half-written.
 lock = open(path.with_suffix(".lock"), "w")
 fcntl.flock(lock, fcntl.LOCK_EX)
 state = json.loads(path.read_text())
 args = sys.argv[1:]
+
+def save():
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(state, indent=1))
+    os.replace(tmp, path)
+
 state.setdefault("calls", []).append(args)
-path.write_text(json.dumps(state, indent=1))
+save()
 if state.get("offline"):
     print("fake gh: offline", file=sys.stderr)
     sys.exit(1)
@@ -69,9 +81,6 @@ def body():
 def stamp():
     state["clock"] = state.get("clock", 0) + 1
     return datetime.fromtimestamp(1_700_000_000 + state["clock"], timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-def save():
-    path.write_text(json.dumps(state, indent=1))
 
 def out(obj):
     print(json.dumps(obj))

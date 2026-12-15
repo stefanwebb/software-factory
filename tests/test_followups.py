@@ -401,9 +401,8 @@ async def test_filing_never_restarts_an_interrupted_job(sandbox):
 
 
 def set_gh(sandbox, **settings) -> None:
-    state = sandbox.gh()
-    state.update(settings)
-    sandbox.gh_state.write_text(json.dumps(state))
+    with sandbox.change_gh() as state:
+        state.update(settings)
 
 
 def hold_every_slot(f: Factory) -> None:
@@ -454,9 +453,8 @@ async def test_filed_issue_stays_queued_until_github_lists_it(sandbox):
 
     assert await f.quick_tick()  # listed at last: from now on the list alone decides
     assert f.issues[-1]["number"] == n
-    state = sandbox.gh()
-    state["issues"][str(n)]["labels"] = []
-    sandbox.gh_state.write_text(json.dumps(state))
+    with sandbox.change_gh() as state:
+        state["issues"][str(n)]["labels"] = []
     assert await f.quick_tick()
     assert n not in [i["number"] for i in f.issues]
 
@@ -551,9 +549,8 @@ async def test_a_follow_up_is_filed_once(sandbox):
 async def test_file_issue_refused_when_github_fails(sandbox):
     _, job = await suggested(sandbox, "Add retries")
     fid = job["follow_ups"][0]["id"]
-    state = sandbox.gh()
-    state["issue_create_fails"] = True
-    sandbox.gh_state.write_text(json.dumps(state))
+    with sandbox.change_gh() as state:
+        state["issue_create_fails"] = True
     g = sandbox.factory()
     folder = g.job_dir(job)
     before = (folder / "job.json").read_text(), (folder / "follow-ups.md").read_text()
@@ -614,9 +611,8 @@ async def test_file_issue_ignores_a_marked_issue_with_another_title(sandbox):
 async def test_file_issue_refused_when_the_duplicate_check_cant_read_github(sandbox):
     _, job = await suggested(sandbox, "Add retries")
     fid = job["follow_ups"][0]["id"]
-    state = sandbox.gh()
-    state["queue_list_fails"] = True
-    sandbox.gh_state.write_text(json.dumps(state))
+    with sandbox.change_gh() as state:
+        state["queue_list_fails"] = True
     g = sandbox.factory()
     folder = g.job_dir(job)
     before = (folder / "job.json").read_text(), (folder / "follow-ups.md").read_text()
