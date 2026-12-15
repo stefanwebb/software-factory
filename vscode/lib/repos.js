@@ -61,6 +61,8 @@ const JOB_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
 const MAX_REPO = 100;
 const MAX_ISSUE = 1e9;
 const MAX_LABEL = 60;
+// The longest job title, in whole characters, that is relayed or kept in a job tab's state; longer ones are cut.
+const MAX_TITLE = 200;
 const CONTROL = /\p{Cc}/u;
 
 // The job tab's title: "#<issue> <title>" on one line, cut to MAX_LABEL characters.
@@ -79,7 +81,9 @@ function jobTarget(message, listedNames) {
   if (typeof job !== "string" || !JOB_ID.test(job)) return null;
   if (!Number.isSafeInteger(issue) || issue < 1 || issue > MAX_ISSUE) return null;
   if (typeof title !== "string") return null;
-  return { repo, job, issue, title, label: jobLabel(issue, title) };
+  const cut = Array.from(title).slice(0, MAX_TITLE).join("");  // whole characters, not halves
+  return { repo, job, issue, title: cut, label: jobLabel(issue, cut) };
 }
 
-module.exports = { readRepos, chooseRepo, boardUrl, jobUrl, jobTarget, JOB_ID, MAX_REPO, MAX_ISSUE, MAX_LABEL };
+module.exports = { readRepos, chooseRepo, boardUrl, jobUrl, jobTarget, JOB_ID, MAX_REPO, MAX_ISSUE, MAX_LABEL,
+  MAX_TITLE };

@@ -2,7 +2,7 @@
 // The webviews' HTML: the framed board and job tab, and the extension's own screens for when the server isn't running.
 // Pure functions of their arguments; every text from a file or a command is escaped.
 
-const { JOB_ID, MAX_REPO } = require("./repos");
+const { JOB_ID, MAX_REPO, MAX_TITLE } = require("./repos");
 
 // The VS Code colour ids the page's THEME_MAP (static/app.js) reads; a test keeps the two in step.
 const THEME_COLOR_IDS = [
@@ -75,9 +75,11 @@ const BOARD_STYLE = "html, body { margin: 0; padding: 0; width: 100%; height: 10
 // load and on every theme change, and relays the page's { type: "open", url }, { type: "openJob", … },
 // { type: "review", repo, job, path? } and its well-formed { type: "showComments", repo, job },
 // { type: "deleteComment", repo, job, id } and { type: "commentsSent", repo, job, ids } to the extension, each as a new
-// object with only those fields. The last well-formed { type: "jobTab", repo, job } from the extension goes to the
-// frame on receipt and on every load; a well-formed { type: "comments", repo, job, comments } goes to it on receipt,
-// rebuilt the same way. A job tab passes `state` ({ repo, job, issue, title }), kept for VS Code to restore it with.
+// object with only those fields, openJob's title cut to MAX_TITLE characters. The last well-formed
+// { type: "jobTab", repo, job } from the extension goes to the frame on receipt and on every load; a well-formed
+// { type: "comments", repo, job, comments } goes to it on receipt, rebuilt the same way. Those two are taken only
+// from the webview's parent (the extension); a message from any sender but the parent and the frame is dropped.
+// A job tab passes `state` ({ repo, job, issue, title }), kept for VS Code to restore it with.
 function frameScript(origin, state) {
   return `(function () {
   const vscode = acquireVsCodeApi();
@@ -150,7 +152,7 @@ function frameScript(origin, state) {
   window.addEventListener("message", (event) => {
     const data = event.data;
     if (!data || typeof data !== "object") return;
-    if (event.source !== frame.contentWindow) {  // from the extension
+    if (event.source === window.parent) {  // from the extension
       if (data.type === "comments") {
         const list = cleanComments(data);
         if (list && frame.contentWindow) frame.contentWindow.postMessage(list, ORIGIN);
@@ -161,6 +163,7 @@ function frameScript(origin, state) {
       sendJobTab();
       return;
     }
+    if (event.source !== frame.contentWindow) return;  // neither the extension nor the board
     if (event.origin !== ORIGIN) return;
     if (data.type === "open" && typeof data.url === "string") vscode.postMessage({ type: "open", url: data.url });
     if (data.type === "openJob") {
@@ -168,6 +171,7 @@ function frameScript(origin, state) {
       for (const [key, type] of [["repo", "string"], ["job", "string"], ["issue", "number"], ["title", "string"]]) {
         if (typeof data[key] === type) out[key] = data[key];
       }
+      if (typeof out.title === "string") out.title = Array.from(out.title).slice(0, ${MAX_TITLE}).join("");
       vscode.postMessage(out);
     }
     if (data.type === "review" && typeof data.repo === "string" && typeof data.job === "string"
