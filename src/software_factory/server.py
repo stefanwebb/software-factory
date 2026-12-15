@@ -9,6 +9,8 @@
     GET  /api/settings                        config.toml's settings with their defaults and serve flags, the
                                               machine folder, whether a login token is saved, whether this page may write
     POST /api/settings                        {"host"?, "port"?, "native"?}: change config.toml
+    POST /api/shutdown                        {}: stop the server as `factory stop` does, ending the menu bar icon
+                                              too (Settings view); answers 202 {"stopping": true}
 
 Everything about one repository is under /api/repos/{repo}:
 
@@ -38,8 +40,8 @@ service worker's only job is to show static/offline.html when the server isn't r
 
 The server binds to localhost and answers only to a loopback Host, plus the
 machine's tailnet name while `factory serve --tailnet` shares it. Requests that change anything must be JSON and
-come from the page itself, so another website can't drive the factory. The three
-routes that change the machine (POST /api/repos, /api/repos/remove and /api/settings)
+come from the page itself, so another website can't drive the factory. The four
+routes that change the machine (POST /api/repos, /api/repos/remove, /api/settings and /api/shutdown)
 also refuse anything that doesn't come from this computer, by both its Host header and
 its peer address: they decide where the server listens and which folders agents run in,
 and `--host` lets a remote client send any Host it likes. While the page is shared on the
@@ -63,6 +65,8 @@ import asyncio
 import hmac
 import ipaddress
 import json
+import os
+import signal
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from email.header import decode_header, make_header
@@ -75,6 +79,7 @@ from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 
 from . import __version__, input_requests, machine, pipeline, revision, vsix
 from .budget import RateLimited
@@ -225,6 +230,12 @@ def _auto(body: Any) -> bool:
     return on
 
 
+def request_exit() -> None:
+    """Stop this server as Ctrl-C and `factory stop` do: uvicorn stops, the hub cancels running steps (resumable),
+    and `factory serve` releases server.lock on its way out."""
+    os.kill(os.getpid(), signal.SIGINT)
+
+
 def create_app(target: Hub | Factory) -> FastAPI:
     """The app for a hub, or for one factory that already exists (it gets a hub of its own)."""
     hub = target if isinstance(target, Hub) else Hub.of(target)
@@ -243,6 +254,7 @@ def create_app(target: Hub | Factory) -> FastAPI:
     app.state.tailnet_locked = False  # True once `factory serve --tailnet` has a share, pending or not (cli.py)
     app.state.tailnet_users = ()  # config.toml's [server] tailnet_users: the logins allowed while shared (cli.py)
     app.state.flags = {"host": None, "port": None}  # `factory serve --host/--port`, when given (cli.py)
+    app.state.stopping = False  # True once POST /api/shutdown asked to stop; `factory serve` then ends the icon too
     app.mount("/static", StaticFiles(directory=str(static)), name="static")
 
     @app.middleware("http")
@@ -376,6 +388,13 @@ def create_app(target: Hub | Factory) -> FastAPI:
         if "native" in changes:
             hub.notifier.enabled = changes["native"]
         return settings_view(request)
+
+    @app.post("/api/shutdown", dependencies=[Depends(local_only)])
+    async def shutdown():
+        first = not app.state.stopping
+        app.state.stopping = True  # the 202 goes out first, then the signal; a second request does nothing more
+        return JSONResponse({"stopping": True}, status_code=202,
+                            background=BackgroundTask(lambda: request_exit()) if first else None)
 
     @app.get("/api/events")
     async def events(request: Request, notify: int = 0):

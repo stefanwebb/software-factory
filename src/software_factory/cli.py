@@ -476,7 +476,8 @@ def cmd_stop(args: argparse.Namespace) -> int:
 
 def _end_menubar() -> None:
     """After the server stopped: end the menu bar icon holding menubar.lock, if one does. Never signals the pid of a
-    lock nobody holds; whatever happens, `factory stop` has done its job."""
+    lock nobody holds; whatever happens, `factory stop` has done its job. `_serve` calls it too, on its way out
+    after the Settings page shut the server down (POST /api/shutdown)."""
     fd = machine.lock_menubar()
     if fd is not None:  # no icon is running
         os.close(fd)
@@ -558,7 +559,7 @@ def _serve(args: argparse.Namespace, host: str, port: int, url: str, remote: boo
     from .hub import Hub, usable
     from .server import create_app
 
-    share, not_shared = None, None
+    share, not_shared, app = None, None, None
     done = threading.Event()
     if icon:  # the server never waits for it
         threading.Thread(target=_menubar_when_up, args=(port, done), daemon=True, name="menubar-start").start()
@@ -641,6 +642,13 @@ def _serve(args: argparse.Namespace, host: str, port: int, url: str, remote: boo
         done.set()
         if share:
             share.stop()
+        # Shut down from the Settings page: the icon ends too, as with `factory stop`, before server.lock is released.
+        # A crash or Ctrl-C leaves it running.
+        if app is not None and getattr(app.state, "stopping", False):
+            try:
+                _end_menubar()
+            except Exception as e:  # noqa: BLE001
+                print(f"factory: warning: couldn't end the menu bar icon: {e}", file=sys.stderr)
     return 0
 
 
