@@ -16,6 +16,9 @@ mode (`?embed=vscode`), so the board takes the editor's theme and outside links 
 - On a job's page, **Review changes** opens the job's changes in VS Code's multi-file diff editor, and a click on a
   changed file opens its diff. Both are read from the local repository; when that can't be done, a message says
   why and offers the pull request on GitHub.
+- While a job waits in `needs-human` or `approved`, you can comment on lines on either side of its diff. The
+  comments stay unsent, per job and across restarts, until **Send feedback to the builder** on the job's page sends
+  them with your text.
 
 It works in desktop VS Code on macOS and Linux, in windows on local folders. It isn't published to the Marketplace.
 
