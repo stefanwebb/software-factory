@@ -164,9 +164,9 @@ It asks the server holding the machine's lock to shut down, as Ctrl+C does, prin
   `the factory server (pid <pid>) hasn't stopped after 30 seconds` and exits with status 1. It never kills the server.
 - The icon is left alone whenever no server was stopped. It is asked to quit (`SIGTERM`) only when it holds
   `menubar.lock`, never because a leftover `menubar.lock` names a process. An icon that hasn't quit within 5 seconds
-  gets `warning: the menu bar icon (pid <pid>) hasn't quit; quit it from its menu`, and one still starting gets
-  `warning: couldn't end the menu bar icon (it is still starting); quit it from its menu`. Neither changes the exit
-  status.
+  gets `warning: the menu bar icon (pid <pid>) hasn't quit; choose Quit Factory in its menu`, and one still starting
+  gets `warning: couldn't end the menu bar icon (it is still starting); choose Quit Factory in its menu`. Neither
+  changes the exit status.
 - The icon's own stops (**Quit Factory**, and the restart after an update) pass a hidden `--keep-menubar` flag, so
   they never end the icon.
 
