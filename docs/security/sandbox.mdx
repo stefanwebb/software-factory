@@ -93,6 +93,32 @@ reachable, so `git push` and `gh` fail at the network, however they're spelled.
 Each run's profile is saved as `factory/jobs/<job>/sandbox/<run>.json`, so you
 can see exactly what any run was allowed.
 
+## When a run ends
+
+Agents may start background processes, such as a dev server, and use them during their run. When the
+run ends (it finishes, fails, is cancelled, is paused after its step, or the server stops), the factory
+ends whatever the run left running, even a process that started its own session.
+
+- **What counts as proof.** Each run gets a random `FACTORY_RUN_MARK` in its environment, and its
+  process tree is sampled about once a second while it runs. A process is the run's when its environment
+  holds exactly that mark, when its pid and start time match a sample, or when it is in the process group
+  or session of, or a descendant of, such a process. A working directory in the worktree, a listening
+  port or a command name is never proof, so a server you started in a worktree yourself is left alone.
+  Pid 1, the factory, its process group and session, and other users' processes are never touched.
+- **How they end.** SIGTERM, then SIGKILL after 5 seconds. Each pid's start time is checked again just
+  before each signal, so a pid that was reused by another process is skipped.
+- **What you see.** The run lists the first words of each ended command (`ended_processes`, with
+  secrets redacted), and the job's activity says, for example, `ended 1 process the reviewer-ui left
+  running: uv run python scripts/demo_server.py --port`. The factory only asks a process's environment
+  whether it holds the mark. No environment text is ever logged or stored.
+- **After a crash.** The mark and the samples are kept on the run, so if the server dies mid-run, the next
+  `factory serve` ends what that run left when it marks it interrupted.
+- **macOS.** The factory can read only your own user's processes' environments. A process that is started
+  and detached within one sample, and whose environment can't be read, can be missed.
+- **Linux.** `srt` runs each sandboxed command under bubblewrap with `--unshare-pid --die-with-parent`,
+  so when the run exits the kernel kills everything left in its PID namespace, with SIGKILL and no SIGTERM
+  first. The factory doesn't sweep those runs itself. Unsandboxed runs on Linux are swept as on macOS.
+
 ## Local ports
 
 By default no agent can bind a port or connect to anything on this machine's

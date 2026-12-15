@@ -20,16 +20,20 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from . import reap
 from .proc import terminate
 
 if TYPE_CHECKING:
     from .sandbox import Launch
+
+log = logging.getLogger("software_factory")
 
 STREAM_LIMIT = 64 * 1024 * 1024
 # Only user-scope settings: never .claude/settings(.local).json from the branch in the working directory.
@@ -74,6 +78,18 @@ class RunOutcome:
     denials: list[dict] = field(default_factory=list)
     turns: int = 0
     error: str | None = None
+    seen: list[dict] = field(default_factory=list)  # the run's sampled process tree: {pid, started}
+    ended: list[str] = field(default_factory=list)  # what the sweep ended, described (reap.describe)
+
+
+@dataclass
+class Tracking:
+    """How a run's processes are found and ended when it ends (see reap.py)."""
+    mark: str
+    label: str  # the run id, for warnings
+    secrets: Callable[[], list[str]]  # redacted from the commands reported
+    on_sample: Callable[[list[dict]], None] = lambda new: None  # called with newly sampled members
+    grace: float = reap.GRACE
 
 
 def _usage(model_usage: dict) -> dict[str, dict]:
@@ -147,22 +163,78 @@ async def run_agent(
     *, binary: str, spec: AgentSpec, prompt: str, cwd: Path, session_id: str, resume: bool,
     add_dirs: list[Path], extra_args: list[str], emit: Callable[[dict], None], procs: set,
     outcome: RunOutcome, previous_cumulative: dict | None = None, launch: Launch | None = None,
+    tracking: Tracking | None = None,
 ) -> RunOutcome:
     """Run the agent to completion, filling `outcome` as it goes.
 
     Raises AgentError when the run fails, and lets CancelledError through when
     the job is cancelled; `outcome` then holds whatever usage was seen. With a
     `launch`, the run happens inside the sandbox runtime with its environment.
+    With `tracking`, the run's process tree is sampled while it runs, and
+    whatever it left running is ended however it ends (see reap.py).
     """
+    try:
+        return await _run(binary=binary, spec=spec, prompt=prompt, cwd=cwd, session_id=session_id, resume=resume,
+                          add_dirs=add_dirs, extra_args=extra_args, emit=emit, procs=procs, outcome=outcome,
+                          previous_cumulative=previous_cumulative, launch=launch, tracking=tracking)
+    finally:
+        if tracking is not None:
+            await _finish(_sweep(tracking, outcome))
+
+
+async def _finish(coro) -> None:
+    """Run `coro` to the end even when the task is cancelled meanwhile; the cancel is raised after it."""
+    task = asyncio.ensure_future(coro)
+    cancelled = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        raise asyncio.CancelledError
+
+
+async def _sweep(tracking: Tracking, outcome: RunOutcome) -> None:
+    found = await asyncio.to_thread(reap.find, tracking.mark, outcome.seen, tracking.label)
+    ended = await reap.end(found, tracking.label, tracking.grace)
+    secrets = tracking.secrets()
+    outcome.ended = [reap.describe(p.command, secrets) for p in ended]
+
+
+async def _sample(pid: int, tracking: Tracking, outcome: RunOutcome) -> None:
+    """Add the members of the run's process tree to `outcome.seen` about every `reap.SAMPLE_SECONDS`."""
+    known = {(s["pid"], s["started"]) for s in outcome.seen}
+    while True:
+        new = [s for s in await asyncio.to_thread(reap.tree, pid, tracking.label)
+               if (s["pid"], s["started"]) not in known]
+        if new:
+            known |= {(s["pid"], s["started"]) for s in new}
+            outcome.seen += new
+            try:
+                tracking.on_sample(new)
+            except Exception as e:
+                log.warning("run %s: couldn't record its processes: %s", tracking.label, e)
+        await asyncio.sleep(reap.SAMPLE_SECONDS)
+
+
+async def _run(
+    *, binary: str, spec: AgentSpec, prompt: str, cwd: Path, session_id: str, resume: bool,
+    add_dirs: list[Path], extra_args: list[str], emit: Callable[[dict], None], procs: set,
+    outcome: RunOutcome, previous_cumulative: dict | None, launch: Launch | None, tracking: Tracking | None,
+) -> RunOutcome:
     cmd = build_command(binary, spec, session_id, resume, add_dirs, extra_args)
     env = child_env()
     if launch is not None:
         cmd, env = launch.wrap(cmd), launch.env
+    if tracking is not None:
+        env = {**env, reap.MARK_VAR: tracking.mark}
     proc = await asyncio.create_subprocess_exec(
         *cmd, cwd=str(cwd), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE, env=env, limit=STREAM_LIMIT, start_new_session=True,
     )
     procs.add(proc)
+    sampler = asyncio.create_task(_sample(proc.pid, tracking, outcome)) if tracking is not None else None
     result: dict | None = None
     message_usage: dict[str, tuple[str, dict]] = {}
     stderr_tail: list[str] = []
@@ -207,6 +279,8 @@ async def run_agent(
         raise
     finally:
         procs.discard(proc)
+        if sampler is not None:
+            sampler.cancel()
 
     if result is None:
         outcome.usage = _tokens_from_messages(message_usage)
