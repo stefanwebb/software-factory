@@ -811,7 +811,7 @@ function renderKanban(groups) {
       const toggle = col.querySelector(".done-toggle");
       const n = items.length;
       const label = S.showDone ? "Hide the Done column" : `Show the Done column (${n} ${n === 1 ? "job" : "jobs"})`;
-      toggle.textContent = S.showDone ? "»" : "«";
+      fill(toggle, h("span", { class: "done-glyph" }, S.showDone ? "»" : "«"));
       toggle.setAttribute("aria-expanded", String(S.showDone));
       toggle.setAttribute("aria-label", label);
       toggle.title = label;

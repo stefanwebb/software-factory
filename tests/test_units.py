@@ -1167,6 +1167,8 @@ def test_app_js_board_collapses_done_column():
     assert kanban.index("S.showDone", loop) < kanban.index("fill(body)", loop) < kanban.index("continue;", loop)
     assert kanban.index("continue;", loop) < kanban.index('fill(col.querySelector(".column-body")')
     assert "innerHTML" not in kanban
+    assert "done-glyph" in kanban and '"»"' in kanban and '"«"' in kanban  # « turned down by CSS while collapsed
+    assert "textContent = S.showDone" not in kanban
     toggle = js[js.index("function toggleDone("):]
     toggle = toggle[:toggle.index("\n}\n")]
     assert 'remember("factory.done"' in toggle and "renderKanban(grouped())" in toggle and ".focus()" in toggle
@@ -1178,6 +1180,16 @@ def test_app_js_board_collapses_done_column():
     phone = css[css.index("@media (max-width: 600px), (max-width: 900px) and (max-height: 500px)"):]
     phone = phone[:phone.index("\n}\n")]
     assert "done-toggle" not in phone  # the phone layout hides .rail-toggle, but not this button
+    assert "button.small { min-width: 44px; }" in phone  # so the narrower collapsed button stays 44px on a phone
+    assert "button.small { padding: 2px 10px; font-size: 12px; }" in css
+    collapsed_toggle = css[css.index(".column.done.collapsed .done-toggle {"):]
+    collapsed_toggle = collapsed_toggle[:collapsed_toggle.index("}") + 1]
+    assert collapsed_toggle == ".column.done.collapsed .done-toggle { padding: 2px 4px; }"  # no width or min-width
+    head = css[css.index(".column.done.collapsed .column-head {"):]
+    head = head[:head.index("}")]
+    assert "flex-direction: column" in head and "align-items: stretch" in head and "padding: 9px 2px" in head
+    assert ".column.done.collapsed .done-glyph { transform: rotate(-90deg); }" in css
+    assert css.count("rotate(-90deg)") == 1  # only the collapsed glyph turns, never the button
     column = css[css.index(".column {"):]
     assert "background: var(--tray)" in column[:column.index("}")]
     assert ".column.done.collapsed { background: transparent; }" in css  # collapsed, the strip draws no panel
