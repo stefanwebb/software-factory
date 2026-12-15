@@ -739,6 +739,10 @@ def test_the_kinds_of_install(tmp_path):
     assert kind_of(tmp_path, **checkout, branch="dev") == "other"
     assert kind_of(tmp_path, **checkout, branch=None) == "other"  # detached
     assert kind_of(tmp_path, **checkout, origin="https://github.com/someone/software-factory.git") == "other"
+    for origin in ("git@github.com:stefanwebb/software-factory.git", "git@github.com:stefanwebb/software-factory"):
+        assert kind_of(tmp_path, **checkout, origin=origin) == "checkout", origin
+    for origin in ("git@github.com:someone/software-factory.git", "git@gitlab.com:stefanwebb/software-factory.git"):
+        assert kind_of(tmp_path, **checkout, origin=origin) == "other", origin
     assert kind_of(tmp_path, **checkout, origin=None) == "other"
     assert kind_of(tmp_path, **checkout, venv=tmp_path / "elsewhere") == "other"  # another environment
     assert kind_of(tmp_path, **checkout, checkout=False) == "other"
@@ -1116,10 +1120,16 @@ def git_install(url: str, commit_id: object = OTHER) -> str:
 def test_a_git_install_says_its_commit(tmp_path):
     rev = revision.detect(git_install("https://github.com/stefanwebb/software-factory"), tmp_path)
     assert rev == revision.Revision(OTHER, None, "stefanwebb/software-factory")
-    for url in ("https://github.com/o/n.git", "ssh://git@github.com/o/n.git/", "https://github.com/o/n/"):
-        assert revision.detect(git_install(url), tmp_path).github == "o/n"
+    for url in ("https://github.com/o/n.git", "ssh://git@github.com/o/n.git/", "https://github.com/o/n/",
+                "git@github.com:o/n.git", "git@github.com:o/n", "git@github.com:o/n/", "git@github.com:o/n.git/"):
+        assert revision.detect(git_install(url), tmp_path).github == "o/n", url
     for url in ("https://gitlab.com/o/n", "file:///src/n", "http://github.com/o/n", "https://github.com/o/n/x",
-                "https://github.com/o", "https://github.com/o/n%20x", None):
+                "https://github.com/o", "https://github.com/o/n%20x", None,
+                "git@gitlab.com:o/n.git", "git@GitHub.com:o/n", "git@github.com.evil.com:o/n", "me@github.com:o/n",
+                "github.com:o/n.git", "@github.com:o/n", "git@github.com:o", "git@github.com:o/n/x",
+                "git@github.com:/o/n", "git@github.com:o//n", "git@github.com:o/.git", "git@github.com:",
+                "git@github.com:o/n x", "git@github.com:o/n\n", " git@github.com:o/n", "git@github.com:o/n%20x",
+                "git@github.com:22/o/n"):
         assert revision.detect(git_install(url), tmp_path) == revision.Revision(OTHER, None, None)
 
 
