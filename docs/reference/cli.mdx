@@ -70,8 +70,10 @@ By default it starts the server as a detached process, returns once the server a
 - A repository whose sandbox isn't set up (`srt` or the agents' login is
   missing) or whose config is broken is not loaded: `serve` says why for each
   one and the page shows it, while the other repositories carry on.
-- Stopping it ([`factory stop`](#factory-stop), or Ctrl+C with `--foreground`) waits at most a few seconds for open
-  pages.
+- Stopping it ([`factory stop`](#factory-stop), **Shut down server…** in the web page's
+  [Settings](/guides/web-ui#settings), or Ctrl+C with `--foreground`) waits at most a few seconds for open pages.
+  `factory stop` and the Settings button also end the menu bar icon; Ctrl+C, a crash or
+  `factory stop --keep-menubar` leave it running.
 - The detached server's output goes to `server.log` in the machine folder (`~/.software-factory/`).
 - Once the server answers (or when one is already running), it starts the menu bar icon unless `--no-menubar` is
   given, and prints `The factory's menu bar icon is running. Quit Factory in its menu stops it and the server.` An icon
@@ -169,6 +171,8 @@ It asks the server holding the machine's lock to shut down, as Ctrl+C does, prin
   status.
 - The icon's own stops (**Quit Factory**, and the restart after an update) pass a hidden `--keep-menubar` flag, so
   they never end the icon.
+- **Shut down server…** in the web page's [Settings](/guides/web-ui#settings) (`POST /api/shutdown`) stops the
+  server the same way, and the server ends the icon itself on its way out, before it frees `server.lock`.
 
 <ParamField path="--yes, -y" type="flag">
   Don't ask when jobs are running; stop anyway.
@@ -210,8 +214,9 @@ GitHub** and, for an approved job, **Merge PR #N…**), the running jobs, the qu
 **Quit Factory**, in both menus, ends the factory. With a server it runs `factory stop --yes --keep-menubar` and then
 quits the icon. When jobs are running it asks first (`Quit the factory?`, with how many and that you can resume
 them later; **Cancel** does nothing). If the server doesn't stop, the icon stays and says why. With no server it only
-quits the icon. A server that crashes, or one run with `--foreground` and ended with Ctrl+C, leaves the icon showing
-`off` with **Start server**.
+quits the icon. A server shut down from the web page's Settings (**Shut down server…**) ends the icon too, as
+`factory stop` does. A server that crashes, or one run with `--foreground` and ended with Ctrl+C, leaves the icon
+showing `off` with **Start server**.
 
 The icon checks GitHub (with `gh`) for a newer commit of the factory: once when it starts and each time it connects
 to a server. It compares the head of `main` of `stefanwebb/software-factory` with the commit the icon started from
