@@ -62,8 +62,27 @@ isn't found, the tab lists the places it looked and offers **Choose the factory 
 choice in the setting, and **Install instructions**. The setting applies to the machine, so a workspace's settings
 can't change it.
 
+## Review a job's changes
+
+On a job's page, the **Changed files** list has a **Review changes** button. In the Factory tab it opens the job's
+changes in VS Code's multi-file diff editor, titled "Changes in" and the job's id, from where the branch left the
+base to its latest commit, as the list shows them. Click a path in the list to open that one file's diff instead.
+Binary files stay in the list as text and aren't shown in the diff.
+
+The diff is read-only, and it is read from the repository's own folder on this machine (the one on the machine's
+list) with `git show`: nothing is fetched and nothing in the repository changes. The extension asks the server
+which commits and files the job changes, and shows only those, whatever the page asks for.
+
+When the diff can't be shown here, a message says why, with **Open on GitHub** to see the pull request's files
+there when the job has one. That happens when the server isn't running, the repository isn't on the machine's
+list or its folder is gone, the job's changes aren't available (its branch was deleted, for example), one of
+its commits isn't in the local repository, or this version of VS Code has no multi-file diff editor.
+
+In a browser, the same button opens the pull request's files on GitHub, and is shown only once the job has a pull
+request.
+
 ## Not yet
 
-The extension doesn't show counts of running jobs or jobs that need you, can't add a repository to the list, and
-has no command to stop the server. Use the board's Settings view or `factory add` for repositories, and
+The extension doesn't show counts of running jobs or jobs that need you, can't add a repository to the list, has
+no command to stop the server, and doesn't send comments from the diff as feedback. Use the board's Settings view or `factory add` for repositories, and
 `factory stop` to stop the server.
