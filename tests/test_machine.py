@@ -12,6 +12,7 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 import zlib
@@ -610,6 +611,243 @@ def test_children_dont_keep_the_servers_lock():
         machine.unlock_server(fd)
 
 
+# ---- serve --background and stop --------------------------------------------------------
+
+
+def _kill(pid: int) -> None:
+    """SIGKILL a process, and its whole group when it leads one."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        if os.getpgid(pid) == pid:
+            os.killpg(pid, signal.SIGKILL)
+        else:
+            os.kill(pid, signal.SIGKILL)
+
+
+def lock_free() -> bool:
+    fd = machine.lock_server()
+    if fd is not None:
+        machine.unlock_server(fd)
+    return fd is not None
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@pytest.fixture
+def spawned(tmp_path, monkeypatch):
+    """Runs the test in a folder outside any repository, so no server it starts lists one, and collects the
+    processes (Popens or pids) the test starts. Afterwards each one's process group is killed, and so is the
+    server the lock file names while it holds this test's lock: one the test started."""
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.resolve().parent))
+    monkeypatch.chdir(tmp_path)
+    started: list = []
+    try:
+        yield started
+    finally:
+        pid = (machine.read_server() or {}).get("pid")
+        if isinstance(pid, int) and pid > 1 and not lock_free():
+            _kill(pid)
+        for p in started:
+            _kill(p if isinstance(p, int) else p.pid)
+            if not isinstance(p, int):
+                p.wait()
+
+
+def start_background(spawned: list, port: int, *extra: str) -> subprocess.Popen:
+    proc = subprocess.Popen([sys.executable, "-m", "software_factory.cli", "serve", "--background", "--port", str(port),
+                             *extra], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            start_new_session=True, env=os.environ.copy())
+    spawned.append(proc)
+    return proc
+
+
+def wait_ping(port: int) -> None:
+    until(lambda: cli.running_server(port) is not None, timeout=30)
+
+
+def server_pid(spawned: list) -> int:
+    pid = machine.read_server()["pid"]
+    spawned.append(pid)
+    return pid
+
+
+def test_background_serve_detaches_and_logs(spawned):
+    port = free_port()
+    proc = start_background(spawned, port)
+    out, err = proc.communicate(timeout=60)
+    assert proc.returncode == 0, err
+    log = machine.log_path()
+    assert out.splitlines()[-4:] == ["The factory server is running in the background:", f"  http://localhost:{port}/",
+                                     f"  log: {log}", "Stop it with `factory stop`."]
+    pid = server_pid(spawned)
+    assert os.getsid(pid) == pid and os.getsid(pid) != os.getsid(0)
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(proc.pid, signal.SIGKILL)  # whatever is left of the starter's group
+    assert cli.running_server(port) and not lock_free()
+    assert "Software factory" in log.read_text()
+
+
+def test_background_serve_failure_prints_log_tail_and_leaves_nothing(spawned):
+    proc = start_background(spawned, free_port(), "--host", "192.0.2.1")  # uvicorn can't bind it
+    out, err = proc.communicate(timeout=60)
+    assert proc.returncode == 1
+    lines = err.splitlines()
+    assert lines[0].startswith("factory: the background server didn't start (it exited with status ")
+    assert lines[0].endswith(f"); the end of {machine.log_path()}:")
+    assert len(lines) > 1 and all(line.startswith("  ") for line in lines[1:])
+    assert "Software factory" in err
+    pid = machine.read_server()["pid"]  # the child got as far as writing its pid
+    assert lock_free() and not alive(pid)
+
+
+def test_background_serve_timeout_ends_its_child(spawned, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "running_server", lambda port: None)
+    monkeypatch.setattr(cli, "BACKGROUND_WAIT", 1.0)
+    monkeypatch.setattr(cli, "SERVE_POLL", 0.05)
+    ended = []
+    end_child = cli._end_child
+    monkeypatch.setattr(cli, "_end_child", lambda proc: ended.append(proc) or spawned.append(proc) or end_child(proc))
+    port = free_port()
+    assert cli.main(["serve", "--background", "--port", str(port)]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith(f"factory: the background server didn't start (it didn't answer on port {port} within "
+                          f"1 seconds); the end of {machine.log_path()}:")
+    [proc] = ended
+    assert proc.returncode is not None
+    with pytest.raises(ProcessLookupError):
+        os.killpg(proc.pid, 0)  # nothing it started is left
+    assert lock_free()
+
+
+def test_background_serve_keeps_previous_log(spawned, capsys):
+    log, previous = machine.log_path(), machine.log_path().with_name("server.log.1")
+    pids = []
+    for _ in range(3):
+        proc = start_background(spawned, free_port())
+        assert proc.communicate(timeout=60) and proc.returncode == 0
+        pids.append(server_pid(spawned))
+        assert cli.main(["stop"]) == 0 and "has stopped" in capsys.readouterr().out
+        assert f"Started server process [{pids[-1]}]" in log.read_text()
+        if len(pids) == 1:
+            assert not previous.exists()
+        else:
+            assert f"Started server process [{pids[-2]}]" in previous.read_text()  # the third replaced the first's
+            assert f"Started server process [{pids[-1]}]" not in previous.read_text()
+
+
+def test_concurrent_background_starts_give_one_server(spawned):
+    port = free_port()
+    procs = [start_background(spawned, port) for _ in range(2)]
+    outs = [p.communicate(timeout=90)[0] for p in procs]
+    assert [p.returncode for p in procs] == [0, 0]
+    assert all(f"  http://localhost:{port}/" in out for out in outs)
+    assert sum("The factory is already running on this machine:" in out for out in outs) == 1
+    pid = server_pid(spawned)
+    assert alive(pid) and not lock_free() and cli.running_server(port)
+    assert machine.log_path().read_text().count("Started server process") == 1
+    assert not machine.log_path().with_name("server.log.1").exists()
+
+
+def test_background_serve_hands_over_to_a_running_server(spawned, monkeypatch, capsys):
+    p, q = 8797, 8799
+    monkeypatch.setattr(cli, "running_server", lambda port: {"app": "software-factory"} if port == p else None)
+    monkeypatch.setattr(cli, "_local", lambda port, path, post=False: {})
+    spawns = []
+    monkeypatch.setattr(cli, "_spawn_background", lambda *a: spawns.append(a))
+    machine.log_path().write_text("the running server's log\n")
+    with hold_lock({"pid": 1, "host": "127.0.0.1", "port": p, "url": f"http://localhost:{p}/"}):
+        assert cli.main(["serve", "--background", "--port", str(q)]) == 0
+    out = capsys.readouterr().out
+    assert f"The factory is already running on this machine:\n  http://localhost:{p}/" in out
+    assert spawns == [] and machine.log_path().read_text() == "the running server's log\n"
+    assert not machine.log_path().with_name("server.log.1").exists()
+
+
+def test_background_serve_refuses_bad_watch_before_starting(spawned, monkeypatch, capsys):
+    spawns = []
+    monkeypatch.setattr(cli, "_spawn_background", lambda *a: spawns.append(a))
+    assert cli.main(["serve", "--background", "--watch", "soon"]) == 1
+    assert "[watch] interval must be" in capsys.readouterr().err
+    assert spawns == [] and not machine.log_path().exists() and machine.read_server() is None
+
+
+def test_stop_ends_a_foreground_server(spawned, capsys):
+    port = free_port()
+    proc = subprocess.Popen([sys.executable, "-m", "software_factory.cli", "serve", "--port", str(port)],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=os.environ.copy())
+    spawned.append(proc)
+    wait_ping(port)
+    threading.Thread(target=proc.wait, daemon=True).start()  # reap it, or its zombie looks alive
+    assert cli.main(["stop"]) == 0
+    assert capsys.readouterr().out.splitlines() == [f"Stopping the factory server (pid {proc.pid})…",
+                                                    "The factory server has stopped."]
+    assert lock_free()
+
+
+def test_stop_ends_a_background_server(spawned, capsys):
+    port = free_port()
+    proc = start_background(spawned, port)
+    assert proc.communicate(timeout=60) and proc.returncode == 0
+    pid = server_pid(spawned)
+    assert cli.main(["stop"]) == 0 and "has stopped" in capsys.readouterr().out
+    assert lock_free() and not alive(pid) and cli.running_server(port) is None
+
+
+@pytest.mark.parametrize("answer, tty, flags, stops", [
+    ("y", True, [], True), ("n", True, [], False), (None, False, ["--yes"], True), (None, False, [], False)])
+def test_stop_asks_when_jobs_are_running(spawned, monkeypatch, capsys, answer, tty, flags, stops):
+    state = {"repos": [{"state": {"jobs": [{"active": True}, {"active": False}]}}, {"state": None}]}
+    monkeypatch.setattr(cli, "_local", lambda port, path, post=False: state if (port, path) == (8797, "/api/state")
+                        else None)
+    monkeypatch.setattr(sys, "stdin", type("Stdin", (), {"isatty": lambda self: tty})())
+    asked = []
+    monkeypatch.setattr("builtins.input", lambda prompt: asked.append(prompt) or answer)
+    with hold_lock({"pid": 1, "port": 8797}) as (proc, _):
+        machine.lock_path().write_text(json.dumps({"pid": proc.pid, "port": 8797}))  # the holder's own pid
+        threading.Thread(target=proc.wait, daemon=True).start()
+        code = cli.main(["stop", *flags])
+        captured = capsys.readouterr()
+        assert "1 job(s) are running; stopping the server cancels their steps, and you can resume them later." \
+            in captured.out
+        assert asked == (["Stop the factory server? [y/N] "] if answer else [])
+        if stops:
+            assert code == 0 and "has stopped" in captured.out and lock_free()
+        else:
+            assert code == 1 and proc.poll() is None and not lock_free()
+            assert ("Not stopped." in captured.out) if tty else captured.err.splitlines() == [
+                "factory: not stopped; run `factory stop --yes` to stop it anyway"]
+
+
+def test_stop_with_nothing_running(spawned, capsys):
+    assert cli.main(["stop"]) == 0
+    assert capsys.readouterr().out == "No factory server is running on this machine.\n"
+
+
+def test_stop_never_signals_a_stale_lock_file(spawned, capsys):
+    sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    spawned.append(sleeper)
+    machine.lock_path().write_text(json.dumps({"pid": sleeper.pid, "host": "127.0.0.1", "port": 1}))
+    assert cli.main(["stop"]) == 0
+    assert "No factory server is running" in capsys.readouterr().out
+    time.sleep(0.2)
+    assert sleeper.poll() is None
+
+
+def test_stop_points_at_a_lockless_server(spawned, machine_home, monkeypatch, capsys):
+    port = free_port()
+    (machine_home / "config.toml").write_text(f"[server]\nport = {port}\n")
+    monkeypatch.setattr(cli, "running_server", lambda p: {"app": "software-factory"} if p == port else None)
+    assert cli.main(["stop"]) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        f"factory: a factory server answers on port {port} but doesn't hold the machine's lock (an older version); "
+        "stop it where it was started"]
+
+
 # ---- the hub ------------------------------------------------------------------------
 
 
@@ -790,7 +1028,7 @@ def test_settings_page_refuses_an_empty_port_before_sending():
     # An empty or non-numeric port is refused on the page, before the change check and the host confirmation.
     message = "Enter a port number from 1 to 65535."
     assert message in body
-    assert body.index(message) < body.index("Nothing changed.") and body.index(message) < body.index("window.confirm(")
+    assert body.index(message) < body.index("Nothing changed.") and body.index(message) < body.index("ask(")
     assert '$("set-port").focus()' in body
 
 
@@ -958,6 +1196,16 @@ def test_the_page_can_be_installed_as_an_app(sandbox):
         assert "The factory isn't running" in offline.text and "<code id=\"cmd\">factory serve</code>" in offline.text
         # Shown from the cache while the server is down, so it must not need anything else from the server.
         assert "<link" not in offline.text and "src=" not in offline.text and "/api/ping" in offline.text
+
+
+def test_only_the_page_and_vscode_may_frame_it(sandbox):
+    app = create_app(sandbox.factory())
+    with TestClient(app, **LOCAL) as client:
+        for path in ("/", "/api/settings", "/static/app.js"):
+            r = client.get(path)
+            assert r.status_code == 200, path
+            assert r.headers["content-security-policy"] == "frame-ancestors 'self' vscode-webview: vscode-file:", path
+            assert "x-frame-options" not in r.headers, path
 
 
 def _png_pixels(data: bytes) -> tuple[int, list[bytes]]:
@@ -1159,3 +1407,65 @@ async def test_the_notification_command_gets_text_only_as_arguments(sandbox, tmp
     assert notify.command("T", "B", "http://x/")[:6] == ["/opt/terminal-notifier", "-title", "T", "-message", "B", "-open"]
     monkeypatch.setattr(notify.sys, "platform", "linux")
     assert notify.command("T", "B", "http://x/") is None
+
+
+# ---- `factory queue-pr`: pull requests made outside the factory, in its merge queue -------------------------
+
+
+def test_queueing_an_outside_pr_needs_the_local_token_even_while_shared(sandbox):
+    n = sandbox.add_outside_pr("hand-made", "hand.txt", "x\n")
+    sandbox.set_ci("pass", ci_pending=10_000)  # it stays in the queue, waiting for its checks
+    app = create_app(sandbox.factory())
+    path = "/api/repos/repo/outside-prs"
+    with TestClient(app, **LOCAL) as client:
+        r = client.post(path, json={"pr": n})  # from this computer, but without the token: refused
+        assert r.status_code == 403 and "factory queue-pr" in r.json()["error"]
+        r = client.post(path, json={"pr": n}, headers={machine.LOCAL_TOKEN_HEADER: "a-guess"})
+        assert r.status_code == 403
+        token = machine.local_token()
+        assert machine.local_token() == token  # made once, then read
+        assert (machine.home() / "local-token").stat().st_mode & 0o777 == 0o600
+        with_token = {machine.LOCAL_TOKEN_HEADER: token}
+        for body in ({}, {"pr": str(n)}, {"pr": True}, {"pr": 0}, [n]):
+            assert client.post(path, json=body, headers=with_token).status_code == 409, body
+        app.state.tailnet_host, app.state.tailnet_locked = None, True  # shared: no request counts as local now
+        r = client.post(path, json={"pr": n}, headers=with_token)
+        assert r.status_code == 200 and r.json()["status"] == "queued" and r.json()["kind"] == "outside"
+        assert client.get(f"{path}/{n}").json()["status"] in ("queued", "merging")
+        assert [e["pr"] for e in client.get("/api/repos/repo/state").json()["outside"]] == [n]
+        r = client.post(f"{path}/{n}/remove", json={})  # the page takes it out, as it can cancel a job
+        assert r.status_code == 200 and r.json()["status"] == "removed"
+        assert client.get(f"{path}/{n}").json()["status"] == "removed"
+        app.state.tailnet_locked = False
+
+
+def test_factory_queue_pr_waits_until_the_pr_merges_or_needs_you(sandbox, monkeypatch, capsys):
+    good = sandbox.add_outside_pr("good", "good.txt", "x\n")
+    clash = sandbox.add_outside_pr("clash", "README.md", "mine\n")
+    sandbox.advance_base("README.md", "theirs\n")
+    sandbox.set_ci("pass")
+    monkeypatch.chdir(sandbox.repo)
+    assert cli.main(["add"]) == 0
+    monkeypatch.setenv("FACTORY_QUEUE_POLL", "0.05")
+    app = create_app(sandbox.factory())
+    with TestClient(app, **LOCAL) as client:
+        def call(port, method, path, body=None, *, token=None):
+            headers = {machine.LOCAL_TOKEN_HEADER: token} if token else {}
+            r = client.request(method, path, headers=headers, json=None if method == "GET" else (body or {}))
+            return r.status_code, r.json()
+
+        monkeypatch.setattr(cli, "_call", call)
+        monkeypatch.setattr(cli, "running_server", lambda port: {"app": "software-factory"})
+        capsys.readouterr()
+        assert cli.main(["queue-pr", str(good), "--wait"]) == 0
+        out = capsys.readouterr().out
+        assert f"PR #{good} is in repo's merge queue" in out and f"Merged PR #{good}." in out
+        assert cli.main(["queue-pr", str(good)]) == 1 and "already merged" in capsys.readouterr().err
+
+        assert cli.main(["queue-pr", str(clash), "--wait"]) == 1
+        assert f"PR #{clash} needs you" in capsys.readouterr().err
+        assert cli.main(["queue-pr", str(clash), "--remove"]) == 0
+        assert f"Took PR #{clash} out" in capsys.readouterr().out
+
+    monkeypatch.setattr(cli, "running_server", lambda port: None)
+    assert cli.main(["queue-pr", str(clash)]) == 2 and "no factory server" in capsys.readouterr().err

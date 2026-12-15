@@ -11,7 +11,8 @@ The base branch's own checks fail (`CI / tests`), and three approved jobs
 start merging once the server is up: the first is held, waiting for the
 base's checks, since its own checks fail only as the base's do; the second
 waits for checks that stay pending for the whole session; the third waits for
-its turn. One job was paused during spec, so it waits before build, and once
+its turn, and so does a pull request made outside the factory (`factory queue-pr`); another, which conflicts
+with the base, waits on you. One job was paused during spec, so it waits before build, and once
 the server is up another starts with a spec-writer that runs all session and
 is asked to pause, so its card says it is pausing after spec.
 Everything lives in a temporary folder (or --dir), and $FACTORY_HOME points
@@ -127,6 +128,13 @@ def merge_on_start(app, sandbox, factory, held: str, job_ids: list[str]) -> None
             pausing = await factory.run_issue(13)
             await spec_running(pausing)
             factory.pause(pausing["id"])
+            # A pull request made outside the factory and queued with `factory queue-pr` that conflicts with the
+            # base: it is taken out of the queue and waits on you.
+            clash = sandbox.add_outside_pr("hand-made-notes", "notes.txt", "mine\n")
+            sandbox.advance_base("notes.txt", "theirs\n")
+            await factory.queue_outside(clash)
+            while factory.outside_status(clash)["status"] != "needs-you":
+                await asyncio.sleep(0.05)
             await factory.merge(held)
             while held not in factory.merge_held and held in factory.tasks:
                 await asyncio.sleep(0.1)
@@ -134,6 +142,8 @@ def merge_on_start(app, sandbox, factory, held: str, job_ids: list[str]) -> None
             sandbox.set_ci(ci_pending=10**9)
             for job_id in sorted(job_ids):
                 await factory.merge(job_id)
+            # And one that waits for its turn behind the jobs.
+            await factory.queue_outside(sandbox.add_outside_pr("docs-typo", "TYPO.md", "fixed\n"))
             yield state
 
     app.router.lifespan_context = lifespan

@@ -1,11 +1,11 @@
 ---
 title: "CLI"
-description: "The factory command: init, serve, status, replay, doctor and token."
+description: "The factory command: init, serve, stop, status, queue-pr, replay, doctor and token."
 icon: "terminal"
 ---
 
 Every command works on the git repository containing the current directory.
-Pass `--repo <path>` to `serve`, `status`, `replay`, `doctor` or `token` to work on
+Pass `--repo <path>` to `serve`, `status`, `queue-pr`, `replay`, `doctor` or `token` to work on
 another one.
 
 ## factory init
@@ -48,7 +48,7 @@ machine: it serves every repository on [the machine's list](#factory-add), and
 you can run it from anywhere.
 
 ```bash
-factory serve [--repo PATH] [--host HOST] [--port N] [--open] [--tailnet] [--watch [SECONDS]]
+factory serve [--repo PATH] [--host HOST] [--port N] [--open] [--tailnet] [--watch [SECONDS]] [--background]
 ```
 
 - Run inside a repository that has a `factory/` folder (or with `--repo`), it
@@ -65,7 +65,10 @@ factory serve [--repo PATH] [--host HOST] [--port N] [--open] [--tailnet] [--wat
 - A repository whose sandbox isn't set up (`srt` or the agents' login is
   missing) or whose config is broken is not loaded: `serve` says why for each
   one and the page shows it, while the other repositories carry on.
-- Stopping it (Ctrl+C) waits at most a few seconds for open pages.
+- Stopping it (Ctrl+C, or [`factory stop`](#factory-stop)) waits at most a few seconds for open pages.
+- `factory serve --background` starts the server as a detached process and returns
+  once the server answers. The server's output goes to `server.log` in the
+  machine folder (`~/.software-factory/`).
 
 It refuses a watch interval that isn't `0` or a whole number of at least 30 seconds.
 
@@ -103,6 +106,43 @@ It refuses a watch interval that isn't `0` or a whole number of at least 30 seco
   The flag overrides each repository's saved toggle state for this run only and isn't saved; the toggle in the page
   still works. Without the flag, each repository starts as its toggle was last left, or, if it was never used, on
   when its `[watch] interval` is above `0`. See [`[watch]`](/reference/configuration#watch).
+</ParamField>
+<ParamField path="--background" type="flag">
+  Start the server as a detached process in its own session, so closing the terminal doesn't stop it. Its output goes
+  to `~/.software-factory/server.log`; each background start begins a new log and keeps the previous one as
+  `server.log.1`. The command waits for the server to answer (up to 30 seconds), prints its address and the log's
+  path, opens the browser with `--open`, and exits. If the server exits first or doesn't answer in time, it stops what
+  it started, prints `the background server didn't start (<reason>)` with the last lines of `server.log`, and exits
+  with status 1. A server already running, or still starting, is handed over to as without the flag, and its log is
+  left alone. Stop a background server with [`factory stop`](#factory-stop).
+</ParamField>
+
+## factory stop
+
+Stop this machine's factory server, whichever terminal or command started it.
+
+```bash
+factory stop [--yes]
+```
+
+It asks the server holding the machine's lock to shut down, as Ctrl+C does, prints
+`Stopping the factory server (pid <pid>)…`, and waits until the server has ended and the lock is free: then it prints
+`The factory server has stopped.`
+
+- When no server is running it prints `No factory server is running on this machine.` and exits with status 0. It
+  never signals a process just because a leftover `server.lock` names it.
+- When jobs are running, it says how many (`<n> job(s) are running; stopping the server cancels their steps, and you
+  can resume them later.`) and asks `Stop the factory server? [y/N]`. If it can't tell whether jobs are running, it
+  says so and asks too. Without a terminal to ask in, it prints
+  ``not stopped; run `factory stop --yes` to stop it anyway`` and exits with status 1.
+- A server from an older version, which doesn't take the lock, answering on the configured port can't be stopped
+  this way: `stop` says so (`… doesn't hold the machine's lock (an older version)`) and exits with status 1.
+- A server that is still starting gets `is still starting; try again in a moment`.
+- If the server hasn't ended after 30 seconds (it gives its running steps up to 15 seconds), `stop` prints
+  `the factory server (pid <pid>) hasn't stopped after 30 seconds` and exits with status 1. It never kills the server.
+
+<ParamField path="--yes, -y" type="flag">
+  Don't ask when jobs are running; stop anyway.
 </ParamField>
 
 ## factory add
@@ -166,6 +206,49 @@ count  jobs  kind        pattern         roles                   example
 2      2     deny-rule   Bash: git push  approver,reviewer-code  {"command": "git push origin HEAD"}
 suggest: Bash: uv run → add "uv run *" to [permissions] builder_bash
 ```
+
+## factory queue-pr
+
+Put a pull request made outside the factory, by you or by a Claude Code session on this computer, in the
+repository's [merge queue](/concepts/pipeline#pull-requests-made-outside-the-factory). It then merges in its
+turn with the factory's own jobs instead of racing them for an up-to-date `main`.
+
+```bash
+factory queue-pr <number> [--wait] [--remove] [--repo PATH]
+```
+
+The repository must be on the machine's list and its server running (`factory serve`). The PR must be open, not
+a draft, from a branch in this repository (not a fork), and target the repository's `base_branch`. A PR that
+belongs to a factory job is refused: press **Merge** on its job instead.
+
+On its turn the factory merges the base into the PR's branch and pushes it, when the branch is behind. It then
+waits for the PR's checks (re-running failed Actions jobs within `[ci] reruns`) and merges with `merge_method`.
+No agent works on the PR. A conflict, failing checks, no checks, a base that keeps moving, or a PR that was
+closed or turned into a draft takes it out of the queue. It then waits on you: the board shows it under
+**Waiting on you**, and a `### Factory: not merged` comment on the PR says why. The queue goes on without it.
+
+Only a program run on this computer by its user can queue a PR. The command sends the machine's local token,
+`~/.software-factory/local-token`, which only you can read and the agents' sandbox can't. That works while the
+page is shared with `factory serve --tailnet`, too.
+
+<ParamField path="--wait" type="flag">
+  Wait, printing where the PR stands, until it is merged (exit 0) or needs you (exit 1, with the reason).
+</ParamField>
+
+<ParamField path="--remove" type="flag">
+  Take the PR out of the merge queue instead, or off the board when it needs you. A turn under way stops.
+</ParamField>
+
+```text
+$ factory queue-pr 190 --wait
+PR #190 is in software-factory's merge queue (number 2 in line to merge).
+PR #190: number 1 in line to merge
+PR #190: merging: bringing in the base branch
+PR #190: merging: waiting for the checks
+Merged PR #190.
+```
+
+Exit status 2 means the command couldn't reach the server, or the repository isn't on the machine's list.
 
 ## factory replay
 
@@ -291,4 +374,5 @@ argument is refused, because it would land in your shell history.
 | `FACTORY_CLAUDE` | The `claude` executable, instead of `[claude] binary`. |
 | `FACTORY_GH` | The `gh` executable. |
 | `FACTORY_SRT` | The `srt` executable, instead of `[sandbox] binary`. |
+| `FACTORY_QUEUE_POLL` | Seconds between looks at a queued PR for `factory queue-pr --wait` (default 5). |
 | `FACTORY_TAILSCALE` | The `tailscale` executable for `factory serve --tailnet`, instead of the one on `PATH` or in the macOS app. |

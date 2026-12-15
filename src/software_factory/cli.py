@@ -1,14 +1,16 @@
-"""`factory` command line: init, serve, status, replay, doctor, token."""
+"""`factory` command line: init, serve (--background), stop, add, remove, repos, status, replay, doctor, token."""
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
 import getpass
 import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -40,6 +42,10 @@ LABELS = {
 }
 SERVE_WAIT = 30.0  # how long a second `factory serve` waits for the lock's holder to answer
 SERVE_POLL = 0.25
+BACKGROUND_WAIT = 30.0  # how long `factory serve --background` waits for its server to answer
+BACKGROUND_KILL_WAIT = 5.0  # how long a background server that didn't start gets to end before SIGKILL
+STOP_WAIT = 30.0  # how long `factory stop` waits; more than the server's own 15 s wait for its steps to end
+LOG_TAIL = 20  # lines of server.log printed when a background start fails
 
 
 def _out(cmd: list[str], cwd: Path) -> str | None:
@@ -241,6 +247,8 @@ def print_shared(name: str, users: tuple[str, ...], flush: bool = False) -> None
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
+    if args.lock_fd is not None:  # started by `serve --background`, which may have run with SIGINT ignored
+        signal.signal(signal.SIGINT, signal.default_int_handler)
     settings = machine.settings()
     users = machine.tailnet_users()  # a bad value stops here, before anything starts
     host = args.host or settings["server"]["host"]
@@ -264,21 +272,172 @@ def cmd_serve(args: argparse.Namespace) -> int:
     remote = host not in ("127.0.0.1", "localhost", "::1")
     url = f"http://{host if remote else 'localhost'}:{port}/"
     # The machine's lock, taken before any repository loads: a second server starting up would mark the
-    # first one's running jobs as interrupted.
-    fd = machine.lock_server()
+    # first one's running jobs as interrupted. A background server's starter took it and passed it on.
+    if args.lock_fd is not None:
+        fd = args.lock_fd
+        os.set_inheritable(fd, False)  # its own children (agents, tailscale) never keep it
+    else:
+        fd = machine.lock_server()
     if fd is None:
         return _wait_for_holder(args)
     try:
-        machine.write_server(fd, {"pid": os.getpid(), "host": host, "port": port, "url": url})
+        if args.background:  # no pid yet: a `factory stop` meanwhile mustn't signal an older server's
+            machine.write_server(fd, {"host": host, "port": port, "url": url})
+        else:
+            machine.write_server(fd, {"pid": os.getpid(), "host": host, "port": port, "url": url})
         if running_server(port):  # a server from before the lock, which doesn't take it
             return _already_running(port, url, args)
         if _port_in_use(host, port):
             print(f"factory: {host}:{port} is already in use by another program; stop it or choose another --port",
                   file=sys.stderr)
             return 1
-        return _serve(args, host, port, url, remote, settings, users)
+        if not args.background:
+            return _serve(args, host, port, url, remote, settings, users)
+        proc = _spawn_background(args, fd)
     finally:
-        machine.unlock_server(fd)
+        machine.unlock_server(fd)  # once the child runs, only it holds the lock
+    return _await_background(proc, args, port, url)
+
+
+def _child_argv(args: argparse.Namespace, fd: int) -> list[str]:
+    """The background server's command line: the flags given here, so its Settings view says what they override."""
+    argv = [sys.executable, "-m", "software_factory.cli", "serve"]
+    if args.repo:
+        argv += ["--repo", str(Path(args.repo).resolve())]
+    if args.host is not None:
+        argv += ["--host", args.host]
+    if args.port is not None:
+        argv += ["--port", str(args.port)]
+    if args.watch is not None:
+        argv.append(f"--watch={args.watch}")
+    if args.tailnet:
+        argv.append("--tailnet")
+    return argv + ["--lock-fd", str(fd)]
+
+
+def _spawn_background(args: argparse.Namespace, fd: int) -> subprocess.Popen:
+    """Start the server in its own session, writing to a new server.log, and hand it the locked descriptor.
+    Called only while holding the lock, so a start that lost the race never moves the running server's log."""
+    log = os.open(machine.rotate_log(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND, 0o600)
+    try:
+        return subprocess.Popen(_child_argv(args, fd), stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                close_fds=True, pass_fds=(fd,), start_new_session=True, cwd=os.getcwd(),
+                                env={**os.environ, "PYTHONUNBUFFERED": "1"})
+    finally:
+        os.close(log)
+
+
+def _await_background(proc: subprocess.Popen, args: argparse.Namespace, port: int, url: str) -> int:
+    log = machine.log_path()
+    deadline = time.monotonic() + BACKGROUND_WAIT
+    while True:
+        if running_server(port):
+            print(f"The factory server is running in the background:\n  {url}\n  log: {log}\n"
+                  "Stop it with `factory stop`.")
+            if args.open:
+                webbrowser.open(url)
+            return 0
+        if (code := proc.poll()) is not None:
+            reason = f"it exited with status {code}"
+            break
+        if time.monotonic() >= deadline:
+            reason = f"it didn't answer on port {port} within {BACKGROUND_WAIT:g} seconds"
+            break
+        time.sleep(SERVE_POLL)
+    _end_child(proc)
+    print(f"factory: the background server didn't start ({reason}); the end of {log}:", file=sys.stderr)
+    try:
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()[-LOG_TAIL:]
+    except OSError:
+        lines = []
+    for line in lines:
+        print(f"  {line}", file=sys.stderr)
+    return 1
+
+
+def _end_child(proc: subprocess.Popen) -> None:
+    """End a background server that didn't start, and whatever it started: its own process group, nothing else."""
+    if proc.poll() is not None:
+        return
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(proc.pid, signal.SIGTERM)
+    try:
+        proc.wait(BACKGROUND_KILL_WAIT)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+
+
+def _lock_free() -> bool:
+    fd = machine.lock_server()
+    if fd is None:
+        return False
+    machine.unlock_server(fd)
+    return True
+
+
+def _running_jobs(port: object) -> int | None:
+    """How many jobs the server on `port` has a step running for; None when it can't tell."""
+    if not isinstance(port, int) or isinstance(port, bool):
+        return None
+    state = _local(port, "/api/state")
+    try:
+        return sum(1 for repo in state["repos"] if repo["state"] is not None
+                   for job in repo["state"]["jobs"] if job["active"] is True)
+    except (TypeError, KeyError):
+        return None
+
+
+def cmd_stop(args: argparse.Namespace) -> int:
+    if _lock_free():  # never signal the pid a stale lock file names
+        port = machine.settings()["server"]["port"]
+        if running_server(port):
+            print(f"factory: a factory server answers on port {port} but doesn't hold the machine's lock "
+                  "(an older version); stop it where it was started", file=sys.stderr)
+            return 1
+        print("No factory server is running on this machine.")
+        return 0
+    info = machine.read_server() or {}
+    pid = info.get("pid")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
+        print(f"factory: the factory server holding {machine.lock_path()} is still starting; try again in a moment",
+              file=sys.stderr)
+        return 1
+    jobs = _running_jobs(info.get("port"))
+    if jobs is None or jobs > 0:
+        print("Couldn't tell whether jobs are running; stopping the server cancels any running steps." if jobs is None
+              else f"{jobs} job(s) are running; stopping the server cancels their steps, and you can resume them later.")
+        if not args.yes:
+            if not sys.stdin.isatty():
+                print("factory: not stopped; run `factory stop --yes` to stop it anyway", file=sys.stderr)
+                return 1
+            try:
+                answer = input("Stop the factory server? [y/N] ")
+            except EOFError:
+                answer = ""
+            if answer.strip().lower() not in ("y", "yes"):
+                print("Not stopped.")
+                return 1
+    print(f"Stopping the factory server (pid {pid})…", flush=True)
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(pid, signal.SIGINT)
+    deadline = time.monotonic() + STOP_WAIT
+    while True:
+        if _lock_free():
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                print("The factory server has stopped.")
+                return 0
+            except PermissionError:
+                pass
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(SERVE_POLL)
+    print(f"factory: the factory server (pid {pid}) hasn't stopped after {STOP_WAIT:g} seconds; "
+          "it may still be finishing its running steps", file=sys.stderr)
+    return 1
 
 
 def _already_running(port: int, url: str, args: argparse.Namespace) -> int:
@@ -432,6 +591,97 @@ def cmd_remove(args: argparse.Namespace) -> int:
     print(f"Removed {repo.name} ({repo.path}) from the list. Its factory/ folder and jobs are untouched.")
     tell_server()
     return 0
+
+
+def _call(port: int, method: str, path: str, body: dict | None = None, *, token: str | None = None) -> tuple[int, dict]:
+    """(status, JSON answer) from the factory server on this machine. Raises OSError when nothing answers."""
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers[machine.LOCAL_TOKEN_HEADER] = token
+    data = None if method == "GET" else json.dumps(body or {}).encode()
+    request = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return response.status, json.loads(response.read())
+    except urllib.error.HTTPError as e:
+        try:
+            answer = json.loads(e.read())
+        except ValueError:
+            answer = {}
+        return e.code, answer if isinstance(answer, dict) else {}
+
+
+def _merge_place(entry: dict) -> str:
+    position = entry.get("merge_position")
+    if position == 0:
+        return "its turn to merge now"
+    if isinstance(position, int):
+        return f"number {position} in line to merge"
+    return entry.get("status", "?")
+
+
+def cmd_queue_pr(args: argparse.Namespace) -> int:
+    """Put a pull request made outside the factory in this repository's merge queue, through the running server."""
+    root = find_repo(Path(args.repo) if args.repo else None)
+    listed = next((r for r in machine.repos() if r.path == root), None)
+    if listed is None:
+        print(f"factory: {root} isn't on this machine's list; run `factory add` there first", file=sys.stderr)
+        return 2
+    info = machine.read_server() or {}  # where the running server says it listens; else the configured port
+    port = info.get("port")
+    if not isinstance(port, int) or isinstance(port, bool):
+        port = machine.settings()["server"]["port"]
+    if not running_server(port):
+        print(f"factory: no factory server is running on port {port}; start it with `factory serve`", file=sys.stderr)
+        return 2
+    n, path = args.number, f"/api/repos/{listed.name}/outside-prs"
+    try:
+        if args.remove:
+            status, answer = _call(port, "POST", f"{path}/{n}/remove")
+        else:
+            status, answer = _call(port, "POST", path, {"pr": n}, token=machine.local_token())
+    except OSError as e:
+        print(f"factory: the server on port {port} didn't answer: {e}", file=sys.stderr)
+        return 2
+    if status != 200:
+        print(f"factory: {answer.get('error') or f'the server answered {status}'}", file=sys.stderr)
+        return 1
+    if args.remove:
+        print(f"Took PR #{n} out of {listed.name}'s merge queue.")
+        return 0
+    print(f"PR #{n} is in {listed.name}'s merge queue ({_merge_place(answer)}).", flush=True)
+    return _wait_outside(port, f"{path}/{n}", n) if args.wait else 0
+
+
+def _wait_outside(port: int, path: str, n: int) -> int:
+    """Follow a queued outside pull request until it merges (0) or leaves the queue another way (1)."""
+    poll = float(os.environ.get("FACTORY_QUEUE_POLL") or 5)
+    said = None
+    while True:
+        try:
+            status, entry = _call(port, "GET", path)
+        except OSError as e:
+            print(f"factory: lost the server on port {port}: {e}", file=sys.stderr)
+            return 2
+        if status != 200:
+            print(f"factory: {entry.get('error') or f'the server answered {status}'}", file=sys.stderr)
+            return 1
+        state = entry.get("status")
+        if state == "merged":
+            print(f"Merged PR #{n}.")
+            return 0
+        if state == "needs-you":
+            print(f"factory: PR #{n} needs you: {entry.get('problem')}", file=sys.stderr)
+            return 1
+        if state == "removed":
+            print(f"factory: PR #{n} was taken out of the merge queue", file=sys.stderr)
+            return 1
+        phase = {"sync": "bringing in the base branch", "checks": "waiting for the checks"}.get(entry.get("merge_phase"))
+        now_saying = f"merging: {phase}" if phase else _merge_place(entry)
+        if now_saying != said:
+            print(f"PR #{n}: {now_saying}", flush=True)
+            said = now_saying
+        time.sleep(poll)
 
 
 def cmd_repos(args: argparse.Namespace) -> int:
@@ -663,7 +913,8 @@ def main(argv: list[str] | None = None) -> int:
                                    "machine's list (see `factory repos`). Run inside a repository that has a "
                                    "factory/ folder, it adds that repository to the list first. If the server is "
                                    "already running it says so and exits. With --tailnet it also shares the UI on "
-                                   "this machine's Tailscale tailnet while it runs.")
+                                   "this machine's Tailscale tailnet while it runs. With --background it runs "
+                                   "detached, logging to server.log, until `factory stop`.")
     p.add_argument("--repo", help="a repository to put on the list before starting")
     p.add_argument("--host", help="default: [server] host in ~/.software-factory/config.toml, or 127.0.0.1")
     p.add_argument("--port", type=int, help="default: [server] port in ~/.software-factory/config.toml, or 8765")
@@ -673,7 +924,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--watch", nargs="?", const="", metavar="SECONDS",
                    help="start every repository with Auto-refresh on, overriding its saved state and [watch] "
                         "interval (bare: its own interval, or 60); 0 starts it off. Not saved")
+    p.add_argument("--background", action="store_true",
+                   help="start the server as a detached process writing to ~/.software-factory/server.log (the "
+                        "previous one kept as server.log.1) and return once it answers; stop it with `factory stop`")
+    p.add_argument("--lock-fd", type=int, help=argparse.SUPPRESS)  # the locked descriptor --background passes on
     p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser("stop", help="stop this machine's factory server",
+                       description="Asks the server holding this machine's lock to shut down, as Ctrl-C does, and "
+                                   "waits until it has. When jobs are running it asks first.")
+    p.add_argument("--yes", "-y", action="store_true", help="don't ask when jobs are running")
+    p.set_defaults(func=cmd_stop)
 
     p = sub.add_parser("add", help="put a repository on the list this machine's server serves")
     p.add_argument("path", nargs="?", help="a path inside the repository (default: the current one)")
@@ -701,6 +962,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("job_id", help="the job to replay, e.g. 004-add-a-feature")
     p.add_argument("--repo", help="repository path (default: the current one)")
     p.set_defaults(func=cmd_replay)
+
+    p = sub.add_parser("queue-pr", help="put a pull request made outside the factory in its merge queue",
+                       description="Asks this machine's running factory server to merge an open pull request made "
+                                   "outside the factory, in its turn with the factory's own. On its turn the factory "
+                                   "brings the branch up to date with the base, waits for its checks and merges it. "
+                                   "No agent fixes it: a conflict or a failing check takes it out of the queue for "
+                                   "you, and the queue goes on. Only a program run on this computer by its user can "
+                                   "do this.")
+    p.add_argument("number", type=int, help="the pull request's number")
+    p.add_argument("--wait", action="store_true",
+                   help="wait until it is merged (exit 0) or needs you (exit 1)")
+    p.add_argument("--remove", action="store_true", help="take it out of the merge queue instead")
+    p.add_argument("--repo", help="the repository (default: the one you are in)")
+    p.set_defaults(func=cmd_queue_pr)
 
     p = sub.add_parser("doctor", help="check the prerequisites")
     p.add_argument("--repo")

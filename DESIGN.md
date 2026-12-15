@@ -343,6 +343,20 @@ wait: the job gets `merge_unordered` and merges without its prerequisites
 holding it back. A feedback round clears both fields. Issues that depend on
 each other in a cycle hold nothing back.
 
+**Pull requests made outside the factory can join the merge queue.** With a
+branch rule that requires PRs to be up to date, a PR merged by hand races the
+factory: every factory merge puts it behind again, and each update costs a run
+of the checks. `factory queue-pr <n>` puts it in the same queue (`pr-<n>` in
+`merge_queue`), so it takes its turn: the base merged into its branch when it
+is behind, its checks waited for, then the merge. It is no job: no stages, no
+slot, no rounds. No merger agent fixes it, since nobody asked the factory to
+change that branch. A conflict or a failing check gives it back to its author
+(Waiting on you, and a comment on the PR) and the queue goes on. Adding one
+merges code no agent reviewed, so only a program run by this computer's user
+may: the request carries a token from a file only that user can read, which the
+agents' sandbox can't, and which works while the page is shared on the tailnet,
+when the server can't tell a local request by its address.
+
 **A merger agent gets approved PRs over the line.** When the branch conflicts
 with the base at the merge step, or the PR's checks fail, the orchestrator
 starts the `merger` role (`[models] merger`) in the job's worktree, with the
@@ -747,6 +761,16 @@ exits. The old check for a factory answering on the port stays, for servers
 from before the lock. The lock's descriptor is close-on-exec, so an agent or
 `tailscale serve` the server started never keeps it; a crash frees it. The file
 is never deleted, so what it says may be stale: readers confirm with the ping.
+`factory serve --background` takes the lock itself, before it starts anything,
+so of two starts at once the loser only hands over as above. While holding it,
+the starter writes a record without a pid, moves `server.log` to `server.log.1`
+(only the lock's holder ever rotates, so a running server's log is never moved),
+and spawns the server in its own session writing to a new `server.log`, passing
+the locked descriptor to it (a hidden `--lock-fd`): flock belongs to the open
+file, so the lock passes to the child without a moment unheld. `factory stop`
+signals only the process that holds the lock, by the pid it wrote, never a pid
+from a file nobody holds; it sends SIGINT, as Ctrl+C would, waits until the
+lock is free and the process gone, and never kills.
 
 **Installable, and only as a window.** A manifest, icons and a service worker
 make the page installable as a desktop app. The service worker does one thing:
@@ -762,6 +786,14 @@ stats and stacks the job view; at 600 (a phone held upright), and at 900 wide an
 controls grow to a 44px tap target and the layout becomes a phone's. Anything wider than the screen (the board's
 columns, tables, the graph and pipeline diagrams) scrolls inside its own container: the document never scrolls
 sideways, so the top bar and the view tabs stay put and a phone never zooms out to fit.
+
+**The editor gets the same page.** VS Code frames the page in an editor tab with `?embed=vscode` in the query;
+navigation changes only the hash, so the mode lasts without storage. Embedded, the page drops the top bar for one
+row of controls, skips the phone rules, notifications and the service worker, and takes the editor's theme colours
+over `postMessage`. That channel is narrow on purpose: the page accepts messages only from its parent with a
+`vscode-webview://` origin, reads them only as checked colours, and posts back (an outside link to open) only to the
+origin of the last message it accepted. The browser and the editor run the same code, so a fix to one is a fix to
+both. Questions are asked in the page rather than with `confirm`, which a webview silently answers "no".
 
 **Someone is told when a job needs them, once.** A job "needs you" when it
 enters `needs-info`, `needs-human` or `approved`, or stops with an error

@@ -244,6 +244,31 @@ class Sandbox:
         sh(clone, "git", "push", "-q", "origin", "HEAD:main")
         return sh(clone, "git", "rev-parse", "HEAD").strip()
 
+    def add_outside_pr(self, branch: str, path: str, text: str, *, base: str = "main", **fields) -> int:
+        """A pull request made outside the factory: `branch`, cut from origin's `base` in a second clone with
+        `path` committed on it, pushed, and opened against `base`. `fields` override the PR's (isDraft, state,
+        cross_repository). Returns its number."""
+        clone = self.repo.parent / "elsewhere"
+        if not clone.exists():
+            sh(self.repo.parent, "git", "clone", "-q", str(self.origin), str(clone))
+            identify(clone)
+        sh(clone, "git", "fetch", "-q", "origin")
+        sh(clone, "git", "checkout", "-q", "-B", branch, f"origin/{base}")
+        (clone / path).parent.mkdir(parents=True, exist_ok=True)
+        (clone / path).write_text(text)
+        sh(clone, "git", "add", path)
+        sh(clone, "git", "commit", "-q", "-m", f"{branch}: {path}")
+        sh(clone, "git", "push", "-q", "-f", "origin", f"HEAD:refs/heads/{branch}")
+        with self.change_gh() as state:
+            number = state.get("next_pr", 100)
+            state["next_pr"] = number + 1
+            state["prs"][str(number)] = {
+                "number": number, "url": f"https://github.com/acme/demo/pull/{number}", "state": "OPEN",
+                "isDraft": False, "head": branch, "base": base, "title": f"Hand-made {branch}", "body": "",
+                "createdAt": self._stamp(state), "comments": [], "reviews": [], "review_comments": [],
+                "author": "someone", **fields}
+        return number
+
     def factory(self, **overrides) -> Factory:
         cfg = config_mod.load(self.repo)
         for k, v in overrides.items():

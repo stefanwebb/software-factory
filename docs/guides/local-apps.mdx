@@ -112,6 +112,7 @@ steps, in order:
 | `screenshot <path>` | Saves a PNG of the viewport. |
 | `dom` | Prints the page's DOM. |
 | `text <selector>` | Waits for the element and prints its text. |
+| `eval <expression>` | Runs the JavaScript expression once in the page and prints its result: strings as-is, other values as JSON. It doesn't wait, so put a `wait` step first if the page renders later. The step fails if the expression throws. |
 
 `--wait` is how long each waiting step waits, in seconds (default 10, at most
 60); `--window-size` sets the viewport (default 1280,900). `run` exits 0

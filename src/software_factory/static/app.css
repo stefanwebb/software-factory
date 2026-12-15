@@ -221,7 +221,7 @@ body[data-view="job"] .view-toggle, body[data-view="blank"] .view-toggle { displ
 }
 .view-toggle a:hover { color: var(--text); }
 .view-toggle a[aria-current="page"] { color: var(--text); border-bottom-color: var(--accent); }
-.top-actions a.ghost {
+.top-actions a.ghost, .embedded .subbar a.ghost {
   font-weight: 550;
   border: 1px solid var(--border);
   color: var(--text);
@@ -230,8 +230,31 @@ body[data-view="job"] .view-toggle, body[data-view="blank"] .view-toggle { displ
   text-decoration: none;
   white-space: nowrap;
 }
-.top-actions a.ghost:hover { border-color: var(--accent); }
-.top-actions a#settings-link { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; }
+.top-actions a.ghost:hover, .embedded .subbar a.ghost:hover { border-color: var(--accent); }
+.top-actions a#settings-link, .embedded .subbar a#settings-link { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; }
+
+/* embedded in a VS Code tab (?embed=vscode): no top bar; its base pill, Auto-refresh and Settings join the row of
+   tabs (app.js moves them), which wraps rather than scroll the page sideways */
+.embedded .topbar { display: none; }
+.embedded .subbar { flex-wrap: wrap; row-gap: 4px; }
+.embedded .subbar .base-checks { flex: 0 1 auto; }
+.embedded .view-toggle { flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }  /* narrower than its tabs */
+.embedded .subbar #auto-refresh { margin-left: auto; }
+.embedded .subbar #settings-link { margin-left: -8px; }  /* the subbar's 16px gap, halved like .top-actions' */
+
+/* a question asked in the page (ask() in app.js), instead of the browser's confirm */
+dialog.ask {
+  max-width: min(460px, calc(100vw - 32px));
+  padding: 18px 20px 16px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-lift);
+}
+dialog.ask::backdrop { background: rgb(0 0 0 / .35); }
+dialog.ask p { margin: 0 0 16px; overflow-wrap: anywhere; }
+dialog.ask .buttons { display: flex; justify-content: flex-end; gap: 8px; }
 
 /* ---- feedback: a list of report sections, Denials first ---- */
 .feedback { overflow-x: hidden; overflow-y: auto; }
@@ -491,6 +514,9 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
 .card.issue.blocked { border-left: 3px solid var(--warn); }
 .card.issue.blocked .why { margin: 0 0 4px; padding: 6px 9px; border-radius: 7px; font-size: 12.5px; background: var(--warn-bg); color: var(--warn); }
 .card.finished .title { font-weight: 500; }
+.card.outside { cursor: default; }
+.card.outside:hover { transform: none; box-shadow: var(--shadow); }
+.card.outside .actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .card.suggestion { cursor: default; }
 .card.suggestion:hover { transform: none; box-shadow: var(--shadow); }
 .card.suggestion .source, .handled .source { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
@@ -724,54 +750,55 @@ table.usage tfoot td { font-weight: 650; border-bottom: none; }
   #install { display: none; }
 }
 /* ---- a phone, held upright (600 wide and under) or turned sideways (900 wide and 500 tall and under): fingers,
-   not a mouse. Every control is at least 44px to tap, and text fields don't make Safari zoom in on focus ---- */
+   not a mouse. Every control is at least 44px to tap, and text fields don't make Safari zoom in on focus. Not in a
+   VS Code tab (.embedded), however narrow: :where() keeps each selector's specificity as it was ---- */
 @media (max-width: 600px), (max-width: 900px) and (max-height: 500px) {
-  button.icon { width: 44px; height: 44px; }
-  .card.suggestion .actions button.icon { width: 44px; height: 44px; }
-  .brand { min-width: 44px; min-height: 44px; justify-content: center; }
-  .top-actions a.ghost { display: inline-flex; align-items: center; min-height: 44px; }
-  .top-actions a#settings-link { width: 44px; height: 44px; }
+  :where(:root:not(.embedded)) button.icon { width: 44px; height: 44px; }
+  :where(:root:not(.embedded)) .card.suggestion .actions button.icon { width: 44px; height: 44px; }
+  :where(:root:not(.embedded)) .brand { min-width: 44px; min-height: 44px; justify-content: center; }
+  :where(:root:not(.embedded)) .top-actions a.ghost { display: inline-flex; align-items: center; min-height: 44px; }
+  :where(:root:not(.embedded)) .top-actions a#settings-link { width: 44px; height: 44px; }
   /* the base pill shortened to "main failing"; its tooltip still lists the checks */
-  .base-pill .long { display: none; }
-  .base-pill .short { display: inline; }
-  a.base-pill { min-height: 44px; }
-  button:not(.pill), .repo-tab, .view-toggle a, .run, .settings label, .console-bar label, .board .back { min-height: 44px; }
-  button.small { min-width: 44px; }
+  :where(:root:not(.embedded)) .base-pill .long { display: none; }
+  :where(:root:not(.embedded)) .base-pill .short { display: inline; }
+  :where(:root:not(.embedded)) a.base-pill { min-height: 44px; }
+  :where(:root:not(.embedded)) button:not(.pill), :where(:root:not(.embedded)) .repo-tab, :where(:root:not(.embedded)) .view-toggle a, :where(:root:not(.embedded)) .run, :where(:root:not(.embedded)) .settings label, :where(:root:not(.embedded)) .console-bar label, :where(:root:not(.embedded)) .board .back { min-height: 44px; }
+  :where(:root:not(.embedded)) button.small { min-width: 44px; }
   /* links on a line of their own: a taller hit area, the line itself as high as before */
-  .detail-head .links a, .card .pr, .card.suggestion .source { padding-block: 15px; margin-block: -15px; }
-  .card.suggestion details.body summary, .handled summary { padding-block: 13px; }
-  .card .drag-handle, .card .move { padding: 0; }
-  .board .back { display: inline-flex; align-items: center; }
-  .card .blockers button.pill { min-height: 44px; padding: 0 12px; }
+  :where(:root:not(.embedded)) .detail-head .links a, :where(:root:not(.embedded)) .card .pr, :where(:root:not(.embedded)) .card.suggestion .source { padding-block: 15px; margin-block: -15px; }
+  :where(:root:not(.embedded)) .card.suggestion details.body summary, :where(:root:not(.embedded)) .handled summary { padding-block: 13px; }
+  :where(:root:not(.embedded)) .card .drag-handle, :where(:root:not(.embedded)) .card .move { padding: 0; }
+  :where(:root:not(.embedded)) .board .back { display: inline-flex; align-items: center; }
+  :where(:root:not(.embedded)) .card .blockers button.pill { min-height: 44px; padding: 0 12px; }
   /* a Queue card's top line is full of 44px buttons: the author gets a row of its own below them */
-  .card .line1.reorder { flex-wrap: wrap; row-gap: 0; }
-  .card .line1.reorder .by { order: 1; flex-basis: 100%; }
+  :where(:root:not(.embedded)) .card .line1.reorder { flex-wrap: wrap; row-gap: 0; }
+  :where(:root:not(.embedded)) .card .line1.reorder .by { order: 1; flex-basis: 100%; }
   /* renderGraph sizes a node for these (TOUCH_LINE_EXTRA, TOUCH_CHIP_H) */
-  .gnode .line1 { height: 44px; }
-  .gnode .blockers .pill { height: 44px; line-height: 44px; padding: 0 12px; }
-  input, textarea, select, .settings input[type="text"], .settings input[type="number"] { font-size: 16px; }
-  .settings input[type="text"], .settings input[type="number"] { min-height: 44px; }
-  .graph .edge .hit, .pedge .hit { stroke-width: 24px; }
+  :where(:root:not(.embedded)) .gnode .line1 { height: 44px; }
+  :where(:root:not(.embedded)) .gnode .blockers .pill { height: 44px; line-height: 44px; padding: 0 12px; }
+  :where(:root:not(.embedded)) input, :where(:root:not(.embedded)) textarea, :where(:root:not(.embedded)) select, :where(:root:not(.embedded)) .settings input[type="text"], :where(:root:not(.embedded)) .settings input[type="number"] { font-size: 16px; }
+  :where(:root:not(.embedded)) .settings input[type="text"], :where(:root:not(.embedded)) .settings input[type="number"] { min-height: 44px; }
+  :where(:root:not(.embedded)) .graph .edge .hit, :where(:root:not(.embedded)) .pedge .hit { stroke-width: 24px; }
 
   /* the job page: no card list, just the way back; the runs in a strip above a full-width console */
-  .layout, .layout.rail-collapsed { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
-  .board, .layout.rail-collapsed .board {
+  :where(:root:not(.embedded)) .layout, :where(:root:not(.embedded)) .layout.rail-collapsed { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  :where(:root:not(.embedded)) .board, :where(:root:not(.embedded)) .layout.rail-collapsed .board {
     max-height: none;
     overflow: visible;
     padding: 0 calc(12px + var(--safe-r)) 0 calc(12px + var(--safe-l));
     border-right: none;
     border-bottom: 1px solid var(--border);
   }
-  .board #rail-groups, .rail-toggle { display: none; }
-  .rail-head, .layout.rail-collapsed .rail-head { flex-direction: row; margin-bottom: 0; }
+  :where(:root:not(.embedded)) .board #rail-groups, :where(:root:not(.embedded)) .rail-toggle { display: none; }
+  :where(:root:not(.embedded)) .rail-head, :where(:root:not(.embedded)) .layout.rail-collapsed .rail-head { flex-direction: row; margin-bottom: 0; }
   /* too short for the head and a console side by side: the page scrolls, the tabs stick to its top, and below them
      the tab's body is one screen tall */
-  .detail { overflow-y: auto; }
-  .detail-head { max-height: none; padding: 12px calc(14px + var(--safe-r)) 10px calc(14px + var(--safe-l)); }
-  .tabs { position: sticky; top: 0; z-index: 1; flex: none; overflow-x: auto; padding: 0 calc(10px + var(--safe-r)) 0 calc(10px + var(--safe-l)); }
-  .tab { flex: none; }
-  .tab-body { flex: none; flex-direction: column; height: calc(100% - 45px); }
-  .runs {
+  :where(:root:not(.embedded)) .detail { overflow-y: auto; }
+  :where(:root:not(.embedded)) .detail-head { max-height: none; padding: 12px calc(14px + var(--safe-r)) 10px calc(14px + var(--safe-l)); }
+  :where(:root:not(.embedded)) .tabs { position: sticky; top: 0; z-index: 1; flex: none; overflow-x: auto; padding: 0 calc(10px + var(--safe-r)) 0 calc(10px + var(--safe-l)); }
+  :where(:root:not(.embedded)) .tab { flex: none; }
+  :where(:root:not(.embedded)) .tab-body { flex: none; flex-direction: column; height: calc(100% - 45px); }
+  :where(:root:not(.embedded)) .runs {
     display: flex;
     flex: none;
     gap: 4px;
@@ -782,19 +809,19 @@ table.usage tfoot td { font-weight: 650; border-bottom: none; }
     border-right: none;
     border-bottom: 1px solid var(--border);
   }
-  .run { flex: none; max-width: 75vw; margin-bottom: 0; }
-  .round-sep { flex: none; align-self: center; margin: 0 4px; white-space: nowrap; }
-  .console-wrap { min-height: 0; }
-  .console-bar { padding: 0 calc(14px + var(--safe-r)) 0 calc(14px + var(--safe-l)); }
-  .console { padding-left: calc(14px + var(--safe-l)); }
-  .files { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
-  .file-list { max-height: 30vh; max-height: 30dvh; }
+  :where(:root:not(.embedded)) .run { flex: none; max-width: 75vw; margin-bottom: 0; }
+  :where(:root:not(.embedded)) .round-sep { flex: none; align-self: center; margin: 0 4px; white-space: nowrap; }
+  :where(:root:not(.embedded)) .console-wrap { min-height: 0; }
+  :where(:root:not(.embedded)) .console-bar { padding: 0 calc(14px + var(--safe-r)) 0 calc(14px + var(--safe-l)); }
+  :where(:root:not(.embedded)) .console { padding-left: calc(14px + var(--safe-l)); }
+  :where(:root:not(.embedded)) .files { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  :where(:root:not(.embedded)) .file-list { max-height: 30vh; max-height: 30dvh; }
 }
 /* ---- a phone held upright ---- */
 @media (max-width: 600px) {
   /* the top bar on one row: the logo and icons */
-  .topbar { flex-wrap: nowrap; gap: 4px; padding: calc(6px + var(--safe-t)) calc(10px + var(--safe-r)) 6px calc(10px + var(--safe-l)); }
-  .brand h1 {  /* still named for screen readers, like .visually-hidden */
+  :where(:root:not(.embedded)) .topbar { flex-wrap: nowrap; gap: 4px; padding: calc(6px + var(--safe-t)) calc(10px + var(--safe-r)) 6px calc(10px + var(--safe-l)); }
+  :where(:root:not(.embedded)) .brand h1 {  /* still named for screen readers, like .visually-hidden */
     position: absolute;
     width: 1px;
     height: 1px;
@@ -805,39 +832,39 @@ table.usage tfoot td { font-weight: 650; border-bottom: none; }
     white-space: nowrap;
     border: 0;
   }
-  .top-actions { flex: none; flex-wrap: nowrap; gap: 4px; }
+  :where(:root:not(.embedded)) .top-actions { flex: none; flex-wrap: nowrap; gap: 4px; }
   /* the base pill shrinks before the icons do */
-  .base-checks { flex: 0 1 auto; }
-  .conn { margin: 0; padding: 0 4px; }
-  .conn::after, .conn.live::after { content: none; }
+  :where(:root:not(.embedded)) .base-checks { flex: 0 1 auto; }
+  :where(:root:not(.embedded)) .conn { margin: 0; padding: 0 4px; }
+  :where(:root:not(.embedded)) .conn::after, :where(:root:not(.embedded)) .conn.live::after { content: none; }
 
   /* the repositories on one row and the views on the next, each scrolling sideways */
-  .subbar { flex-wrap: wrap; gap: 4px 8px; padding: 0 calc(12px + var(--safe-r)) 0 calc(12px + var(--safe-l)); }
-  .repos { flex: 1 0 100%; }
-  .view-toggle { flex: 1; min-width: 0; margin: 0; overflow-x: auto; scrollbar-width: none; }
-  .view-toggle a { flex: none; padding: 0 10px; }
+  :where(:root:not(.embedded)) .subbar { flex-wrap: wrap; gap: 4px 8px; padding: 0 calc(12px + var(--safe-r)) 0 calc(12px + var(--safe-l)); }
+  :where(:root:not(.embedded)) .repos { flex: 1 0 100%; }
+  :where(:root:not(.embedded)) .view-toggle { flex: 1; min-width: 0; margin: 0; overflow-x: auto; scrollbar-width: none; }
+  :where(:root:not(.embedded)) .view-toggle a { flex: none; padding: 0 10px; }
 
   /* the board: one column at a time, the next one peeking in */
-  .kanban, .kanban.no-done {
+  :where(:root:not(.embedded)) .kanban, :where(:root:not(.embedded)) .kanban.no-done {
     grid-auto-columns: calc(100% - 24px);
     gap: 10px;
     padding: 12px calc(12px + var(--safe-r)) calc(12px + var(--safe-b)) calc(12px + var(--safe-l));
     scroll-snap-type: x mandatory;
   }
-  .kanban.no-done { grid-template-columns: repeat(5, calc(100% - 24px)) auto; }
-  .column { scroll-snap-align: center; }
-  .column.done.collapsed { scroll-snap-align: none; }
+  :where(:root:not(.embedded)) .kanban.no-done { grid-template-columns: repeat(5, calc(100% - 24px)) auto; }
+  :where(:root:not(.embedded)) .column { scroll-snap-align: center; }
+  :where(:root:not(.embedded)) .column.done.collapsed { scroll-snap-align: none; }
 
-  .pane { padding: 12px calc(12px + var(--safe-r)) calc(16px + var(--safe-b)) calc(12px + var(--safe-l)); }
-  .table-wrap td:first-child, .table-wrap th:first-child { min-width: 8em; white-space: normal; }
-  .settings form { flex-direction: column; align-items: stretch; }
-  .settings .grid { grid-template-columns: 1fr; }
-  .settings input.path { min-width: 0; width: 100%; }
-  .repo-row { flex-wrap: wrap; }
-  .graph, .pipeline { padding: 12px calc(12px + var(--safe-r)) calc(12px + var(--safe-b)) calc(12px + var(--safe-l)); }
+  :where(:root:not(.embedded)) .pane { padding: 12px calc(12px + var(--safe-r)) calc(16px + var(--safe-b)) calc(12px + var(--safe-l)); }
+  :where(:root:not(.embedded)) .table-wrap td:first-child, :where(:root:not(.embedded)) .table-wrap th:first-child { min-width: 8em; white-space: normal; }
+  :where(:root:not(.embedded)) .settings form { flex-direction: column; align-items: stretch; }
+  :where(:root:not(.embedded)) .settings .grid { grid-template-columns: 1fr; }
+  :where(:root:not(.embedded)) .settings input.path { min-width: 0; width: 100%; }
+  :where(:root:not(.embedded)) .repo-row { flex-wrap: wrap; }
+  :where(:root:not(.embedded)) .graph, :where(:root:not(.embedded)) .pipeline { padding: 12px calc(12px + var(--safe-r)) calc(12px + var(--safe-b)) calc(12px + var(--safe-l)); }
 
-  .toasts { left: calc(12px + var(--safe-l)); right: calc(12px + var(--safe-r)); bottom: calc(12px + var(--safe-b)); }
-  .toast { max-width: none; }
+  :where(:root:not(.embedded)) .toasts { left: calc(12px + var(--safe-l)); right: calc(12px + var(--safe-r)); bottom: calc(12px + var(--safe-b)); }
+  :where(:root:not(.embedded)) .toast { max-width: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }

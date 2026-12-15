@@ -10,7 +10,12 @@ repository on a list kept in the machine's factory folder, ~/.software-factory/ 
     oauth-token   the agents' Claude login token (see sandbox.py)
     server.lock   held with an OS lock by the running `factory serve` (lock_server), and says where it is:
                   {"pid", "host", "port", "url"}. Never deleted, so after a crash what it says is stale:
-                  a reader must confirm with /api/ping
+                  a reader must confirm with /api/ping; `factory stop` only signals the pid while the lock is held
+    server.log    the output of a server started with `factory serve --background`; each background start
+                  begins a new one (rotate_log)
+    server.log.1  the previous background start's log
+    local-token   proof that a request to the server comes from a program run by this computer's user: `factory
+                  queue-pr` sends it, and the server compares it (local_token). Sandboxed agents can't read it.
 
 Each repository keeps its own factory/config.toml and its jobs; nothing about
 a repository is stored here except where it is.
@@ -24,6 +29,7 @@ import json
 import math
 import os
 import re
+import secrets
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -221,6 +227,56 @@ def read_server() -> dict | None:
 
 def unlock_server(fd: int) -> None:
     os.close(fd)
+
+
+LOG = "server.log"
+
+
+def log_path() -> Path:
+    return home() / LOG
+
+
+def rotate_log() -> Path:
+    """Move the last background server's log to server.log.1 (replacing an older one); the log's path.
+    Only the holder of the server lock calls this, so a running server's log is never moved."""
+    folder = home()
+    folder.mkdir(parents=True, exist_ok=True)
+    folder.chmod(0o700)
+    path = log_path()
+    if path.exists():
+        os.replace(path, folder / f"{LOG}.1")
+    return path
+
+
+LOCAL_TOKEN_HEADER = "X-Factory-Local-Token"  # how `factory queue-pr` sends local_token() to the server
+
+
+def local_token() -> str:
+    """The machine's local token, made on first use: a random secret in a file only this user can read. Whoever
+    can read it can run programs as this user here, so it is how a request proves it comes from this computer
+    even while the page is shared on the tailnet, when the server can't tell by the request's address."""
+    path = home() / "local-token"
+    try:
+        token = path.read_text().strip()
+    except FileNotFoundError:
+        token = ""
+    if token:
+        return token
+    folder = home()
+    folder.mkdir(parents=True, exist_ok=True)
+    folder.chmod(0o700)
+    token = secrets.token_urlsafe(32)
+    tmp = folder / f".local-token.{os.getpid()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(token + "\n")
+    try:
+        os.link(tmp, path)  # never replaces a token another process wrote first
+    except FileExistsError:
+        token = path.read_text().strip()
+    finally:
+        tmp.unlink(missing_ok=True)
+    return token
 
 
 def _write(listed: list[Repo]) -> None:

@@ -148,6 +148,9 @@ async function act(button, fn) {
   // Icon buttons keep their SVGs and show they're busy; text buttons show "…" instead of their label.
   const icon = button.classList.contains("icon");
   const label = button.textContent;
+  // disabling the button drops keyboard focus: note whether it had it, and its key for finding a rebuilt twin
+  const hadFocus = document.activeElement === button;
+  const focusKey = button.getAttribute("data-focus");
   button.disabled = true;
   if (icon) {
     button.classList.add("busy");
@@ -167,7 +170,136 @@ async function act(button, fn) {
     } else {
       button.textContent = label;
     }
+    // put focus back only if it was lost, on the button or, when it was rebuilt, on its first enabled twin
+    const lost = !document.activeElement || document.activeElement === document.body;
+    if (hadFocus && lost) {
+      const target = button.isConnected ? button
+        : focusKey ? [...document.querySelectorAll(`[data-focus="${focusKey}"]`)].find((el) => !el.disabled) : null;
+      if (target) target.focus({ preventScroll: true });
+    }
   }
+}
+
+// A question asked in the page: resolves true for OK, false for Cancel, Escape or any other close. Not the
+// browser's own confirm, which a VS Code tab silently answers "no". Focus starts on Cancel, so a stray Enter
+// doesn't go ahead, and goes back to `opener` (or, when that was rebuilt, its twin by data-focus) afterwards.
+function ask(text, opener, { ok = "OK" } = {}) {
+  if (document.querySelector("dialog.ask[open]")) return Promise.resolve(false);  // one question at a time
+  return new Promise((resolve) => {
+    let answer = false;
+    const dialog = h("dialog", {
+        class: "ask",
+        onclose: () => {
+          dialog.remove();
+          const key = opener && opener.getAttribute("data-focus");
+          const target = opener && opener.isConnected ? opener : key ? document.querySelector(`[data-focus="${key}"]`) : null;
+          if (target) target.focus({ preventScroll: true });
+          resolve(answer);
+        },
+      },
+      h("p", {}, text),
+      h("div", { class: "buttons" },
+        h("button", { type: "button", autofocus: true, onclick: () => dialog.close() }, "Cancel"),
+        h("button", { type: "button", class: "primary", onclick: () => { answer = true; dialog.close(); } }, ok)));
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
+
+// ---- embedded in VS Code --------------------------------------------------------
+
+// `?embed=vscode`: the page framed in a VS Code editor tab. Every link and redirect changes only the hash, so the
+// query, and with it the mode, lasts as long as the page and across reloads.
+function embedMode(search) {
+  return new URLSearchParams(search).get("embed") === "vscode";
+}
+const EMBED = embedMode(location.search);
+if (EMBED) document.documentElement.classList.add("embedded");
+
+// A colour from the editor's theme, used only as a CSS custom property's value: hex, rgb() or hsl(), nothing else.
+function isColor(v) {
+  return typeof v === "string" && v.length <= 64
+    && /^(?:#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|(?:rgba?|hsla?)\([\d.,%/+\-\s]+\))$/.test(v)
+    && (!globalThis.CSS?.supports || CSS.supports("color", v));
+}
+
+// The page's surface and text tokens, each from the first VS Code theme colour in its list that is set. The stage
+// and verdict colours, --accent-ink and the console keep the page's own, for the editor's light or dark kind.
+const THEME_MAP = {
+  "--bg": ["editor.background"],
+  "--tray": ["sideBar.background", "editor.background"],
+  "--panel": ["editorWidget.background", "editor.background"],
+  "--panel-2": ["sideBarSectionHeader.background", "sideBar.background"],
+  "--border": ["contrastBorder", "panel.border", "widget.border"],
+  "--text": ["foreground", "editor.foreground"],
+  "--muted": ["descriptionForeground"],
+  "--accent": ["textLink.foreground", "focusBorder"],
+  "--accent-soft": ["list.inactiveSelectionBackground"],
+};
+
+// A theme message's { scheme, tokens } for the page, or null when its kind or colours aren't what the protocol says.
+function themeTokens(kind, colors) {
+  if (!["light", "dark", "high-contrast", "high-contrast-light"].includes(kind)) return null;
+  if (colors === undefined) colors = {};
+  if (Object.prototype.toString.call(colors) !== "[object Object]") return null;
+  const tokens = {};
+  for (const [token, ids] of Object.entries(THEME_MAP)) {
+    const id = ids.find((i) => Object.hasOwn(colors, i) && isColor(colors[i]));
+    if (id) tokens[token] = colors[id];
+  }
+  return { scheme: kind === "light" || kind === "high-contrast-light" ? "light" : "dark", tokens };
+}
+
+// A new theme replaces the last one whole; the tokens it leaves out follow `scheme` through their light-dark().
+function applyTheme({ scheme, tokens: values }) {
+  const style = document.documentElement.style;
+  style.colorScheme = scheme;
+  for (const token of Object.keys(THEME_MAP)) style.removeProperty(token);
+  for (const [token, value] of Object.entries(values)) style.setProperty(token, value);
+}
+
+// The messages between the page and the VS Code webview that frames it (only when embedded). No version: a message
+// with any other type, or that isn't an object, is ignored.
+//   in  (parent → page): { type: "theme", kind: "light" | "dark" | "high-contrast" | "high-contrast-light",
+//                          colors?: { "<vscode colour id>": "<css colour>", … } }
+//       the editor's theme; invalid when themeTokens(kind, colors) is null
+//   out (page → parent): { type: "open", url: "https://…" }
+//       open this address outside the page (an outside link was clicked)
+// Only a vscode-webview:// parent is listened to, and the page posts only to the origin of the last message it
+// accepted, never to "*" and never before one: it can't read its parent's origin otherwise.
+function acceptMessage(event, parent, self) {
+  if (parent === self || event.source !== parent) return null;
+  const origin = event.origin;
+  if (typeof origin !== "string" || !origin.startsWith("vscode-webview://")
+      || origin.length <= "vscode-webview://".length) return null;
+  const data = event.data;
+  if (Object.prototype.toString.call(data) !== "[object Object]") return null;
+  if (data.type === "theme" && themeTokens(data.kind, data.colors)) return data;
+  return null;
+}
+
+let parentOrigin = null;  // the origin of the last message accepted from the parent: an accepted parent once set
+
+function postToParent(msg) {
+  if (parentOrigin) window.parent.postMessage(msg, parentOrigin);
+}
+
+// An absolute https: address on another site, for the editor to open; null for anything else.
+function externalUrl(href, pageOrigin) {
+  let url;
+  try {
+    url = new URL(href, pageOrigin);
+  } catch {
+    return null;
+  }
+  return url.origin !== pageOrigin && url.protocol === "https:" ? url.href : null;
+}
+
+// Open an address in a new tab, or, embedded with a parent that has spoken, ask the editor to open it.
+function openExternal(url) {
+  const outside = EMBED && parentOrigin ? externalUrl(url, location.origin) : null;
+  if (outside) postToParent({ type: "open", url: outside });
+  else window.open(url, "_blank", "noopener");
 }
 
 function stagePill(job) {
@@ -194,7 +326,9 @@ function verdictPill(name, verdict) {
 const repoPath = (path, name = S.repo) => `/api/repos/${encodeURIComponent(name)}${path}`;
 const here = (rest = "", name = S.repo) => `#/r/${encodeURIComponent(name || "")}${rest}`;
 const NO_DEPS = { edges: [], cycles: [] };
-const waitingIn = (r) => Object.values(r.jobs).filter((job) => bucket(job) === "waiting").length;
+// What waits on you in a repository: its jobs in Waiting on you, and the outside pull requests the queue gave back.
+const waitingIn = (r) => Object.values(r.jobs).filter((job) => bucket(job) === "waiting").length
+  + ((r.state && r.state.outside) || []).filter((pr) => pr.status === "needs-you").length;
 
 function showRepo(name) {
   if (S.repo !== name) {
@@ -220,7 +354,7 @@ function showRepo(name) {
 function renderRepos() {
   const selected = S.view === "settings" ? null : S.repo;  // Settings is the machine's: no repository tab is the current page
   let total = 0;
-  $("subbar").hidden = !S.order.length;
+  $("subbar").hidden = !EMBED && !S.order.length;  // embedded, it holds Settings: always shown
   fill($("repos"), S.order.map((name) => {
     const r = S.repos[name];
     const n = waitingIn(r);
@@ -293,7 +427,7 @@ function needsYou(job) {
   return { "needs-info": "Intake has a question for the author", "needs-human": "Needs your decision" }[job.stage] || null;
 }
 
-const canNotify = () => "Notification" in window;
+const canNotify = () => !EMBED && "Notification" in window;
 const notifying = () => canNotify() && Notification.permission === "granted" && recall("factory.notify") !== "off";
 
 // Called for every change to a job, in any repository: say so when it has just started to need a person.
@@ -408,6 +542,8 @@ function grouped() {
     out[bucket(job)].push(job);
     for (const f of job.follow_ups || []) out[f.status === "open" ? "suggested" : "handled"].push({ job, f });
   }
+  // Pull requests made outside the factory and queued with `factory queue-pr`: in line in Merging, or waiting on you.
+  for (const pr of (S.state && S.state.outside) || []) out[pr.status === "needs-you" ? "waiting" : "merging"].push(pr);
   out.merging.sort(mergeOrder);
   out.done.sort((a, b) => (b.ended || "").localeCompare(a.ended || ""));
   const newest = (a, b) => (b.f.at || "").localeCompare(a.f.at || "") || a.job.id.localeCompare(b.job.id)
@@ -465,7 +601,7 @@ function callToAction(job) {
   return null;
 }
 
-// The pause control a job's card offers: the same rules as the job page's buttons.
+// The pause control a running job offers, on its board card and its job page.
 function cardPauseAction(job) {
   if (pausing(job)) return { label: "Don't pause", path: "unpause" };
   if (job.active && PAUSABLE.includes(job.stage)) return { label: "Pause", path: "pause" };
@@ -567,13 +703,9 @@ function jobCard(job) {
       h("span", { class: "spacer" }),
       stagePill(job),
       pause ? h("button", { type: "button", class: "small", "aria-label": `${pause.label} #${job.issue}`,
-        title: `${pause.label} #${job.issue}`, dataset: { focus: `pause-${job.id}` }, onclick: async (e) => {
+        title: `${pause.label} #${job.issue}`, dataset: { focus: `pause-${job.id}` }, onclick: (e) => {
           e.stopPropagation();
-          await act(e.currentTarget, () => api("POST", repoPath(`/jobs/${job.id}/${pause.path}`)));
-          // act() disabled the button, which dropped keyboard focus: put it back on the card's (maybe rebuilt) button
-          const again = document.querySelector(`[data-focus="pause-${job.id}"]`);
-          const lost = !document.activeElement || document.activeElement === document.body;
-          if (again && lost) again.focus({ preventScroll: true });
+          act(e.currentTarget, () => api("POST", repoPath(`/jobs/${job.id}/${pause.path}`)));
         } }, pause.label) : null),
     h("div", { class: "title", title: job.title }, job.title),
     finished ? null : track(job),
@@ -606,11 +738,11 @@ function blockerChip(b, n) {
 }
 
 // A queued issue's Run button, on the board and in the graph: a blocked issue asks first.
-function runIssue(issue, button) {
+async function runIssue(issue, button) {
   const blocked = issue.blocked_by || [];
   if (blocked.length) {
     const why = blocked.map((b) => `#${b.issue} (${b.reason})`).join(", ");
-    if (!window.confirm(`#${issue.number} is blocked by ${why}. Run it anyway?`)) return;
+    if (!(await ask(`#${issue.number} is blocked by ${why}. Run it anyway?`, button))) return;
   }
   return act(button, async () => {
     const job = await api("POST", repoPath(`/issues/${issue.number}/run`));
@@ -636,7 +768,7 @@ function issueCard(issue, { reorder = false, index = 0, count = 0 } = {}) {
         h("button", { type: "button", class: "small ghost move", "aria-label": `Move #${n} down`, title: "Move down",
           disabled: index === count - 1, dataset: { focus: `down-${n}` }, onclick: () => moveQueue(n, index + 1) }, "↓"),
       ] : null,
-      h("button", { class: "small", onclick: (e) => runIssue(issue, e.currentTarget) }, "Run")),
+      h("button", { class: "small", dataset: { focus: `run-${n}` }, onclick: (e) => runIssue(issue, e.currentTarget) }, "Run")),
     h("a", { class: "title", href: issue.url, target: "_blank", rel: "noopener", title: issue.title }, issue.title),
     issue.blocked ? h("div", { class: "why" }, issue.blocked) : null,
     issue.held ? h("div", { class: "why" }, "On hold: intake found it builds on work that isn't merged yet. ",
@@ -778,9 +910,46 @@ function suggestionCard({ job, f }) {
         onclick: (e) => act(e.currentTarget, () => fileFollowUp(job, f)) }, cardIcon("M3 8.5l3.2 3.2L13 4.8")),
       h("button", { class: "icon", "aria-label": "Open issue",
         title: "Open issue: edit it on GitHub's new-issue page before submitting",
-        onclick: () => window.open(f.new_issue_url, "_blank", "noopener") }, cardIcon("M10.6 2.4l3 3L6 13H3v-3zM9 4l3 3")),
+        onclick: () => openExternal(f.new_issue_url) }, cardIcon("M10.6 2.4l3 3L6 13H3v-3zM9 4l3 3")),
       h("button", { class: "icon", "aria-label": "Dismiss", title: "Dismiss this suggestion",
         onclick: (e) => act(e.currentTarget, () => setFollowUp(job, f, "dismissed")) }, cardIcon("M4 4l8 8M12 4l-8 8"))));
+}
+
+// Where a pull request queued from outside the factory stands, in words.
+function outsideStatus(pr) {
+  if (pr.status === "needs-you") return { tone: "bad", text: "Not merged", why: pr.problem };
+  if (pr.merge_position === 0) {
+    const phase = { sync: `bringing in ${(S.state && S.state.config.base_branch) || "the base"}`,
+      checks: "waiting for the checks" }[pr.merge_phase];
+    return { tone: "info", text: phase ? `Merging now · ${phase}` : "Merging now" };
+  }
+  if (typeof pr.merge_position === "number") {
+    return { tone: "idle", text: `Waiting for its turn (${ordinal(pr.merge_position + 1)})` };
+  }
+  return { tone: "idle", text: "Waiting for its turn" };
+}
+
+// A pull request made outside the factory and queued with `factory queue-pr`. No agent works on it: on its turn
+// the factory brings in the base, waits for its checks and merges it. Remove takes it out of the queue; Try again
+// puts one that needed you back at the end.
+function outsideCard(pr) {
+  const status = outsideStatus(pr);
+  const button = (label, path, cls) => h("button", { type: "button", class: `small${cls ? ` ${cls}` : ""}`,
+    "aria-label": `${label} PR #${pr.pr}`, title: `${label} PR #${pr.pr}`,
+    onclick: (e) => act(e.currentTarget, () => api("POST", repoPath(`/outside-prs/${pr.pr}/${path}`))) }, label);
+  return h("div", { class: "card outside" },
+    h("div", { class: "line1" },
+      h("a", { class: "pr", href: pr.url, target: "_blank", rel: "noopener" }, `PR #${pr.pr} ↗`),
+      pr.author ? h("span", { class: "by", title: `by ${pr.author}` }, pr.author) : null,
+      h("span", { class: "spacer" }),
+      h("span", { class: "pill", title: "Made outside the factory and queued with factory queue-pr: no agent works on it" },
+        "outside")),
+    h("div", { class: "title", title: pr.title }, pr.title),
+    h("div", { class: `cta ${status.tone}`, title: status.why || null }, status.text,
+      status.why ? h("span", { class: "why" }, status.why) : null),
+    h("div", { class: "actions" },
+      pr.status === "needs-you" ? button("Try again", "retry", "primary") : null,
+      button("Remove", "remove")));
 }
 
 // The issue a follow-up was filed as: a link when its URL is GitHub's (https), otherwise plain text.
@@ -803,7 +972,8 @@ function handledSuggestions(items) {
 // `opts` goes to the Queue column's cards: only the board passes { reorder: true }.
 const cardsFor = (key, items, opts = {}) => (key === "queue"
   ? items.map((issue, index) => issueCard(issue, { ...opts, index, count: items.length }))
-  : key === "suggested" ? items.map(suggestionCard) : items.slice(0, key === "done" ? 30 : undefined).map(jobCard));
+  : key === "suggested" ? items.map(suggestionCard)
+    : items.slice(0, key === "done" ? 30 : undefined).map((item) => (item.kind === "outside" ? outsideCard(item) : jobCard(item))));
 
 // The front page: one column per bucket. Columns are built once so each keeps its scroll position.
 function renderKanban(groups) {
@@ -985,7 +1155,7 @@ function renderGraph() {
   const edges = S.deps.edges;
   // blocker chips stack one per line, so a node is as tall as its chips need and every chip shows in full; on a
   // phone its top line and each chip are a 44px tap target (app.css), so the node grows to match
-  const touch = matchMedia(TOUCH).matches;
+  const touch = !EMBED && matchMedia(TOUCH).matches;  // not in a VS Code tab, however narrow
   const nodeH = GRAPH_NODE_H + (touch ? TOUCH_LINE_EXTRA : 0);
   const chipH = touch ? TOUCH_CHIP_H : GRAPH_CHIP_H;
   const heights = {};
@@ -1328,8 +1498,9 @@ function renderActions(job) {
   };
   const parts = [];
   if (job.active) {
-    if (pausing(job)) parts.push(h("div", { class: "cta idle" }, `Pausing after ${job.stage}`), btn("Don't pause", "unpause"));
-    else if (PAUSABLE.includes(job.stage)) parts.push(btn("Pause", "pause"));
+    const pause = cardPauseAction(job);
+    if (pause && pause.path === "unpause") parts.push(h("div", { class: "cta idle" }, `Pausing after ${job.stage}`));
+    if (pause) parts.push(btn(pause.label, pause.path));
     parts.push(btn("Cancel", "cancel", "danger"));
   } else if (RUNNING.includes(job.stage)) {
     parts.push(btn("Resume", "resume", "primary"), btn("Cancel", "cancel", "danger"));
@@ -2012,8 +2183,8 @@ async function addRepo() {
   toast(res.added ? `Added ${res.name}` : `${res.name} is already on the list`, "info");
 }
 
-function removeRepo(button, name) {
-  if (!window.confirm(`Take ${name} off this machine's list? Its factory/ folder and jobs are untouched.`)) return;
+async function removeRepo(button, name) {
+  if (!(await ask(`Take ${name} off this machine's list? Its factory/ folder and jobs are untouched.`, button))) return;
   act(button, async () => {
     const res = await api("POST", "/api/repos/remove", { name });
     const still = res.repos.find((r) => r.name === name);
@@ -2052,7 +2223,7 @@ function renderServerSettings() {
     h("p", { class: "fine" }, data.token_saved ? "login token saved" : "no login token saved"));
 }
 
-function saveSettings(button) {
+async function saveSettings(button) {
   const { server, notify } = S.settings.settings;
   const changes = {};
   const host = $("set-host").value.trim();
@@ -2070,8 +2241,8 @@ function saveSettings(button) {
     toast("Nothing changed.", "info");
     return;
   }
-  if ("host" in changes && !LOCAL_HOSTS.includes(host) && !window.confirm(
-    `Listen on ${host}? This page has no login: anyone who can reach that address can drive the factory.`)) return;
+  if ("host" in changes && !LOCAL_HOSTS.includes(host) && !(await ask(
+    `Listen on ${host}? This page has no login: anyone who can reach that address can drive the factory.`, button))) return;
   act(button, async () => {
     showSettings(await api("POST", "/api/settings", changes));
     toast("Settings saved.", "info");
@@ -2285,7 +2456,7 @@ $("bell").addEventListener("click", async () => {
 // ---- installing as an app ----------------------------------------------------------------
 
 // The service worker only shows static/offline.html when the server isn't running (see sw.js).
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+if (!EMBED && "serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 
 let installPrompt = null;
 window.addEventListener("beforeinstallprompt", (e) => {
@@ -2314,8 +2485,29 @@ setInterval(() => {
 window.addEventListener("hashchange", route);
 document.addEventListener("keydown", (e) => {
   const typing = /^(TEXTAREA|INPUT|SELECT)$/.test(document.activeElement.tagName);
-  if (e.key === "Escape" && S.selected && !typing) selectJob(null);
+  // Escape in a dialog closes the dialog, not the job too
+  if (e.key === "Escape" && S.selected && !typing && !document.querySelector("dialog[open]")) selectJob(null);
 });
+
+if (EMBED) {
+  // no top bar: its base pill, Auto-refresh and Settings join the row of tabs, listeners and all
+  $("repos").after($("base-checks"));
+  $("subbar").append($("auto-refresh"), $("settings-link"));
+  window.addEventListener("message", (e) => {
+    const msg = acceptMessage(e, window.parent, window);
+    if (!msg) return;
+    parentOrigin = e.origin;
+    if (msg.type === "theme") applyTheme(themeTokens(msg.kind, msg.colors));
+  });
+  // outside links go to the editor; propagation goes on, so a card's own link handlers still keep it shut
+  document.addEventListener("click", (e) => {
+    const a = parentOrigin && e.target instanceof Element ? e.target.closest("a[href]") : null;
+    const url = a ? externalUrl(a.href, location.origin) : null;
+    if (!url) return;
+    e.preventDefault();
+    postToParent({ type: "open", url });
+  }, true);
+}
 
 renderBell();
 S.front = savedView();  // where the back link goes if the page opens straight on a job
