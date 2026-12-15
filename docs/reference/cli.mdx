@@ -204,8 +204,10 @@ background (a server started in a terminal comes back in the background too) and
 server was running, the icon runs `factory stop --yes` and then `factory serve --background` with the flags the
 server was started with, which `factory serve` records in `server.lock` (a server from before that comes back on
 the host and port it used, without `--tailnet` or `--watch`). A server that doesn't stop is left running, on the old
-commit. The last dialog says what happened; the icon itself keeps running the old commit until you quit it and run
-`factory menubar` again. Every install command's output goes to `menubar.log`.
+commit. When the install worked, the icon then restarts itself on the new commit: it starts a new icon, hands it
+the one-icon lock, and exits once the new one is up; the new icon shows the last dialog, which says what happened. If
+the new icon doesn't come up, the old one keeps running the old commit and its dialog says why and asks you to quit
+it and run `factory menubar` again. Every install command's output goes to `menubar.log`.
 
 A check that fails on its own (no `gh`, offline, signed out) changes nothing in the menu and writes
 `menubar: couldn't check for updates: <reason>` to `menubar.log`.

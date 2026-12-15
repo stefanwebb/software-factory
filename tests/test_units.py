@@ -1365,6 +1365,36 @@ def test_app_js_auto_stat():
     assert out[3].startswith("GitHub limit used up | checks resume ")
 
 
+def test_app_js_render_stats_order():
+    import shutil
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    base = {"on": True, "interval": 60, "issues_interval": 0, "checked_at": None, "slow": False, "paused_until": None}
+    autos = [base, {**base, "issues_interval": 7, "checked_at": "2026-01-01T00:00:00Z"},
+             {**base, "interval": 300, "slow": True}, {**base, "paused_until": 4102444800}, {**base, "on": False}]
+    states = [{"auto": a} for a in autos] + [{}, None]
+    script = ("const h = (tag, attrs, ...children) => ({tag, cls: attrs.class,"
+              " text: children.map((c) => typeof c === 'object' ? c.text : c).join(' | ')});"
+              "let kids = null; const fill = (el, ...k) => { kids = k.filter((c) => c != null); };"
+              "const $ = (id) => id; const renderAuto = () => {}; const renderBaseChecks = () => {};"
+              "const tokens = (t) => t.tokens; const fmtN = (n) => String(n); const fmtUSD = (n) => `$${n}`;"
+              "let S = {jobs: {a: {totals: {cost_usd: 1.5, tokens: 1200}}}, state: null};"
+              + _app_js_declarations("autoStat", "renderStats")
+              + f"console.log(JSON.stringify({json.dumps(states)}.map((st) => {{ S.state = st; renderStats(); return kids; }})));")
+    out = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    expected = ["every 60s | waiting for first check", "issues every 7s · full check every 60s | checked ",
+                "every 300s | GitHub limit low · waiting for first check", "GitHub limit used up | checks resume "]
+    for kids, text in zip(out[:4], expected):
+        assert len(kids) == 3
+        assert kids[0]["cls"] == "stat" and kids[0]["text"].startswith(text)
+        assert kids[1] == {"tag": "div", "cls": "stat tokens", "text": "1200 | tokens"}
+        assert kids[2] == {"tag": "div", "cls": "stat", "text": "$1.5 | API-equivalent"}
+    for kids in out[4:6]:  # Auto-refresh off or missing: nothing takes its place
+        assert [k["cls"] for k in kids] == ["stat tokens", "stat"] and kids[1]["text"].endswith("API-equivalent")
+    assert out[6] == []
+
+
 def test_app_js_base_pill():
     import shutil
     node = shutil.which("node")
@@ -1559,7 +1589,7 @@ def test_top_bar_has_no_slots_or_waiting_stats():
     for gone in ("in use", "on you", "holdsSlot", '"waiting"'):
         assert gone not in stats
     assert '"tokens"' in stats and '"API-equivalent"' in stats and "st.auto && st.auto.on" in stats
-    assert stats.index('"tokens"') < stats.index('"API-equivalent"')
+    assert stats.index("autoStat(st.auto)") < stats.index('"tokens"') < stats.index('"API-equivalent"')
     css = static.joinpath("app.css").read_text()
     assert ".stat.attention" not in css and ".stat .long" not in css
     assert not re.search(r"\.stats? [^{]*:(nth-|first-child|last-child)", css)
@@ -1670,6 +1700,24 @@ def test_app_js_board_collapses_done_column():
     assert "background: var(--tray)" in column[:column.index("}")]
     assert ".column.done.collapsed { background: transparent; }" in css  # collapsed, the strip draws no panel
     assert css.count(".column.done.collapsed { scroll-snap-align: none; }") == 2
+    # collapsed, the count is hidden at every width: the button's aria-label and title give the number
+    assert ".column.done.collapsed .column-head :is(.dot, h2, .caption, .count) { display: none; }" in css
+    desktop = css[css.index("@media (min-width: 1101px) {"):]
+    desktop = desktop[:desktop.index("\n}\n")]
+    assert ".kanban.no-done { padding-right: calc(8px + var(--safe-r)); }" in desktop
+    assert ".column.done.collapsed { margin-left: -6px; }" in desktop
+    assert ".column.done.collapsed .column-head { padding: 9px 0; }" in desktop
+    rules = desktop[desktop.index("{") + 1:]
+    assert "done-toggle" not in rules and "width" not in rules and "gap:" not in rules
+    tablet = css[css.index("@media (max-width: 1100px) {"):]
+    tablet = tablet[:tablet.index("\n}\n")]
+    for block in (phone, tablet):  # the narrower strip is for desktop only
+        for line in block.splitlines():
+            if ".column.done.collapsed" in line or ".kanban" in line:
+                assert "margin-left" not in line and "padding-right" not in line
+    kanban = css[css.index("\n.kanban {"):]
+    kanban = kanban[:kanban.index("}")]
+    assert "gap: 14px" in kanban and "padding: 16px calc(20px + var(--safe-r))" in kanban
 
 
 def test_page_has_a_feedback_view():
@@ -2133,6 +2181,38 @@ def _pipeline_js(node, script: str):
     with resources.as_file(resources.files("software_factory").joinpath("static/pipeline.js")) as path:
         script = f"const P = require({json.dumps(str(path))});" + script
         return json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+
+
+def test_pipeline_zoom():
+    import shutil
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    scroll_cases = [[1, 2, 300, 200, 0, 0, 20, 40], [1, 0.5, 100, 50, 400, 120, 20, 40],
+                    [2.5, 3, 640, 380, 1200, 900, 20, 40], [0.25, 1.7, 0, 0, 0, 0, 16, 30], [1.3, 1.3, 10, 20, 30, 40, 5, 6]]
+    out = _pipeline_js(node, f"""
+        const W = P.pipelineWheelScale;
+        console.log(JSON.stringify({{
+          clamp: [0.1, 5, 1].map(P.pipelineZoomClamp),
+          up: W(1, -100, 0, false), down: W(1, 100, 0, false),
+          pinch: W(1, -10, 0, true), plain: W(1, -10, 0, false),
+          lines: W(1, -3, 1, false), px: W(1, -48, 0, false),
+          huge: [W(1, 1e6, 0, false), W(1, -1e6, 0, false), W(1, 1e6, 2, true), W(1, -1e6, 1, true)],
+          scroll: {json.dumps(scroll_cases)}.map((a) => P.pipelineZoomScroll(...a)),
+        }}));""")
+    assert out["clamp"] == [0.25, 3, 1]
+    assert out["up"] > 1 > out["down"]
+    assert abs(out["up"] * out["down"] - 1) < 1e-9
+    assert 1.15 < out["up"] < 1.25  # about 20% a mouse notch
+    assert out["pinch"] > out["plain"] > 1
+    assert abs(out["lines"] - out["px"]) < 1e-12
+    assert out["huge"] == [0.25, 3, 0.25, 3]
+    for (scale, nxt, x, y, left, top, ox, oy), got in zip(scroll_cases, out["scroll"]):
+        if nxt == scale:
+            assert got == {"left": left, "top": top}
+            continue
+        assert abs((left + x - ox) / scale - (got["left"] + x - ox) / nxt) < 1e-6
+        assert abs((top + y - oy) / scale - (got["top"] + y - oy) / nxt) < 1e-6
 
 
 def test_pipeline_wrap():
