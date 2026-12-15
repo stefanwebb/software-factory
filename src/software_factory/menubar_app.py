@@ -25,7 +25,7 @@ from Foundation import (NSURL, NSAffineTransform, NSDate, NSDateFormatter, NSDat
                         NSDateFormatterShortStyle, NSLocale, NSMakeRect, NSObject, NSTimeZone)
 from PyObjCTools import AppHelper
 
-from . import machine, menubar, revision, updates
+from . import machine, menubar, revision, selfupdate, updates
 
 MARK_SIZE = 18  # points; the menu bar's usual icon height
 ABOUT_MARK_SIZE = 64  # points; the About panel's icon
@@ -213,17 +213,27 @@ class Controller(NSObject):
                 self._work(menubar.stop_server)
         elif kind == "start":
             self._work(lambda: self.client.start())
-        elif kind == "check_updates":  # Update to… checks again too: nothing is installed from the menu yet
+        elif kind == "check_updates":  # Update to… checks again too, before asking to install
             def check() -> None:
-                result = self.client.check_now()
-                status = self.client.status
-                AppHelper.callAfter(self._inform, updates.dialog(result, status.snapshot is not None,
-                                                                 status.server_commit))
+                AppHelper.callAfter(self._checked, self.client.check_now())
             threading.Thread(target=check, daemon=True, name="menubar-updates").start()
         elif kind == "about":
             self._about()
         elif kind == "quit":
             NSApplication.sharedApplication().terminate_(None)  # the server keeps running
+
+    @objc.python_method
+    def _checked(self, check: updates.Check) -> None:
+        """A check from the menu has ended: say what it found, or ask before installing its update."""
+        dialog, confirm = self.client.answer(check)
+        if not confirm:
+            self._inform(dialog)
+        elif self._confirm(dialog.title, dialog.text, "Update"):
+            def update() -> None:
+                outcome = self.client.update()
+                if outcome is not None:
+                    AppHelper.callAfter(self._inform, selfupdate.outcome_dialog(outcome, self.revision.commit))
+            threading.Thread(target=update, daemon=True, name="menubar-update").start()
 
     @objc.python_method
     def _about(self) -> None:
@@ -307,7 +317,8 @@ def run(fd: int) -> None:
     controller = Controller.alloc().init()
     controller.revision = revision.running()  # at start: a checkout that moves on later doesn't change it
     client = menubar.Client(lambda status: AppHelper.callAfter(controller.show, status),
-                            own=controller.revision.commit, check=updates.check)
+                            own=controller.revision.commit, check=updates.check, kind=selfupdate.detect(),
+                            checkout=controller.revision.checkout)
     controller.client = client
     controller.show(client.status)
     machine.write_menubar(fd, {"pid": os.getpid()})

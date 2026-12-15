@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 
 from conftest import FAKE_BIN, identify, sh
 
-from software_factory import __version__, cli, machine, menubar, revision, updates
+from software_factory import __version__, cli, machine, menubar, revision, selfupdate, updates
 from software_factory.menubar import SEPARATOR, Item, Status
 from software_factory.server import create_app
 
@@ -281,9 +281,9 @@ class FakeTransport(menubar.Transport):
         return response
 
 
-def client(transport, server=None, seen=None) -> menubar.Client:
+def client(transport, server=None, seen=None, kind="other", checkout=None) -> menubar.Client:
     return menubar.Client(lambda s: seen.append(s) if seen is not None else None, transport=transport,
-                          read_server=lambda: server, sleep=lambda s: None)
+                          read_server=lambda: server, sleep=lambda s: None, kind=kind, checkout=checkout)
 
 
 def test_parse_sse_skips_comments_and_bad_data():
@@ -458,6 +458,8 @@ def test_start_and_stop_commands(machine_home):
     assert menubar.stop_server(run(completed(0))) is None
     assert calls[-1][0] == [sys.executable, "-m", "software_factory.cli", "stop", "--yes"]
     assert calls[-1][1]["cwd"] == machine.home()
+    assert menubar.start_server(run(completed(0)), ["--port", "9000", "--tailnet"]) is None
+    assert calls[-1][0][3:] == ["serve", "--background", "--port", "9000", "--tailnet"]
 
     failed = ("Added x\nfactory: the background server didn't start (it exited with status 1); "
               f"the end of {machine.log_path()}:\n  Traceback\n")
@@ -599,15 +601,15 @@ def test_failed_checks_say_why(upstream, monkeypatch):
 
 def test_the_update_item_with_a_server_and_without_one():
     for status in (Status(update=found(own_behind=True)), replace(connected(repo()), update=found(own_behind=True))):
-        items = menubar.menu(status)
+        items = menubar.menu(replace(status, installable=True))
         at = titles(items).index("About Software Factory")
         assert items[at - 1] == Item("Update to ccccccc…", ("check_updates",))
         assert "Check for updates…" not in titles(items)
-    assert "Check for updates…" in titles(menubar.menu(Status(update=found())))
+    assert "Check for updates…" in titles(menubar.menu(Status(update=found(), installable=True)))
 
 
 def test_a_server_only_update_goes_with_the_server():
-    behind = replace(connected(repo()), server_commit=OTHER,
+    behind = replace(connected(repo()), server_commit=OTHER, installable=True,
                      update=found(own=LATEST, server=OTHER, connected=True, server_behind=True))
     assert "Update to ccccccc…" in titles(menubar.menu(behind))
     gone = replace(behind, snapshot=None, url=None, port=None, server_commit=None)
@@ -635,7 +637,7 @@ def test_a_failed_check_at_start_changes_nothing(upstream, monkeypatch, capsys):
 
 def test_a_failed_check_from_the_menu_keeps_the_last_result(upstream):
     upstream(upstream_compare={OWN: "behind"})
-    c = client(FakeTransport())
+    c = client(FakeTransport(), kind="uv-tool")
     c.own, c.check = OWN, updates.check
     assert c.check_now().own_behind and c.status.update.own_behind
     upstream(offline=True)
@@ -645,9 +647,9 @@ def test_a_failed_check_from_the_menu_keeps_the_last_result(upstream):
 
 
 def test_update_to_checks_again_and_finds_nothing_newer(upstream):
-    c = client(FakeTransport())
+    c = client(FakeTransport(), kind="uv-tool")
     c.own, c.check = OWN, updates.check
-    c.status = Status(update=found(own_behind=True))
+    c.status = Status(update=found(own_behind=True), installable=True)
     assert menubar.update_item(c.status).title == "Update to ccccccc…"
     upstream(upstream_head=OWN)  # the icon is the newest now
     check = c.check_now()
@@ -690,6 +692,327 @@ def test_each_connect_checks_once():
     assert len(calls) == 2  # two hub snapshots in one stream are one connect
     assert c.status.update == found()  # kept while off
     assert client(transport, {"port": 8765}).cycle() and calls[2:] == []  # no `check`: no automatic checks
+
+
+# ---- updating from the menu ----------------------------------------------------------------
+
+DIRECT = {"url": "https://github.com/stefanwebb/software-factory", "vcs_info": {"vcs": "git", "commit_id": OWN}}
+REQUIREMENT = '{ name = "software-factory", extras = ["menubar"], git = "https://github.com/stefanwebb/software-factory"'
+SF_ORIGIN = "https://github.com/stefanwebb/software-factory.git"
+
+
+def receipt(*requirements: str) -> str:
+    return f"[tool]\nrequirements = [{', '.join(requirements or (REQUIREMENT + ' }',))}]\n"
+
+
+def kind_of(tmp_path, direct=DIRECT, receipt_text=None, venv=None, commit=OWN, checkout=True, branch="main",
+            origin=SF_ORIGIN) -> str:
+    root = tmp_path / "software-factory"
+    rev = revision.Revision(commit, root if checkout else None)
+    return selfupdate.classify(json.dumps(direct) if isinstance(direct, dict) else direct, receipt_text,
+                               venv or root / ".venv", rev, branch, origin)
+
+
+def test_the_kinds_of_install(tmp_path):
+    vcs = DIRECT["vcs_info"]
+    uv_tool = dict(receipt_text=receipt(), checkout=False, venv=tmp_path / "tools" / "software-factory")
+    assert kind_of(tmp_path, **uv_tool) == "uv-tool"
+    assert kind_of(tmp_path, **(uv_tool | {"direct": DIRECT | {"url": "git+https://github.com/stefanwebb/"
+                                                                        "software-factory.git"}})) == "other"
+    for direct in (DIRECT | {"vcs_info": vcs | {"requested_revision": "v1"}},  # pinned
+                   DIRECT | {"url": "https://github.com/someone/software-factory"},  # a fork
+                   DIRECT | {"vcs_info": {"vcs": "git"}},  # no commit
+                   DIRECT | {"vcs_info": vcs | {"commit_id": "abc"}}):
+        assert kind_of(tmp_path, **uv_tool | {"direct": direct}) == "other", direct
+    pinned = [REQUIREMENT + ', rev = "abc" }', REQUIREMENT + ', tag = "v1" }', REQUIREMENT + ', branch = "dev" }',
+              REQUIREMENT.replace('factory"', 'factory@v1"') + " }", REQUIREMENT.replace('factory"', 'factory?rev=a"') + " }",
+              REQUIREMENT.replace('factory"', 'factory#x"') + " }",
+              REQUIREMENT.replace("stefanwebb", "someone") + " }",
+              REQUIREMENT.replace('"software-factory",', '"other",') + " }"]
+    for text in [receipt(r) for r in pinned] + [receipt(REQUIREMENT + " }", '{ name = "httpx" }'), "[tool]\n", "x ="]:
+        assert kind_of(tmp_path, **uv_tool | {"receipt_text": text}) == "other", text
+    assert kind_of(tmp_path, checkout=False, receipt_text=None) == "other"  # not a uv tool environment
+
+    checkout = dict(direct=None)
+    assert kind_of(tmp_path, **checkout) == "checkout"
+    assert kind_of(tmp_path, **checkout, origin="https://github.com/stefanwebb/software-factory") == "checkout"
+    assert kind_of(tmp_path, **checkout, branch="dev") == "other"
+    assert kind_of(tmp_path, **checkout, branch=None) == "other"  # detached
+    assert kind_of(tmp_path, **checkout, origin="https://github.com/someone/software-factory.git") == "other"
+    assert kind_of(tmp_path, **checkout, origin=None) == "other"
+    assert kind_of(tmp_path, **checkout, venv=tmp_path / "elsewhere") == "other"  # another environment
+    assert kind_of(tmp_path, **checkout, checkout=False) == "other"
+    assert kind_of(tmp_path, direct="not json", checkout=False, receipt_text=receipt()) == "other"  # never raises
+
+
+def test_an_other_install_never_offers_to_update(machine_home):
+    check = found(own_behind=True)
+    for status in (Status(update=check), replace(connected(repo()), update=check)):
+        assert "Check for updates…" in titles(menubar.menu(status))
+    c = client(FakeTransport())
+    c.status = Status(update=check)
+    assert c.answer(check) == (updates.Dialog(
+        "A newer commit of the factory is available",
+        "Menu bar icon: a1b2c3d\nNewest on GitHub: ccccccc\n\nThis install can't be updated from the menu. Update it "
+        "the way it was made, then restart the server and the menu bar icon."), False)
+    assert not c.installable and not selfupdate.install("other", None, LATEST).ok
+
+
+FLAGS = {"host": "0.0.0.0", "port": 9000, "tailnet": True, "watch": ""}
+LOCK = {"pid": 1, "host": "0.0.0.0", "port": 9000, "url": "http://0.0.0.0:9000/", "flags": FLAGS}
+OLD_LOCK = {"pid": 1, "host": "127.0.0.1", "port": 8765, "url": "http://localhost:8765/"}
+FACTORY = [sys.executable, "-m", "software_factory.cli"]
+
+
+def test_the_confirmation(machine_home):
+    check = found(own_behind=True, connected=True, server=OWN)
+    stop = "The server will be stopped and started again in the background."
+    terminal = "A server started in a terminal comes back in the background."
+    c = client(FakeTransport(), LOCK, kind="uv-tool")
+    c.status = replace(connected(repo()), installable=True, server_commit=OWN, update=check)
+    assert c.answer(check) == (updates.Dialog(
+        "Update the factory to ccccccc?",
+        f"Menu bar icon: a1b2c3d\nNewest on GitHub: ccccccc\n\n{stop} No jobs are running. {terminal}"), True)
+    c.status = replace(c.status, snapshot=connected(repo(jobs=[RUNNING, job("003-c", 3, active=True)])).snapshot)
+    assert c.answer(check)[0].text == (
+        f"Menu bar icon: a1b2c3d\nNewest on GitHub: ccccccc\n\n{stop} 2 job(s) are running; stopping cancels their "
+        f"steps, and you can resume them later. {terminal}")
+    c = client(FakeTransport(), OLD_LOCK, kind="checkout")
+    server_behind = found(own=LATEST, connected=True, server=OTHER, server_behind=True)
+    c.status = replace(connected(repo()), installable=True, server_commit=OTHER, update=server_behind)
+    assert c.answer(server_behind)[0].text == (
+        f"Menu bar icon: ccccccc\nServer: fffffff\nNewest on GitHub: ccccccc\n\n{stop} No jobs are running. "
+        f"{terminal} This server didn't record how it was started, so it comes back on 127.0.0.1:8765 without a "
+        "tailnet share or --watch.")
+    c = client(FakeTransport(), None, kind="uv-tool")
+    c.status = Status(installable=True, update=found(own_behind=True))
+    assert c.answer(found(own_behind=True)) == (updates.Dialog(
+        "Update the factory to ccccccc?",
+        "Menu bar icon: a1b2c3d\nNewest on GitHub: ccccccc\n\nNo server is running; none will be started."), True)
+    # A failed check and one with nothing newer say so, as before.
+    assert c.answer(updates.Check(None, "fake gh: offline", OWN, False, False, None, False)) == (
+        updates.Dialog("Couldn't check for updates", "fake gh: offline"), False)
+    assert c.answer(found())[0].title == "The factory is up to date"
+
+
+def test_the_menu_while_updating(machine_home):
+    machine.log_path().write_text("log\n")
+    behind = found(own_behind=True)
+    for status in (Status(installable=True, update=behind, updating=True),
+                   replace(connected(repo(jobs=[APPROVED, RUNNING], issues=[{"number": 9, "job": None}])),
+                           installable=True, update=behind, updating=True)):
+        items = [i for i in menubar.menu(status) if i is not SEPARATOR]
+        assert Item("Updating…", enabled=False) in items
+        off = {i.title for i in items if i.action is not None and not i.enabled}
+        assert off == ({"Start server", "Quit menu bar icon"} if status.snapshot is None
+                       else {"Stop server…", "Quit menu bar icon"})
+        assert not any(t.startswith("Update to") or t == "Check for updates…" for t in titles(items))
+        if status.snapshot is not None:
+            assert {"Open the board", "About Software Factory", "Auto-refresh", "1 queued issue(s)"} <= {
+                i.title for i in items if i.enabled}
+            assert all(sub.enabled for i in items for sub in i.submenu or [])
+        else:
+            assert {"Show log", "About Software Factory"} <= {i.title for i in items if i.enabled}
+    for status in (Status(installable=True, update=behind), replace(connected(repo()), installable=True,
+                                                                     update=behind)):
+        items = menubar.menu(status)
+        assert all(i.enabled for i in items if i.action is not None)
+        assert "Update to ccccccc…" in titles(items)
+
+
+@pytest.fixture
+def fake_uv(tmp_path, monkeypatch):
+    """The stand-in uv as $FACTORY_UV; call it for the calls it recorded."""
+    log = tmp_path / "uv.jsonl"
+    monkeypatch.setenv("FACTORY_UV", str(FAKE_BIN / "uv"))
+    monkeypatch.setenv("FAKE_UV_LOG", str(log))
+    monkeypatch.delenv("FAKE_UV_FAIL", raising=False)
+    return lambda: [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+def recording(calls: list, stop: int = 0, start: int = 0):
+    """A `run` that records every command, runs the stand-in uv, and answers `factory stop` and `serve` with
+    `stop`'s and `start`'s exit status."""
+    def run(argv, **kw):
+        calls.append(argv)
+        if argv[0] == os.environ["FACTORY_UV"]:
+            return subprocess.run(argv, **kw)
+        if argv[:len(FACTORY)] == FACTORY and argv[3] == "stop":
+            return completed(stop, "Stopping…\nfactory: it hasn't stopped within 30 seconds\n" if stop else "")
+        if argv[:len(FACTORY)] == FACTORY and argv[3] == "serve":
+            return completed(start, "factory: port 9000 is in use\n" if start else "")
+        raise AssertionError(argv)
+    return run
+
+
+def factory_calls(calls: list) -> list[list[str]]:
+    return [argv[len(FACTORY):] for argv in calls if argv[:len(FACTORY)] == FACTORY]
+
+
+def updatable(kind: str, lock: dict | None, on: bool, seen=None, checkout=None) -> menubar.Client:
+    c = client(FakeTransport(), lock, seen, kind=kind, checkout=checkout)
+    c.own = OWN
+    base = connected(repo()) if on else Status()
+    c.status = replace(base, installable=True, server_commit=OWN if on else None,
+                       update=found(own_behind=True, connected=on, server=OWN if on else None))
+    return c
+
+
+def test_a_uv_tool_install_upgrades_and_restarts_the_server(machine_home, fake_uv):
+    seen, calls, again = [], [], []
+    c = updatable("uv-tool", LOCK, True, seen)
+    run = recording(calls)
+
+    def first(argv, **kw):
+        if argv[0] == str(FAKE_BIN / "uv"):
+            again.append(c.update(run))  # one update at a time
+        return run(argv, **kw)
+    outcome = c.update(first)
+    assert again == [None]
+    assert fake_uv() == [{"argv": ["tool", "upgrade", "software-factory"], "cwd": str(machine.home().resolve())}]
+    assert factory_calls(calls) == [["stop", "--yes"], ["serve", "--background", "--host", "0.0.0.0", "--port",
+                                                         "9000", "--watch=", "--tailnet"]]
+    assert outcome.installed.ok and outcome.installed.commit == LATEST  # not a git install: the check's commit
+    assert [s.updating for s in seen] == [True, True, False]  # marked, installed, cleared
+    assert c.status.installed == LATEST and not c.status.updating
+    assert selfupdate.outcome_dialog(outcome, OWN) == updates.Dialog(
+        "The factory is updated to ccccccc",
+        "ccccccc is installed. The server was restarted on it.\n\nThe menu bar icon still runs a1b2c3d: quit it and "
+        "run `factory menubar` again.")
+    # The installed commit isn't offered again; a newer one is.
+    assert "Check for updates…" in titles(menubar.menu(c.status))
+    assert c.answer(found(own_behind=True)) == (updates.Dialog(
+        "The factory is updated", "ccccccc is installed; the menu bar icon still runs a1b2c3d until you quit it and "
+        "run `factory menubar` again."), False)
+    newer = replace(found(own_behind=True), latest="d" * 40)
+    c.status = replace(c.status, update=newer)
+    assert "Update to ddddddd…" in titles(menubar.menu(c.status))
+    assert c.answer(newer)[1] is True
+
+
+def test_a_failed_uv_tool_install_touches_nothing(machine_home, fake_uv, monkeypatch, capsys):
+    monkeypatch.setenv("FAKE_UV_FAIL", "error: no network")
+    calls = []
+    c = updatable("uv-tool", LOCK, True)
+    outcome = c.update(recording(calls))
+    assert fake_uv()[0]["argv"] == ["tool", "upgrade", "software-factory"]
+    assert factory_calls(calls) == [] and c.status.installed is None and not c.status.updating
+    assert selfupdate.outcome_dialog(outcome, OWN) == updates.Dialog(
+        "The update wasn't installed",
+        f"error: no network\n\nThe server wasn't touched.\n\nThe full output is in {machine.menubar_log_path()}.")
+    assert "error: no network" in capsys.readouterr().err  # menubar.log
+    monkeypatch.setenv("FACTORY_UV", str(FAKE_BIN / "missing-uv"))
+    outcome = c.update(recording(calls))
+    assert not outcome.installed.ok and "couldn't be run" in outcome.installed.reason and factory_calls(calls) == []
+
+
+def test_restarting_the_server(machine_home, fake_uv):
+    calls = []
+    outcome = updatable("uv-tool", None, False).update(recording(calls))  # no server: none started
+    assert factory_calls(calls) == [] and outcome.installed.ok
+    assert selfupdate.outcome_dialog(outcome, OWN).text == (
+        "ccccccc is installed. No server was running, so none was started.\n\nThe menu bar icon still runs a1b2c3d: "
+        "quit it and run `factory menubar` again.")
+
+    calls = []
+    updatable("uv-tool", OLD_LOCK, True).update(recording(calls))  # from before `flags`: where it ran
+    assert factory_calls(calls) == [["stop", "--yes"], ["serve", "--background", "--host", "127.0.0.1", "--port",
+                                                         "8765"]]
+    calls = []
+    updatable("uv-tool", LOCK | {"flags": {"host": None, "port": None, "tailnet": False, "watch": None}},
+              True).update(recording(calls))
+    assert factory_calls(calls) == [["stop", "--yes"], ["serve", "--background"]]
+
+    calls = []
+    outcome = updatable("uv-tool", LOCK, True).update(recording(calls, stop=1))
+    assert factory_calls(calls) == [["stop", "--yes"]]
+    assert selfupdate.outcome_dialog(outcome, OWN) == updates.Dialog(
+        "The update is installed, but the server wasn't restarted",
+        "ccccccc is installed, but the server couldn't be stopped: factory: it hasn't stopped within 30 seconds\n\n"
+        "The server still runs the old commit: restart it with Stop server…, then Start server.\n\n"
+        "The menu bar icon still runs a1b2c3d: quit it and run `factory menubar` again.")
+
+    calls = []
+    outcome = updatable("uv-tool", LOCK, True).update(recording(calls, start=1))
+    assert [c[0] for c in factory_calls(calls)] == ["stop", "serve"]
+    assert selfupdate.outcome_dialog(outcome, OWN) == updates.Dialog(
+        "The update is installed, but the server didn't start again",
+        "ccccccc is installed and the server was stopped, but it didn't start again: port 9000 is in use. Show log "
+        "has the rest.\n\nThe menu bar icon still runs a1b2c3d: quit it and run `factory menubar` again.")
+
+
+def scratch_checkout(tmp_path: Path) -> tuple[Path, Path]:
+    """A checkout of `main` with a local bare origin, and a second clone to push new commits from."""
+    origin, checkout, other = tmp_path / "origin.git", tmp_path / "checkout", tmp_path / "other"
+    sh(tmp_path, "git", "init", "-q", "--bare", "-b", "main", str(origin))
+    for clone in (checkout, other):
+        sh(tmp_path, "git", "clone", "-q", str(origin), str(clone))
+        identify(clone)
+        sh(clone, "git", "checkout", "-q", "-B", "main")
+    (checkout / "README.md").write_text("factory\n")
+    sh(checkout, "git", "add", ".")
+    sh(checkout, "git", "commit", "-q", "-m", "first")
+    sh(checkout, "git", "push", "-q", "origin", "main")
+    sh(other, "git", "pull", "-q", "origin", "main")
+    return checkout, other
+
+
+def push_commit(other: Path, name: str) -> str:
+    (other / name).write_text("new\n")
+    sh(other, "git", "add", name)
+    sh(other, "git", "commit", "-q", "-m", f"add {name}")
+    sh(other, "git", "push", "-q", "origin", "main")
+    return sh(other, "git", "rev-parse", "HEAD").strip()
+
+
+def test_a_checkout_fast_forwards_main_and_syncs(machine_home, fake_uv, tmp_path):
+    checkout, other = scratch_checkout(tmp_path)
+    new = push_commit(other, "feature.py")
+    calls = []
+    outcome = updatable("checkout", LOCK, True, checkout=checkout).update(recording(calls))
+    assert outcome.installed.ok and outcome.installed.commit == new
+    assert sh(checkout, "git", "rev-parse", "HEAD").strip() == new and (checkout / "feature.py").exists()
+    assert fake_uv() == [{"argv": ["sync", "--extra", "menubar"], "cwd": str(checkout.resolve())}]
+    assert factory_calls(calls)[0] == ["stop", "--yes"]
+    # Already current: only the sync.
+    outcome = updatable("checkout", None, False, checkout=checkout).update(recording(calls))
+    assert outcome.installed.ok and outcome.installed.commit == new
+    assert [c["argv"] for c in fake_uv()] == [["sync", "--extra", "menubar"]] * 2
+
+
+def test_a_checkout_that_cant_fast_forward_changes_nothing(machine_home, fake_uv, tmp_path):
+    checkout, other = scratch_checkout(tmp_path)
+    head = sh(checkout, "git", "rev-parse", "HEAD").strip()
+    push_commit(other, "feature.py")
+    (checkout / "feature.py").write_text("mine\n")  # untracked, in the incoming commit's way
+    calls = []
+    outcome = updatable("checkout", LOCK, True, checkout=checkout).update(recording(calls))
+    assert not outcome.installed.ok
+    assert outcome.installed.reason == ("Git can't fast-forward main: these files would be overwritten: feature.py. "
+                                        "Nothing was changed.")
+    assert sh(checkout, "git", "rev-parse", "HEAD").strip() == head
+    assert (checkout / "feature.py").read_text() == "mine\n"
+    assert fake_uv() == [] and factory_calls(calls) == []
+    assert selfupdate.outcome_dialog(outcome, OWN).title == "The update wasn't installed"
+
+
+def test_checkout_failures_in_one_line():
+    from software_factory.gitops import CheckoutUpdate
+    reason = selfupdate._checkout_reason
+    assert reason(CheckoutUpdate("local-commits")) == "main has commits that aren't on GitHub"
+    assert reason(CheckoutUpdate("busy")) == "a merge, rebase, cherry-pick or bisect is under way in the checkout"
+    assert reason(CheckoutUpdate("offline", detail="fatal: x\nfatal: no route\n")) == (
+        "couldn't fetch from origin: fatal: no route")
+    assert reason(CheckoutUpdate("failed", detail="error: a\nerror: b")) == "error: b"
+
+
+def test_restart_flags():
+    assert selfupdate.restart_flags(None) == []
+    assert selfupdate.restart_flags({"flags": FLAGS}) == ["--host", "0.0.0.0", "--port", "9000", "--watch=",
+                                                          "--tailnet"]
+    assert selfupdate.restart_flags({"flags": {"watch": "30", "tailnet": "yes", "port": True}}) == ["--watch=30"]
+    assert selfupdate.restart_flags(OLD_LOCK) == ["--host", "127.0.0.1", "--port", "8765"]
+    assert selfupdate.restart_flags({"host": 7, "port": "8765", "flags": None}) == []
 
 
 # ---- the command ---------------------------------------------------------------------------

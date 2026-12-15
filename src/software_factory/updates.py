@@ -17,8 +17,8 @@ from .proc import CommandError
 
 REPO = "stefanwebb/software-factory"
 BRANCH = "main"
-MANUAL = ("Updating from the menu isn't available yet. Update the install the way it was made, then restart the "
-          "server and the menu bar icon.")
+MANUAL = ("This install can't be updated from the menu. Update it the way it was made, then restart the server and "
+          "the menu bar icon.")
 
 
 @dataclass(frozen=True)
@@ -87,24 +87,47 @@ def check(own: str | None, server: str | None, connected: bool) -> Check:
         return Check(None, _reason(e), own, False, connected, server, False)
 
 
-def applies(check: Check | None, connected: bool, server_commit: str | None) -> bool:
+def applies(check: Check | None, connected: bool, server_commit: str | None, installed: str | None = None) -> bool:
     """Whether `check` still shows an update: the icon was behind, or a server was and the icon is still connected
-    to one on the same commit."""
-    if check is None or check.error is not None:
+    to one on the same commit; and its newest commit isn't the one an update from the menu `installed`."""
+    if check is None or check.error is not None or (installed is not None and check.latest == installed):
         return False
     return check.own_behind or (check.server_behind and connected and server_commit == check.server)
 
 
-def dialog(check: Check, connected: bool, server_commit: str | None) -> Dialog:
-    """What a check from the menu says when it ends."""
+def _commits(check: Check) -> list[str]:
+    lines = [f"Menu bar icon: {_short(check.own)}"]
+    if check.connected and (check.server is None or check.server != check.own):
+        lines.append(f"Server: {_short(check.server)}")
+    return lines + [f"Newest on GitHub: {_short(check.latest)}"]
+
+
+def confirmation(check: Check, connected: bool, running: int, old_lock: bool, host: object, port: object) -> Dialog:
+    """The Update / Cancel question before installing `check.latest`. `connected` to a server with `running` jobs;
+    `old_lock` when its server.lock has no flags record (it then comes back on `host`:`port`)."""
+    from .menubar import stop_prompt
+    if connected:
+        server = ["The server will be stopped and started again in the background.", stop_prompt(running),
+                  "A server started in a terminal comes back in the background."]
+        if old_lock:
+            server.append(f"This server didn't record how it was started, so it comes back on {host}:{port} "
+                          "without a tailnet share or --watch.")
+    else:
+        server = ["No server is running; none will be started."]
+    return Dialog(f"Update the factory to {_short(check.latest)}?", "\n".join([*_commits(check), "", " ".join(server)]))
+
+
+def dialog(check: Check, connected: bool, server_commit: str | None, installed: str | None = None) -> Dialog:
+    """What a check from the menu says when it ends, on an install that can't be updated from the menu, or when
+    there is nothing to install. `installed` is the commit an update from the menu installed."""
     if check.error is not None:
         return Dialog("Couldn't check for updates", check.error)
+    if installed is not None and check.latest == installed:
+        return Dialog("The factory is updated",
+                      f"{_short(installed)} is installed; the menu bar icon still runs {_short(check.own)} until you "
+                      "quit it and run `factory menubar` again.")
     if applies(check, connected, server_commit):
-        lines = [f"Menu bar icon: {_short(check.own)}"]
-        if check.connected and (check.server is None or check.server != check.own):
-            lines.append(f"Server: {_short(check.server)}")
-        lines += [f"Newest on GitHub: {_short(check.latest)}", "", MANUAL]
-        return Dialog("A newer commit of the factory is available", "\n".join(lines))
+        return Dialog("A newer commit of the factory is available", "\n".join([*_commits(check), "", MANUAL]))
     if check.own is None:
         return Dialog("The running commit can't be determined",
                       f"The newest on GitHub is {_short(check.latest)}, but this install doesn't record which commit "
