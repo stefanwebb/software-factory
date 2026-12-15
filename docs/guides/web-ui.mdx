@@ -681,6 +681,10 @@ origin starts with `vscode-webview://`; it posts only to the origin of the last 
   replaces the last theme whole.
 - **From the page:** `{ type: "open", url }`, with an `https:` address on another site, for VS Code to open.
 
+The server sends `Content-Security-Policy: frame-ancestors 'self' vscode-webview: vscode-file:`, so only the page
+itself and desktop VS Code can show it in a frame; other websites can't. VS Code running in a browser (vscode.dev,
+code-server) isn't supported.
+
 Anything else is ignored. Questions such as "Run it anyway?" are asked in the page, in both modes, because a
 VS Code webview answers the browser's own confirmation box with "no" without showing it.
 
