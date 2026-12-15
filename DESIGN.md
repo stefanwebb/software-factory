@@ -735,6 +735,14 @@ controls grow to a 44px tap target and the layout becomes a phone's. Anything wi
 columns, tables, the graph and pipeline diagrams) scrolls inside its own container: the document never scrolls
 sideways, so the top bar and the view tabs stay put and a phone never zooms out to fit.
 
+**The editor gets the same page.** VS Code frames the page in an editor tab with `?embed=vscode` in the query;
+navigation changes only the hash, so the mode lasts without storage. Embedded, the page drops the top bar for one
+row of controls, skips the phone rules, notifications and the service worker, and takes the editor's theme colours
+over `postMessage`. That channel is narrow on purpose: the page accepts messages only from its parent with a
+`vscode-webview://` origin, reads them only as checked colours, and posts back (an outside link to open) only to the
+origin of the last message it accepted. The browser and the editor run the same code, so a fix to one is a fix to
+both. Questions are asked in the page rather than with `confirm`, which a webview silently answers "no".
+
 **Someone is told when a job needs them, once.** A job "needs you" when it
 enters `needs-info`, `needs-human` or `approved`, or stops with an error
 (`notify.needs_you`, mirrored by `needsYou` in the page; a test holds the two
