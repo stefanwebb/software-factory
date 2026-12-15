@@ -57,6 +57,11 @@ function activate(context) {
   let active = true;
   const own = update.readFingerprint(__dirname); // this build's fingerprint; null for a hand-built extension
   let offered = null; // the server's build already offered in this window
+  // The tabs' icon: the activity bar's conveyor mark, in the logo's dark blue on light themes, light blue on dark.
+  const tabIcon = {
+    light: vscode.Uri.joinPath(context.extensionUri, "media", "factory-light.svg"),
+    dark: vscode.Uri.joinPath(context.extensionUri, "media", "factory-dark.svg"),
+  };
 
   const home = () => server.factoryHome(process.env, os.homedir());
   const setting = () => vscode.workspace.getConfiguration("softwareFactory").get("path") || "";
@@ -552,6 +557,7 @@ function activate(context) {
   // runs when it is closed while still that tab.
   function adopt(p, tab, onClose) {
     p.webview.options = { enableScripts: true, localResourceRoots: [] };
+    p.iconPath = tabIcon;
     context.subscriptions.push(
       p.webview.onDidReceiveMessage((message) => onMessage(message, tab)),
       p.onDidDispose(onClose),
