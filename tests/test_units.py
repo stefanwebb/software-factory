@@ -1142,11 +1142,13 @@ def test_app_js_shutdown_button():
     render = js[js.index("function renderServerSettings("):]
     render = render[:render.index("\n}\n")]
     button = render[render.index('h("button", { class: "danger"'):]
-    assert "disabled: off" in button[:button.index("Shut down server…")]
+    assert "disabled: off || S.stopped" in button[:button.index("Shut down server…")]  # and once it's shut down
     body = js[js.index("async function shutDown("):]
     body = body[:body.index("\n}\n")]
     assert 0 <= body.index("ask(") < body.index('api("POST", "/api/shutdown"')
     assert "S.stopped = true" in body and "S.es.close()" in body and '$("stopped").hidden = false' in body
+    # act() enables the button again when it's done; after a shutdown it stays disabled
+    assert body.index("await act(button") < body.index("if (S.stopped) button.disabled = true")
     html = static.joinpath("index.html").read_text()
     stopped = html[html.index('id="stopped"'):]
     stopped = stopped[:stopped.index("</div>")]

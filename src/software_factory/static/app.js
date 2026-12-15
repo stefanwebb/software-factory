@@ -2610,8 +2610,8 @@ function renderServerSettings() {
     h("p", { class: "fine" }, "Machine folder: ", h("code", {}, data.home)),
     h("p", { class: "fine" }, data.token_saved ? "login token saved" : "no login token saved"),
     h("div", { class: "shutdown" },
-      h("button", { class: "danger", "data-focus": "shutdown", disabled: off, onclick: (e) => shutDown(e.currentTarget) },
-        "Shut down server…")));
+      h("button", { class: "danger", "data-focus": "shutdown", disabled: off || S.stopped,
+        onclick: (e) => shutDown(e.currentTarget) }, "Shut down server…")));
 }
 
 // How many jobs have a step running, in every repository: what `factory stop` counts from /api/state.
@@ -2628,7 +2628,7 @@ function shutdownQuestion(n) {
 
 async function shutDown(button) {
   if (!(await ask(shutdownQuestion(runningJobs(S.repos)), button, { ok: "Shut down" }))) return;
-  act(button, async () => {
+  await act(button, async () => {
     await api("POST", "/api/shutdown", {});
     S.stopped = true;
     if (S.es) S.es.close();  // the server is going away on purpose: don't keep reconnecting
@@ -2637,6 +2637,7 @@ async function shutDown(button) {
     $("down").hidden = true;
     $("stopped").hidden = false;
   });
+  if (S.stopped) button.disabled = true;  // act() enables it again; there's no server left to shut down
 }
 
 async function saveSettings(button) {
