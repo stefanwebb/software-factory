@@ -1,4 +1,5 @@
-"""`factory` command line: init, serve (--background), stop, add, remove, repos, status, replay, doctor, token."""
+"""`factory` command line: init, serve (--background), stop, menubar, add, remove, repos, status, replay, doctor,
+token."""
 
 from __future__ import annotations
 
@@ -578,6 +579,11 @@ def _serve(args: argparse.Namespace, host: str, port: int, url: str, remote: boo
     return 0
 
 
+def cmd_menubar(args: argparse.Namespace) -> int:
+    from . import menubar
+    return menubar.command()
+
+
 def cmd_add(args: argparse.Namespace) -> int:
     repo, added = machine.add(Path(args.path) if args.path else None)
     print(f"{'Added' if added else 'Already listed:'} {repo.name} ({repo.path})")
@@ -935,6 +941,13 @@ def main(argv: list[str] | None = None) -> int:
                                    "waits until it has. When jobs are running it asks first.")
     p.add_argument("--yes", "-y", action="store_true", help="don't ask when jobs are running")
     p.set_defaults(func=cmd_stop)
+
+    p = sub.add_parser("menubar", help="show the factory's state in the macOS menu bar",
+                       description="Puts an icon in the macOS menu bar that shows whether this machine's factory "
+                                   "server is up, how many jobs are running, and whether a job needs you or "
+                                   "something is broken. It runs detached until you quit it from its menu. Needs "
+                                   "the menubar extra.")
+    p.set_defaults(func=cmd_menubar)
 
     p = sub.add_parser("add", help="put a repository on the list this machine's server serves")
     p.add_argument("path", nargs="?", help="a path inside the repository (default: the current one)")

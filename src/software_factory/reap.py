@@ -1,9 +1,9 @@
 """End the processes an agent run leaves running.
 
 Each run gets a random mark, set as $FACTORY_RUN_MARK on the process it launches, and its process tree is
-sampled while it runs. When the run ends (and, for a run the server was stopped in the middle of, at the next
-startup) every process with proof that the run started it is ended: SIGTERM, then SIGKILL after a grace
-period. Proof is one of
+sampled while it runs, except a sandboxed run in a PID namespace (found by its mark only). When the run ends
+(and, for a run the server was stopped in the middle of, at the next startup) every process with proof that
+the run started it is ended: SIGTERM, then SIGKILL after a grace period. Proof is one of
   - the run's mark in the process's environment;
   - membership of the sampled tree (same pid and same start time);
   - the process group or session of, or descent from, a process proven by either.
@@ -48,8 +48,9 @@ def new_mark() -> str:
     return _secrets.token_hex(16)
 
 
-def sweeps(sandboxed: bool, pid_namespace: bool) -> bool:
-    """Whether a run is tracked and swept: not a sandboxed run whose sandbox kills its PID namespace on exit."""
+def samples(sandboxed: bool, pid_namespace: bool) -> bool:
+    """Whether a run's process tree is sampled: not a sandboxed run whose sandbox kills its PID namespace on exit
+    (that one is swept by its mark only)."""
     return not (sandboxed and pid_namespace)
 
 

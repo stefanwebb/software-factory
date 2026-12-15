@@ -621,6 +621,14 @@ another job, not for you.
 A job that is already waiting when the server starts or the page loads is not
 announced again. A page counts as closed a few seconds after its window goes.
 
+## Without the page: the menu bar icon
+
+On a Mac, `factory menubar` puts an icon in the menu bar that shows the factory's state while no page is open:
+`off` when no server is running, otherwise the number of jobs running and a dot, amber when a job needs you and
+red when a repository couldn't be loaded or its base branch's checks fail. Its menu opens the jobs that need you,
+merges an approved PR, switches Auto-refresh, and starts or stops the server. It needs the `menubar` extra; see
+[`factory menubar`](/reference/cli#factory-menubar).
+
 ## Install it as an app
 
 The page can be installed as a desktop app with its own window and Dock icon.

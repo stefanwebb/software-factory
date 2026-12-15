@@ -199,8 +199,10 @@ not `ps`, which is setuid there and refused by some sandboxes. macOS lets the fa
 own user's environments, and a process an Apple binary starts and detaches within one sample, with
 an environment that can't be read, can be missed. On Linux, srt runs bwrap with `--unshare-pid
 --die-with-parent`: when a sandboxed run exits, the kernel kills everything left in its PID
-namespace (SIGKILL, with no SIGTERM first), so sandboxed runs there are neither sampled nor swept
-(`Sandbox.pid_namespace`). Unsandboxed runs on Linux and all runs on macOS are.
+namespace (SIGKILL, with no SIGTERM first), so sandboxed runs there aren't sampled
+(`Sandbox.pid_namespace`). They still carry the mark and are swept by it when they end and at
+startup, as a backstop in case srt or a configured `[sandbox] binary` stops using a PID namespace.
+Unsandboxed runs on Linux and all runs on macOS are sampled too.
 
 **MCP servers are opt-in per role.** An agent's `--agents` definition lists
 its tools, and Claude Code drops every tool not in that list, MCP tools
@@ -772,6 +774,26 @@ file, so the lock passes to the child without a moment unheld. `factory stop`
 signals only the process that holds the lock, by the pid it wrote, never a pid
 from a file nobody holds; it sends SIGINT, as Ctrl+C would, waits until the
 lock is free and the process gone, and never kills.
+
+**The menu bar icon is a client, in its own process.** `factory menubar` puts
+an icon in the macOS menu bar that says whether the server is up, how many jobs
+have a step running, and whether a job needs a person (amber) or something is
+broken (red). It is a separate, detached process, not part of the server, so
+it can say "off" when the server is stopped or has crashed, and start it
+again. It knows only the server's HTTP API: it finds the port in
+`server.lock`, confirms it with `/api/ping`, follows `/api/events` and keeps
+its own copy of the hub snapshot, and acts through the same routes as the page
+(merge, Auto-refresh) or by running `factory serve --background` and
+`factory stop --yes`. It follows the stream without `notify=1`, so it never
+counts as an open page: the server keeps sending its own desktop notifications,
+and the icon sends none. When the stream ends, or is silent for 15 seconds
+(the server pings every 5), it goes off and reads `server.lock` again, so a
+server that comes back on another port is found. One icon runs per machine,
+held by its own `flock` on `menubar.lock`, passed to the detached child as the
+server's lock is; the child writes its pid there once the icon is up, which is
+what `factory menubar` waits for. PyObjC is an optional extra, imported only by
+`menubar_app.py`, the thin AppKit layer; what the icon and menu say is worked
+out in `menubar.py`, which imports no PyObjC and is tested anywhere.
 
 **Installable, and only as a window.** A manifest, icons and a service worker
 make the page installable as a desktop app. The service worker does one thing:
