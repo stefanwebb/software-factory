@@ -260,7 +260,11 @@ def query_python(value: str) -> RunPython:
     if version < MIN_PYTHON:
         return RunPython(None, [], f"it is Python {major}.{minor}, and browser run needs "
                                    f"{'.'.join(map(str, MIN_PYTHON))} or later")
-    folders, bad = folder_problem(exe, Path(lines[0]))
+    prefix = Path(lines[0])
+    if not lines[0] or not prefix.is_absolute():
+        return RunPython(None, [], "asking it for its version failed: it reported a base prefix that isn't an "
+                                   f"absolute path: {lines[0]!r}")
+    folders, bad = folder_problem(exe, prefix)
     if bad:
         return RunPython(None, [], f"it is in {bad}, and letting the sandbox read that folder would open too much "
                                    "of your home folder")
