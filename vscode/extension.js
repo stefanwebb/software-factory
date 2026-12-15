@@ -4,6 +4,7 @@
 // It finds the machine's one server (server.lock, then /api/ping) every few seconds and frames its page with
 // ?embed=vscode. It starts a server only when someone presses a button, with `factory serve --background` (or
 // `factory serve` in a terminal), and never stops one: closing the tab or VS Code leaves the server running.
+// A job chosen on the board opens in one job tab beside it (?embed=vscode&tab=job), reused for the next job.
 //
 // The page's Review changes asks for a job's changes by name only. The extension fetches the job's /changes itself,
 // checks the commits are in the local repository and opens them in the diff editor; its content provider reads only
@@ -22,14 +23,17 @@ const server = require("./lib/server");
 const view = require("./lib/view");
 
 const VIEW_TYPE = "softwareFactory.board";
+const JOB_VIEW_TYPE = "softwareFactory.job";
 const POLL_INTERVAL = 3000;
 const INSTALL_URL = "https://github.com/stefanwebb/software-factory#install-into-a-project";
 
 let timer = null;
 
 function activate(context) {
-  let panel = null;
-  let shown = null; // what the panel shows: its state and framed URL; its HTML is replaced only when this changes
+  // The window's two tabs, each { panel, shown, target } or null. `shown` is what the panel shows, its state and
+  // framed URL: its HTML is replaced only when that changes. `target` is the job tab's checked job (jobTarget).
+  let board = null;
+  let jobTab = null;
   let found = null; // the last findServer answer; null before the first one
   let phase = "idle"; // "idle", "starting" or "failed": what the last press of Start server led to
   let failure = "";
@@ -55,9 +59,13 @@ function activate(context) {
     status.tooltip = running ? "Open the factory board" : "The factory server isn't running";
   }
 
-  // What the tab shows now, and the factory command's lookup when that is what decided it.
-  function currentState() {
-    if (found && found.running) return { name: "board", src: repos.boardUrl(found.url, repoName(), true) };
+  // What a tab shows now (the board, or the job tab's `target`), and the factory command's lookup when that is
+  // what decided it.
+  function currentState(target) {
+    if (found && found.running) {
+      if (target) return { name: "job", src: repos.jobUrl(found.url, target.repo, target.job) };
+      return { name: "board", src: repos.boardUrl(found.url, repoName(), true) };
+    }
     if (phase === "starting") return { name: "starting" };
     if (phase === "failed") return { name: "failed" };
     const factory = findFactory();
@@ -65,20 +73,34 @@ function activate(context) {
     return { name: "notRunning" };
   }
 
-  function render(force) {
-    if (!panel) return;
-    const state = currentState();
+  function render(tab, force) {
+    if (!tab) return;
+    const state = currentState(tab.target);
     const key = state.name + "\n" + (state.src || "");
-    if (!force && key === shown) return;
-    shown = key;
+    if (!force && key === tab.shown) return;
+    tab.shown = key;
     const nonce = crypto.randomBytes(18).toString("base64");
     let html;
     if (state.name === "board") html = view.boardHtml(state.src, found.origin, nonce);
+    else if (state.name === "job") html = view.jobHtml(state.src, found.origin, nonce, tab.target);
     else if (state.name === "starting") html = view.startingHtml(nonce);
     else if (state.name === "failed") html = view.failedHtml(failure, nonce);
     else if (state.name === "notFound") html = view.notFoundHtml(state.looked, nonce);
     else html = view.notRunningHtml(repos.readRepos(home()), nonce);
-    panel.webview.html = html;
+    tab.panel.webview.html = html;
+    if (tab === board && jobTab) tellBoard();  // a new page: it needs to hear which job is beside it again
+  }
+
+  function renderAll(force) {
+    render(board, force);
+    render(jobTab, force);
+  }
+
+  // Tells the board which job the job tab shows, or that there is none.
+  function tellBoard() {
+    if (!board) return;
+    const target = jobTab && jobTab.target;
+    board.panel.webview.postMessage({ type: "jobTab", repo: target ? target.repo : null, job: target ? target.job : null });
   }
 
   async function check() {
@@ -87,7 +109,7 @@ function activate(context) {
     found = answer;
     if (found.running && phase === "failed") phase = "idle";
     showStatus(found.running);
-    render(false);
+    renderAll(false);
   }
 
   async function poll() {
@@ -105,23 +127,23 @@ function activate(context) {
     const factory = findFactory();
     if (!factory.path) {
       phase = "idle";
-      render(false);
+      renderAll(false);
       return;
     }
     phase = "starting";
-    render(false);
+    renderAll(false);
     const result = await cli.startServer(factory.path, { env: cli.cleanEnv(process.env), cwd: "/" });
     if (!active) return;
     phase = result.ok ? "idle" : "failed";
     failure = result.ok ? "" : result.output;
     if (result.ok) await check();
-    else render(false);
+    else renderAll(false);
   }
 
   function startInTerminal() {
     const factory = findFactory();
     if (!factory.path) {
-      render(false);
+      renderAll(false);
       return;
     }
     const terminal = vscode.window.createTerminal({
@@ -152,7 +174,7 @@ function activate(context) {
     if (!picked || !picked.length) return;
     await vscode.workspace.getConfiguration("softwareFactory")
       .update("path", picked[0].fsPath, vscode.ConfigurationTarget.Global);
-    render(false);
+    renderAll(false);
     await check();
   }
 
@@ -254,6 +276,10 @@ function activate(context) {
       if (url) vscode.env.openExternal(vscode.Uri.parse(url, true));
       return;
     }
+    if (message.type === "openJob") {
+      openJob(message);
+      return;
+    }
     if (message.type === "review") {
       const asked = review.parseMessage(message);
       if (asked) {
@@ -270,30 +296,69 @@ function activate(context) {
     else if (message.command === "install") vscode.env.openExternal(vscode.Uri.parse(INSTALL_URL, true));
   }
 
-  // Makes `p` the window's one panel and renders it (as soon as there is an answer from the server).
-  function adopt(p) {
-    panel = p;
-    shown = null;
+  // Makes `p` one of the window's tabs and renders it (as soon as there is an answer from the server); `onClose`
+  // runs when it is closed while still that tab.
+  function adopt(p, tab, onClose) {
     p.webview.options = { enableScripts: true, localResourceRoots: [] };
     context.subscriptions.push(
       p.webview.onDidReceiveMessage(onMessage),
-      p.onDidDispose(() => {
-        if (panel === p) {
-          panel = null;
-          shown = null;
-        }
-      }),
+      p.onDidDispose(onClose),
     );
-    if (found) render(true);
+    if (found) render(tab, true);
     else poll();
   }
 
-  function openBoard() {
-    if (panel) {
-      panel.reveal(vscode.ViewColumn.Active);
+  // Makes `p` the window's one board.
+  function adoptBoard(p) {
+    const tab = { panel: p, shown: null, target: null };
+    board = tab;
+    adopt(p, tab, () => {
+      if (board === tab) board = null;
+    });
+  }
+
+  // Makes `p` the window's one job tab, showing `target`, and tells the board.
+  function adoptJob(p, target) {
+    const tab = { panel: p, shown: null, target };
+    jobTab = tab;
+    p.title = target.label;
+    adopt(p, tab, () => {
+      if (jobTab !== tab) return;
+      jobTab = null;
+      tellBoard();
+    });
+    tellBoard();
+  }
+
+  const listedNames = () => repos.readRepos(home()).map((r) => r.name);
+
+  // The page's openJob: shows that job in the job tab beside the board, opening the tab or reusing it wherever it is.
+  function openJob(message) {
+    const target = repos.jobTarget(message, listedNames());
+    if (!target) return;
+    if (!jobTab) {
+      adoptJob(vscode.window.createWebviewPanel(JOB_VIEW_TYPE, target.label, vscode.ViewColumn.Beside, {
+        enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [],
+      }), target);
       return;
     }
-    adopt(vscode.window.createWebviewPanel(VIEW_TYPE, "Factory", vscode.ViewColumn.Active, {
+    if (jobTab.target.repo === target.repo && jobTab.target.job === target.job) {
+      jobTab.panel.reveal();
+      return;
+    }
+    jobTab.target = target;
+    jobTab.panel.title = target.label;
+    render(jobTab, false);
+    jobTab.panel.reveal();
+    tellBoard();
+  }
+
+  function openBoard() {
+    if (board) {
+      board.panel.reveal(vscode.ViewColumn.Active);
+      return;
+    }
+    adoptBoard(vscode.window.createWebviewPanel(VIEW_TYPE, "Factory", vscode.ViewColumn.Active, {
       enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [],
     }));
   }
@@ -311,7 +376,18 @@ function activate(context) {
     vscode.commands.registerCommand("softwareFactory.openInBrowser", openInBrowser),
     vscode.window.registerWebviewPanelSerializer(VIEW_TYPE, {
       async deserializeWebviewPanel(p) {
-        adopt(p);
+        adoptBoard(p);
+      },
+    }),
+    // a job tab comes back on the job its state names, checked again; anything else closes it
+    vscode.window.registerWebviewPanelSerializer(JOB_VIEW_TYPE, {
+      async deserializeWebviewPanel(p, state) {
+        const target = repos.jobTarget(state, listedNames());
+        if (!target || jobTab) {
+          p.dispose();
+          return;
+        }
+        adoptJob(p, target);
       },
     }),
     { dispose: () => { active = false; } },

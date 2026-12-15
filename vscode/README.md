@@ -10,6 +10,9 @@ mode (`?embed=vscode`), so the board takes the editor's theme and outside links 
   VS Code closes) and **Start in a terminal** (`factory serve` in an editor terminal). The extension never stops a
   server: use `factory stop`.
 - The tab's title bar has a button to open the board in your browser.
+- Choosing a job on the board opens it in one job tab beside the board, without the side list of jobs or the link
+  back to the board. Choosing another job reuses that tab, wherever it is, and the board marks the job open beside
+  it. Both tabs come back after a window reload.
 - On a job's page, **Review changes** opens the job's changes in VS Code's multi-file diff editor, and a click on a
   changed file opens its diff. Both are read from the local repository; when that can't be done, a message says
   why and offers the pull request on GitHub.

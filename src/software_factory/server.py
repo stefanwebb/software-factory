@@ -1,6 +1,6 @@
 """The machine's one web server: a JSON API, two SSE streams, the static UI and what makes it installable.
 
-    GET  /api/ping                            is this a factory server, and which version
+    GET  /api/ping                            is this a factory server, its version and commit
     GET  /api/state                           every repository on the list, with its jobs, queue and totals
     GET  /api/events                          SSE: every repository's job, run, issues and notice events
     POST /api/repos/sync                      re-read the machine's list of repositories
@@ -76,7 +76,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, input_requests, machine, pipeline
+from . import __version__, input_requests, machine, pipeline, revision
 from .budget import RateLimited
 from .config import ConfigError
 from .factory import Factory
@@ -238,6 +238,7 @@ def create_app(target: Hub | Factory) -> FastAPI:
 
     app = FastAPI(title="Software factory", lifespan=lifespan)
     app.state.hub = hub
+    app.state.commit = revision.running().commit  # the commit this server started from, for /api/ping
     app.state.tailnet_host = None  # the machine's tailnet name while `factory serve --tailnet` shares the page
     app.state.tailnet_locked = False  # True once `factory serve --tailnet` has a share, pending or not (cli.py)
     app.state.tailnet_users = ()  # config.toml's [server] tailnet_users: the logins allowed while shared (cli.py)
@@ -314,7 +315,7 @@ def create_app(target: Hub | Factory) -> FastAPI:
 
     @app.get("/api/ping")
     async def ping():
-        return {"app": "software-factory", "version": __version__}
+        return {"app": "software-factory", "version": __version__, "commit": app.state.commit}
 
     @app.get("/api/state")
     async def state():

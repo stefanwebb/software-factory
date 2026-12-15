@@ -632,7 +632,9 @@ announced again. A page counts as closed a few seconds after its window goes.
 On a Mac, `factory menubar` puts an icon in the menu bar that shows the factory's state while no page is open:
 `off` when no server is running, otherwise the number of jobs running and a dot, amber when a job needs you and
 red when a repository couldn't be loaded or its base branch's checks fail. Its menu opens the jobs that need you,
-merges an approved PR, switches Auto-refresh, and starts or stops the server. It needs the `menubar` extra; see
+merges an approved PR, switches Auto-refresh, and starts or stops the server. Its **About Software Factory** item
+says which commit of the factory is running, and when it was made; when the server (whose `/api/ping` answer has
+its `commit`) runs another commit, it shows both. It needs the `menubar` extra; see
 [`factory menubar`](/reference/cli#factory-menubar).
 
 ## Install it as an app
@@ -708,9 +710,17 @@ origin starts with `vscode-webview://`; it posts only to the origin of the last 
   `high-contrast-light`, and `colors` (optional) maps VS Code colour ids such as `editor.background` to CSS colours.
   Only hex, `rgb()`/`rgba()` and `hsl()`/`hsla()` colours are used; anything else is left out. Each message
   replaces the last theme whole.
+- **To the page:** `{ type: "jobTab", repo, job }`, the job open in VS Code's job tab beside the board, or both
+  `null` when none is. The board marks that job's card and graph node.
 - **From the page:** `{ type: "open", url }`, with an `https:` address on another site, for VS Code to open; and
   `{ type: "review", repo, job, path? }`, to show a job's changes (one file's, with `path`) in the diff editor. It
   names the job only: the extension looks up the commits and files itself.
+- **From the page:** `{ type: "openJob", repo, job, issue, title }`, when a job the page knows is chosen after VS Code
+  has spoken. The page doesn't show the job itself: VS Code shows it in its job tab. It carries names only; VS Code
+  builds the job's address.
+
+With `tab=job` as well (`?embed=vscode&tab=job#/r/<repo>/job/<id>`), the page is VS Code's job tab: it shows the job
+without the side list of jobs or the link back to the board, and Escape doesn't leave the job.
 
 The server sends `Content-Security-Policy: frame-ancestors 'self' vscode-webview: vscode-file:`, so only the page
 itself and desktop VS Code can show it in a frame; other websites can't. VS Code running in a browser (vscode.dev,

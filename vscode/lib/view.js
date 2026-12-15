@@ -1,6 +1,8 @@
 "use strict";
-// The webview's HTML: the framed board, and the extension's own screens for when the server isn't running.
+// The webviews' HTML: the framed board and job tab, and the extension's own screens for when the server isn't running.
 // Pure functions of their arguments; every text from a file or a command is escaped.
+
+const { JOB_ID, MAX_REPO } = require("./repos");
 
 // The VS Code colour ids the page's THEME_MAP (static/app.js) reads; a test keeps the two in step.
 const THEME_COLOR_IDS = [
@@ -70,14 +72,19 @@ const BOARD_STYLE = "html, body { margin: 0; padding: 0; width: 100%; height: 10
   + " iframe { display: block; border: 0; width: 100%; height: 100%; }";
 
 // Sends the frame the editor's theme ({ type: "theme", kind, colors }, as the page's acceptMessage takes it) on
-// load and on every theme change, and relays the page's { type: "open", url } and { type: "review", repo, job,
-// path? } to the extension, each as a new object with only those fields.
-function boardScript(origin) {
+// load and on every theme change, and relays the page's { type: "open", url }, { type: "openJob", … } and
+// { type: "review", repo, job, path? } to the extension, each as a new object with only those fields. The last
+// well-formed { type: "jobTab", repo, job } from the extension goes to the frame on receipt and on every load. A job
+// tab passes `state` ({ repo, job, issue, title }), kept for VS Code to restore it with.
+function frameScript(origin, state) {
   return `(function () {
   const vscode = acquireVsCodeApi();
   const ORIGIN = ${scriptLiteral(origin)};
   const IDS = ${scriptLiteral(THEME_COLOR_IDS)};
-  const frame = document.getElementById("board");
+  const JOB_ID = ${JOB_ID};
+  const frame = document.getElementById("board");${state ? `
+  vscode.setState(${scriptLiteral(state)});` : ""}
+  let jobTab = null;
   function kind() {
     const c = document.body.classList;
     if (c.contains("vscode-high-contrast-light")) return "high-contrast-light";
@@ -97,17 +104,40 @@ function boardScript(origin) {
   function sendTheme() {
     if (frame.contentWindow) frame.contentWindow.postMessage({ type: "theme", kind: kind(), colors: colors() }, ORIGIN);
   }
-  frame.addEventListener("load", sendTheme);
+  function sendJobTab() {
+    if (jobTab && frame.contentWindow) frame.contentWindow.postMessage(jobTab, ORIGIN);
+  }
+  function validJobTab(data) {
+    if (data.repo === null && data.job === null) return true;
+    return typeof data.repo === "string" && data.repo.length >= 1 && data.repo.length <= ${MAX_REPO}
+      && !/\\p{Cc}/u.test(data.repo) && typeof data.job === "string" && JOB_ID.test(data.job);
+  }
+  frame.addEventListener("load", () => {
+    sendTheme();
+    sendJobTab();
+  });
   new MutationObserver(sendTheme).observe(document.body, { attributes: true, attributeFilter: ["class"] });
   new MutationObserver(sendTheme).observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
   window.addEventListener("message", (event) => {
-    if (event.source !== frame.contentWindow || event.origin !== ORIGIN) return;
     const data = event.data;
     if (!data || typeof data !== "object") return;
-    if (data.type === "open" && typeof data.url === "string") {
-      vscode.postMessage({ type: "open", url: data.url });
-    } else if (data.type === "review" && typeof data.repo === "string" && typeof data.job === "string"
-               && (data.path === undefined || typeof data.path === "string")) {
+    if (event.source !== frame.contentWindow) {  // from the extension
+      if (data.type !== "jobTab" || !validJobTab(data)) return;
+      jobTab = { type: "jobTab", repo: data.repo, job: data.job };
+      sendJobTab();
+      return;
+    }
+    if (event.origin !== ORIGIN) return;
+    if (data.type === "open" && typeof data.url === "string") vscode.postMessage({ type: "open", url: data.url });
+    if (data.type === "openJob") {
+      const out = { type: "openJob" };
+      for (const [key, type] of [["repo", "string"], ["job", "string"], ["issue", "number"], ["title", "string"]]) {
+        if (typeof data[key] === type) out[key] = data[key];
+      }
+      vscode.postMessage(out);
+    }
+    if (data.type === "review" && typeof data.repo === "string" && typeof data.job === "string"
+        && (data.path === undefined || typeof data.path === "string")) {
       const review = { type: "review", repo: data.repo, job: data.job };
       if (typeof data.path === "string") review.path = data.path;
       vscode.postMessage(review);
@@ -116,15 +146,26 @@ function boardScript(origin) {
 })();`;
 }
 
-// The board: one full-size frame pointed straight at the server.
-function boardHtml(src, origin, nonce) {
+function frameHtml(src, origin, nonce, title, state) {
   return `${head(csp(origin, nonce), nonce, BOARD_STYLE)}
 <body>
-<iframe id="board" title="Factory board" src="${escapeHtml(src)}"></iframe>
-<script nonce="${escapeHtml(nonce)}">${boardScript(origin)}</script>
+<iframe id="board" title="${escapeHtml(title)}" src="${escapeHtml(src)}"></iframe>
+<script nonce="${escapeHtml(nonce)}">${frameScript(origin, state)}</script>
 </body>
 </html>
 `;
+}
+
+// The board: one full-size frame pointed straight at the server.
+function boardHtml(src, origin, nonce) {
+  return frameHtml(src, origin, nonce, "Factory board", null);
+}
+
+// The job tab beside the board: the same frame on one job's address. `target` is the checked
+// { repo, job, issue, title }, kept as the webview's state so that VS Code can restore the tab after a reload.
+function jobHtml(src, origin, nonce, target) {
+  const { repo, job, issue, title } = target;
+  return frameHtml(src, origin, nonce, "Factory job", { repo, job, issue, title });
 }
 
 const SCREEN_STYLE = `
@@ -203,5 +244,5 @@ function notFoundHtml(looked, nonce) {
 
 module.exports = {
   THEME_COLOR_IDS, escapeHtml, csp, safeExternal, statusText,
-  boardHtml, notRunningHtml, startingHtml, failedHtml, notFoundHtml,
+  boardHtml, jobHtml, notRunningHtml, startingHtml, failedHtml, notFoundHtml,
 };

@@ -71,15 +71,16 @@ const Uri = {
 function createWebviewPanel(viewType, title, column, options) {
   const onMessage = event(), onDispose = event();
   const panel = {
-    viewType, title, column, options, reveals: 0, htmls: [], disposed: false,
+    viewType, title, column, options, reveals: 0, revealedTo: [], htmls: [], posted: [], disposed: false,
+    get viewColumn() { return column; },
     webview: {
       options: {}, current: "",
       get html() { return this.current; },
       set html(value) { this.current = value; panel.htmls.push(value); },
       onDidReceiveMessage: onMessage,
-      postMessage: async () => true,
+      postMessage: async (message) => { panel.posted.push(message); return true; },
     },
-    reveal() { panel.reveals++; },
+    reveal(to) { panel.reveals++; panel.revealedTo.push(to === undefined ? null : to); },
     onDidDispose: onDispose,
     dispose() { panel.disposed = true; onDispose.fire(); },
     send: (message) => onMessage.fire(message),
@@ -250,7 +251,8 @@ def test_package_json_and_activation():
     pkg = json.loads((EXT / "package.json").read_text())
     assert "dependencies" not in pkg and "devDependencies" not in pkg
     assert pkg["license"] == "MIT" and pkg["main"] == "./extension.js" and pkg["engines"] == {"vscode": "^1.74.0"}
-    assert pkg["activationEvents"] == ["onStartupFinished", "onWebviewPanel:softwareFactory.board"]
+    assert pkg["activationEvents"] == ["onStartupFinished", "onWebviewPanel:softwareFactory.board",
+                                       "onWebviewPanel:softwareFactory.job"]
     contributes = pkg["contributes"]
     assert not {"keybindings", "viewsContainers", "views"} & set(contributes)
     setting = contributes["configuration"]["properties"]["softwareFactory.path"]
@@ -262,7 +264,7 @@ def test_package_json_and_activation():
     assert commands == {"softwareFactory.openBoard", "softwareFactory.openInBrowser"}
     out = in_vscode("done({ commands: Object.keys(rec.commands), serializers: Object.keys(rec.serializers) });")
     assert set(out["commands"]) >= commands
-    assert out["serializers"] == ["softwareFactory.board"]
+    assert out["serializers"] == ["softwareFactory.board", "softwareFactory.job"]
 
 
 def test_theme_ids_cover_the_pages_theme_map():
@@ -706,7 +708,7 @@ def git_logger(tmp_path: Path) -> tuple[dict, Path]:
     return {"PATH": f"{tmp_path / 'logbin'}{os.pathsep}{os.environ['PATH']}"}, log
 
 
-OPEN_BOARD = """
+OPEN_REVIEW_BOARD = """
     rec.commands["softwareFactory.openBoard"]();
     await until(() => panel().webview.html.includes("<iframe"));
 """
@@ -745,7 +747,7 @@ def test_review_opens_multi_file_diff(machine_home, tmp_path):
     routes = {"/api/ping": (200, FACTORY_PING), f"{job_path(REPO, JOB)}/changes": (200, json.dumps(changes_answer(base, head)))}
     with routed_server(routes) as (url, requested):
         write_lock(machine_home, url)
-        out = in_vscode(OPEN_BOARD + f"""
+        out = in_vscode(OPEN_REVIEW_BOARD + f"""
             panel().send({{ type: "review", repo: {json.dumps(REPO)}, job: {json.dumps(JOB)} }});
             await until(() => rec.executed.length);
             await sleep(200);
@@ -776,7 +778,7 @@ def test_review_one_file_and_refused_path(machine_home, tmp_path):
     routes = {"/api/ping": (200, FACTORY_PING), f"{job_path(REPO, JOB)}/changes": (200, json.dumps(changes_answer(base, head)))}
     with routed_server(routes) as (url, requested):
         write_lock(machine_home, url)
-        out = in_vscode(OPEN_BOARD + f"""
+        out = in_vscode(OPEN_REVIEW_BOARD + f"""
             const send = (path) => panel().send({{ type: "review", repo: {json.dumps(REPO)}, job: {json.dumps(JOB)}, path }});
             send("renamed.txt");
             await until(() => rec.executed.length);
@@ -808,7 +810,7 @@ def test_content_provider_refuses_unregistered(machine_home, tmp_path):
     routes = {"/api/ping": (200, FACTORY_PING), f"{job_path(REPO, JOB)}/changes": (200, json.dumps(changes_answer(base, head)))}
     with routed_server(routes) as (url, _):
         write_lock(machine_home, url)
-        out = in_vscode(OPEN_BOARD + f"""
+        out = in_vscode(OPEN_REVIEW_BOARD + f"""
             panel().send({{ type: "review", repo: {json.dumps(REPO)}, job: {json.dumps(JOB)} }});
             await until(() => rec.executed.length);
             require("fs").writeFileSync({json.dumps(str(log))}, "");
@@ -850,7 +852,7 @@ def test_review_falls_back_to_github(machine_home, tmp_path):
              ("ghost", "nopr"), ("ghost", "http"), ("ghost", "js")]
     with routed_server(routes) as (url, _):
         write_lock(machine_home, url)
-        out = in_vscode(OPEN_BOARD + f"""
+        out = in_vscode(OPEN_REVIEW_BOARD + f"""
             const results = [];
             for (const [repo, job] of {json.dumps(cases)}) {{
               CONFIG.noChanges = job === {json.dumps(JOB)};
@@ -899,7 +901,7 @@ def test_malformed_review_messages_are_ignored(machine_home, tmp_path):
            [ok], "review"]
     with routed_server(routes) as (url, requested):
         write_lock(machine_home, url)
-        out = in_vscode(OPEN_BOARD + f"""
+        out = in_vscode(OPEN_REVIEW_BOARD + f"""
             const before = {{ requests: 0 }};
             for (const message of {json.dumps(bad)}) panel().send(message);
             await sleep(500);
@@ -921,3 +923,244 @@ def test_get_json():
         s.listen()
         assert node_value(f"server.getJson('http://127.0.0.1:{s.getsockname()[1]}/', 300)") == {
             "ok": False, "error": "no answer in time"}
+
+
+# ---- the job tab beside the board -----------------------------------------------------------------------------
+
+
+FIX_IT = {"type": "openJob", "repo": "my repo", "job": "012-fix-it", "issue": 12, "title": "Fix it"}
+OTHER = {"type": "openJob", "repo": "my repo", "job": "013-other", "issue": 13, "title": "Other"}
+
+# Opens the board on a running server and waits for it to frame the page.
+OPEN_BOARD = """
+    rec.commands["softwareFactory.openBoard"]();
+    const board = rec.panels[0];
+    await until(() => board.webview.html.includes("<iframe"));
+    const jobPanel = () => rec.panels.find((p) => p.viewType === "softwareFactory.job");
+"""
+
+
+def list_repo(home: Path, tmp_path: Path) -> None:
+    (home / "repos.json").write_text(json.dumps({"repos": [{"name": "my repo", "path": str(tmp_path / "repo")}]}))
+
+
+@pytest.fixture
+def job_server(machine_home, tmp_path):
+    """A server that answers /api/ping, named in server.lock, with "my repo" on the machine's list; yields its URL."""
+    list_repo(machine_home, tmp_path)
+    with http_server(200, FACTORY_PING) as url:
+        write_lock(machine_home, url)
+        yield url
+
+
+def job_src(url: str, job: str) -> str:
+    return f'src="{url}?embed=vscode&amp;tab=job#/r/my%20repo/job/{job}"'
+
+
+def test_open_job_opens_one_tab_beside_the_board(job_server):
+    out = in_vscode(OPEN_BOARD + f"""
+        board.send({json.dumps(FIX_IT)});
+        await until(() => jobPanel() && jobPanel().webview.html.includes("<iframe"));
+        const p = jobPanel();
+        done({{ panels: rec.panels.length, column: p.column, title: p.title, html: p.webview.html, options: p.options,
+                webviewOptions: p.webview.options, posted: board.posted, jobPosted: p.posted }});
+    """)
+    assert out["panels"] == 2 and out["column"] == -2  # ViewColumn.Beside
+    assert out["title"] == "#12 Fix it"
+    assert job_src(job_server, "012-fix-it") in out["html"] and out["html"].count("<iframe") == 1
+    assert f"frame-src {job_server.rstrip('/')};" in policy(out["html"])
+    assert out["options"] == {"enableScripts": True, "retainContextWhenHidden": True, "localResourceRoots": []}
+    assert out["webviewOptions"] == {"enableScripts": True, "localResourceRoots": []}
+    assert out["posted"] == [{"type": "jobTab", "repo": "my repo", "job": "012-fix-it"}]
+    assert out["jobPosted"] == []
+
+
+def test_another_job_reuses_the_tab(job_server):
+    out = in_vscode(OPEN_BOARD + f"""
+        board.send({json.dumps(FIX_IT)});
+        await until(() => jobPanel() && jobPanel().webview.html.includes("<iframe"));
+        const p = jobPanel();
+        const before = p.htmls.length;
+        p.send({json.dumps(OTHER)});  // a job link inside the job tab goes the same way
+        done({{ panels: rec.panels.length, title: p.title, html: p.webview.html, htmls: p.htmls.length - before,
+                reveals: p.revealedTo, posted: board.posted }});
+    """)
+    assert out["panels"] == 2 and out["title"] == "#13 Other" and out["htmls"] == 1
+    assert job_src(job_server, "013-other") in out["html"] and "012-fix-it" not in out["html"]
+    assert out["reveals"] == [None]  # wherever it is
+    assert out["posted"] == [{"type": "jobTab", "repo": "my repo", "job": "012-fix-it"},
+                             {"type": "jobTab", "repo": "my repo", "job": "013-other"}]
+
+
+def test_same_job_only_reveals(job_server):
+    out = in_vscode(OPEN_BOARD + f"""
+        board.send({json.dumps(FIX_IT)});
+        await until(() => jobPanel() && jobPanel().webview.html.includes("<iframe"));
+        const p = jobPanel();
+        const before = {{ reveals: p.reveals, htmls: p.htmls.length, posted: board.posted.length }};
+        board.send({json.dumps({**FIX_IT, "title": "Renamed"})});
+        done({{ before, reveals: p.reveals, htmls: p.htmls.length, posted: board.posted.length, title: p.title,
+                panels: rec.panels.length }});
+    """)
+    before = out.pop("before")
+    assert out == {"reveals": before["reveals"] + 1, "htmls": before["htmls"], "posted": before["posted"],
+                   "title": "#12 Fix it", "panels": 2}
+
+
+def test_closing_the_job_tab_tells_the_board(job_server):
+    out = in_vscode(OPEN_BOARD + f"""
+        board.send({json.dumps(FIX_IT)});
+        await until(() => jobPanel() && jobPanel().webview.html.includes("<iframe"));
+        jobPanel().dispose();
+        board.send({json.dumps(OTHER)});  // a new job tab after the old one closed
+        await until(() => rec.panels.length === 3);
+        done({{ posted: board.posted, last: rec.panels[2].title }});
+    """)
+    assert out["posted"] == [{"type": "jobTab", "repo": "my repo", "job": "012-fix-it"},
+                             {"type": "jobTab", "repo": None, "job": None},
+                             {"type": "jobTab", "repo": "my repo", "job": "013-other"}]
+    assert out["last"] == "#13 Other"
+
+
+def test_malformed_open_job_is_refused(job_server):
+    bad = [{**FIX_IT, "repo": "unlisted"}, {**FIX_IT, "repo": "r" * 101}, {**FIX_IT, "repo": "my\x00repo"},
+           {**FIX_IT, "repo": "my repo\n"}, {**FIX_IT, "repo": ""}, {**FIX_IT, "repo": 3},
+           *({**FIX_IT, "job": job} for job in ("../x", "a/b", "http://evil/", "a" * 121, "", "-x", ".x", 12)),
+           *({**FIX_IT, "issue": issue} for issue in (1.5, 0, -3, "12", 2e9, None)),
+           *({**FIX_IT, "title": title} for title in (None, 3, ["x"])),
+           {"type": "openJob", "url": f"{job_server}?embed=vscode&tab=job#/r/my%20repo/job/012-fix-it"},
+           {k: v for k, v in FIX_IT.items() if k != "title"}]
+    out = in_vscode(OPEN_BOARD + f"""
+        for (const message of {json.dumps(bad)}) board.send(message);
+        await sleep(100);
+        const refused = {{ panels: rec.panels.length, posted: board.posted.length }};
+        board.send({json.dumps({**FIX_IT, "url": "https://evil.example/"})});
+        await until(() => jobPanel() && jobPanel().webview.html.includes("<iframe"));
+        done({{ refused, html: jobPanel().webview.html, opened: rec.opened }});
+    """)
+    assert out["refused"] == {"panels": 1, "posted": 0}
+    assert job_src(job_server, "012-fix-it") in out["html"] and "evil" not in out["html"]
+    assert out["opened"] == []
+    assert node_value("repos.jobTarget({ repo: 'my repo', job: 'a' + 'b'.repeat(119), issue: 1e9, title: '' }, "
+                      "['my repo'])")["job"] == "a" + "b" * 119
+
+
+def test_long_title_is_cut(job_server):
+    title = "Fix\nthe " + "x" * 200
+    out = in_vscode(OPEN_BOARD + f"""
+        board.send({json.dumps({**FIX_IT, "title": title})});
+        await until(() => jobPanel() && jobPanel().webview.html.includes("<iframe"));
+        done({{ title: jobPanel().title, html: jobPanel().webview.html }});
+    """)
+    assert len(out["title"]) == 60 and out["title"].endswith("…") and out["title"].startswith("#12 Fix the xxx")
+    assert "\n" not in out["title"]
+    assert node_value("repos.jobTarget({ repo: 'r', job: 'j', issue: 7, title: '  \\t' }, ['r']).label") == "#7"
+    assert node_value("repos.jobTarget({ repo: 'r', job: 'j', issue: 7, title: '😀'.repeat(80) }, ['r']).label") == (
+        "#7 " + "😀" * 56 + "…")
+
+
+def test_job_tab_is_restored(job_server):
+    state = {k: v for k, v in FIX_IT.items() if k != "type"}
+    out = in_vscode(f"""
+        const restored = createWebviewPanel("softwareFactory.job", "old title", 1, {{}});
+        await rec.serializers["softwareFactory.job"].deserializeWebviewPanel(restored, {json.dumps(state)});
+        await until(() => restored.webview.html.includes("<iframe"));
+        const bad = createWebviewPanel("softwareFactory.job", "x", 1, {{}});
+        await rec.serializers["softwareFactory.job"].deserializeWebviewPanel(bad, {json.dumps({**state, "job": "../x"})});
+        const missing = createWebviewPanel("softwareFactory.job", "x", 1, {{}});
+        await rec.serializers["softwareFactory.job"].deserializeWebviewPanel(missing, undefined);
+        rec.commands["softwareFactory.openBoard"]();
+        const board = rec.panels[3];
+        await until(() => board.webview.html.includes("<iframe") && board.posted.length);
+        done({{ title: restored.title, html: restored.webview.html, disposed: [restored.disposed, bad.disposed,
+                missing.disposed], htmls: [bad.htmls.length, missing.htmls.length], posted: board.posted }});
+    """)
+    assert out["title"] == "#12 Fix it" and job_src(job_server, "012-fix-it") in out["html"]
+    assert out["disposed"] == [False, True, True] and out["htmls"] == [0, 0]
+    assert out["posted"] == [{"type": "jobTab", "repo": "my repo", "job": "012-fix-it"}]  # a board opened later
+
+
+def test_job_tab_follows_the_server(machine_home, tmp_path):
+    list_repo(machine_home, tmp_path)
+    with http_server(200, FACTORY_PING) as url:
+        out = in_vscode(f"""
+            rec.commands["softwareFactory.openBoard"]();
+            const board = rec.panels[0];
+            await until(() => board.webview.html.includes("isn't running"));
+            board.send({json.dumps(FIX_IT)});
+            const p = rec.panels[1];
+            await until(() => p.webview.html.includes("isn't running"));
+            const off = p.webview.html;
+            p.send({{ command: "nonsense" }});
+            require("fs").writeFileSync(process.env.FACTORY_HOME + "/server.lock", JSON.stringify({{ url: {json.dumps(url)} }}));
+            await until(() => p.webview.html.includes("<iframe") && board.webview.html.includes("<iframe"));
+            await until(() => board.posted.length === 2);
+            done({{ off, on: p.webview.html, title: p.title, posted: board.posted }});
+        """)
+    assert "Start server" in out["off"] and "<iframe" not in out["off"]
+    assert job_src(url, "012-fix-it") in out["on"] and out["title"] == "#12 Fix it"
+    # once when it opened, and again when the board's new page framed the server
+    assert out["posted"] == [{"type": "jobTab", "repo": "my repo", "job": "012-fix-it"}] * 2
+
+
+def test_job_html():
+    evil = "</script><img src=x onerror=alert(1)>"
+    target = {"repo": "my repo", "job": "012-fix-it", "issue": 12, "title": evil}
+    page = node_value(f"view.jobHtml('http://localhost:8765/?embed=vscode&tab=job#/r/my%20repo/job/012-fix-it', "
+                      f"'http://localhost:8765', 'abc', {json.dumps(target)})")
+    assert policy(page) == ("default-src 'none'; frame-src http://localhost:8765; script-src 'nonce-abc'; "
+                            "style-src 'nonce-abc'")
+    assert page.count("<iframe") == 1 and 'title="Factory job"' in page
+    assert 'src="http://localhost:8765/?embed=vscode&amp;tab=job#/r/my%20repo/job/012-fix-it"' in page
+    assert '"*"' not in page and "vscode.setState(" in page
+    assert "<img" not in page and page.count("</script>") == 1
+    assert "<script src" not in page and "<link" not in page
+
+
+# The frame's script under node: a stand-in window, document, frame and acquireVsCodeApi; `body` runs after it.
+FRAME_SCRIPT = r"""
+const sent = [], toFrame = [], listeners = {}, loads = [];
+let state = null;
+const frameWindow = { postMessage: (data, origin) => toFrame.push([data, origin]) };
+const frame = { contentWindow: frameWindow, addEventListener: (type, fn) => loads.push(fn) };
+global.acquireVsCodeApi = () => ({ postMessage: (m) => sent.push(m), setState: (s) => { state = s; } });
+global.document = { getElementById: () => frame, body: { classList: { contains: () => false } }, documentElement: {} };
+global.getComputedStyle = () => ({ getPropertyValue: () => "" });
+global.MutationObserver = class { observe() {} };
+global.window = { addEventListener: (type, fn) => { listeners[type] = fn; } };
+const fromFrame = (data, origin = "http://localhost:8765") => listeners.message({ source: frameWindow, origin, data });
+const fromExtension = (data) => listeners.message({ source: null, origin: "vscode-webview://x", data });
+"""
+
+
+def run_frame_script(page: str, body: str):
+    script = re.search(r'<script nonce="[^"]*">(.*?)</script>', page, re.S).group(1)
+    return run_node(FRAME_SCRIPT + script + "\n" + body)
+
+
+def test_frame_script_relays_and_forwards():
+    board = node_value("view.boardHtml('http://localhost:8765/?embed=vscode', 'http://localhost:8765', 'n')")
+    out = run_frame_script(board, """
+        fromFrame({ type: "openJob", repo: "r", job: "j", issue: 3, title: "t", url: "https://evil/" });
+        fromFrame({ type: "openJob", repo: 3, job: "j", issue: "3", title: null });
+        fromFrame({ type: "openJob", repo: "r", job: "j", issue: 3, title: "t" }, "https://evil");
+        fromFrame({ type: "open", url: "https://example.com/" });
+        fromExtension({ type: "jobTab", repo: "r", job: "../x" });
+        fromExtension({ type: "jobTab", repo: "r", job: null });
+        fromExtension({ type: "theme", kind: "dark" });
+        fromExtension({ type: "jobTab", repo: "r", job: "012-j", extra: 1 });
+        loads.forEach((fn) => fn());
+        fromExtension({ type: "jobTab", repo: null, job: null });
+        console.log(JSON.stringify({ sent, toFrame: toFrame.filter(([d]) => d.type !== "theme"), state,
+                                     themes: toFrame.filter(([d]) => d.type === "theme").length }));
+    """)
+    assert out["sent"] == [{"type": "openJob", "repo": "r", "job": "j", "issue": 3, "title": "t"},
+                           {"type": "openJob", "job": "j"}, {"type": "open", "url": "https://example.com/"}]
+    tab = {"type": "jobTab", "repo": "r", "job": "012-j"}
+    origin = "http://localhost:8765"
+    assert out["toFrame"] == [[tab, origin], [tab, origin], [{"type": "jobTab", "repo": None, "job": None}, origin]]
+    assert out["state"] is None and out["themes"] == 1
+    target = {"repo": "r", "job": "j", "issue": 3, "title": "t"}
+    job = node_value(f"view.jobHtml('http://localhost:8765/?embed=vscode&tab=job#/r/r/job/j', 'http://localhost:8765', "
+                     f"'n', {json.dumps({**target, 'label': '#3 t'})})")
+    assert run_frame_script(job, "console.log(JSON.stringify(state))") == target

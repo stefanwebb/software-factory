@@ -36,6 +36,7 @@ const S = {
   openSuggestions: new Set(),  // `jobId/id` of suggestion Details left open, and "handled" for the disclosure
   usagePeriod: "all",  // all | 7d | 30d: the Usage view's period, not kept across reloads
   usageSort: { key: "cost_usd", dir: -1 },  // the Usage view's job table order
+  beside: null,  // embedded: the { repo, job } open in the editor's job tab beside this board (its jobTab message)
 };
 
 // The front views, one tab each under the top bar: their address after #/r/<repo>, and the job view's back link.
@@ -216,6 +217,16 @@ function embedMode(search) {
 const EMBED = embedMode(location.search);
 if (EMBED) document.documentElement.classList.add("embedded");
 
+// `?embed=vscode&tab=job`: the extension's job tab beside the board. It shows one job, with no job list beside it
+// and no way back to the board, which has its own tab.
+function jobTabMode(search) {
+  return embedMode(search) && new URLSearchParams(search).get("tab") === "job";
+}
+const JOB_TAB = EMBED && jobTabMode(location.search);
+if (JOB_TAB) document.documentElement.classList.add("job-tab");
+// the job the extension opened this tab on: choosing it again shows it here rather than asking the editor
+const TAB_JOB = JOB_TAB ? jobAddress(location.hash)?.job ?? null : null;
+
 // A colour from the editor's theme, used only as a CSS custom property's value: hex, rgb() or hsl(), nothing else.
 function isColor(v) {
   return typeof v === "string" && v.length <= 64
@@ -263,8 +274,12 @@ function applyTheme({ scheme, tokens: values }) {
 //   in  (parent → page): { type: "theme", kind: "light" | "dark" | "high-contrast" | "high-contrast-light",
 //                          colors?: { "<vscode colour id>": "<css colour>", … } }
 //       the editor's theme; invalid when themeTokens(kind, colors) is null
+//       { type: "jobTab", repo: string | null, job: string | null }
+//       the job open in the editor's job tab beside the board (both null: none is); invalid unless validJobTab(data)
 //   out (page → parent): { type: "open", url: "https://…" }
 //       open this address outside the page (an outside link was clicked)
+//       { type: "openJob", repo: string, job: string, issue: number, title: string }
+//       show this job in the editor's job tab (a job was chosen): names only, the extension builds the address
 //       { type: "review", repo: "<name>", job: "<job id>", path?: "<path>" }
 //       review this job's changes (one file when `path` is given); the editor finds the commits itself
 // Only a vscode-webview:// parent is listened to, and the page posts only to the origin of the last message it
@@ -277,7 +292,42 @@ function acceptMessage(event, parent, self) {
   const data = event.data;
   if (Object.prototype.toString.call(data) !== "[object Object]") return null;
   if (data.type === "theme" && themeTokens(data.kind, data.colors)) return data;
+  if (data.type === "jobTab" && validJobTab(data)) return data;
   return null;
+}
+
+// A job id as the extension accepts it, and a repository name: 1–100 characters, no control characters.
+const JOB_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
+const validRepoName = (v) => typeof v === "string" && v.length >= 1 && v.length <= 100 && !/\p{Cc}/u.test(v);
+
+// A jobTab message names a repository and a job, or neither.
+function validJobTab(data) {
+  if (data.repo === null && data.job === null) return true;
+  return validRepoName(data.repo) && typeof data.job === "string" && JOB_ID.test(data.job);
+}
+
+// The repository and job a #/r/<repo>/job/<id> address names, decoded as route() does; null for any other address.
+function jobAddress(hash) {
+  const m = hash.match(/^#\/r\/([^/]+)\/job\/([^/]+)$/);
+  if (!m) return null;
+  try {
+    return { repo: decodeURIComponent(m[1]), job: decodeURIComponent(m[2]) };
+  } catch {
+    return null;
+  }
+}
+
+// The openJob message that asks the editor to show the job `hash` names in its job tab, or null when the page shows
+// it itself: no parent has spoken, the address isn't a job's, the page doesn't know the job (it has no issue or
+// title for it), or it is the job this page already shows (`shown`).
+function editorJob(hash, parentOrigin, repos, shown) {
+  if (!parentOrigin) return null;
+  const at = jobAddress(hash);
+  if (!at || at.job === shown) return null;
+  const r = Object.hasOwn(repos, at.repo) ? repos[at.repo] : null;
+  const job = r && r.jobs && Object.hasOwn(r.jobs, at.job) ? r.jobs[at.job] : null;
+  if (!job) return null;
+  return { type: "openJob", repo: at.repo, job: at.job, issue: job.issue, title: job.title };
 }
 
 let parentOrigin = null;  // the origin of the last message accepted from the parent: an accepted parent once set
@@ -714,6 +764,9 @@ function renderAuto() {
   btn.title = label;
 }
 
+// Whether the job is the one open in the editor's job tab, beside this board.
+const isBeside = (id) => !!S.beside && S.beside.repo === S.repo && S.beside.job === id;
+
 function jobCard(job) {
   const finished = bucket(job) === "done";
   const need = callToAction(job) || mergeStatus(job);
@@ -725,7 +778,7 @@ function jobCard(job) {
     ...(finished ? [] : reviews.map(([r, v]) => verdictPill(r, v))),
   ].filter(Boolean);
   return h("div", {
-      class: `card${S.selected === job.id ? " selected" : ""}${finished ? " finished" : ""}`,
+      class: `card${S.selected === job.id ? " selected" : ""}${isBeside(job.id) ? " beside" : ""}${finished ? " finished" : ""}`,
       role: "button",
       tabindex: "0",
       onclick: () => selectJob(job.id),
@@ -1157,7 +1210,7 @@ function graphNode(node, pos) {
   if (job) title = h("div", { class: "title", title: job.title }, job.title);
   else if (issue) title = h("a", { class: "title", href: issue.url, target: "_blank", rel: "noopener", title: issue.title }, issue.title);
   return h("div", {
-      class: `gnode ${job ? bucket(job) : "queue"}${faded ? " faded" : ""}`,
+      class: `gnode ${job ? bucket(job) : "queue"}${faded ? " faded" : ""}${job && isBeside(job.id) ? " beside" : ""}`,
       style: pos ? `left:${pos.x}px;top:${pos.y}px;width:${GRAPH_NODE_W}px;height:${pos.h}px` : null,
       dataset: { n: number, focus: `n${number}` },
       ...open,
@@ -1381,7 +1434,7 @@ function buildDetail() {
   const detail = $("detail");
   if (!job) {
     fill(detail, h("div", { class: "empty" }, S.state ? "There is no job with that id. " : "Loading… ",
-      h("a", { href: frontHash() }, FRONT_VIEWS[S.front].back)));
+      JOB_TAB ? null : h("a", { href: frontHash() }, FRONT_VIEWS[S.front].back)));
     return;
   }
   const tabs = ["live", "files", "usage", "activity"];
@@ -2590,11 +2643,21 @@ setInterval(() => {
   });
 }, 1000);
 
-window.addEventListener("hashchange", route);
+// Every way of choosing a job changes the address. Embedded with a parent that has spoken, a job the page knows
+// goes to the editor's job tab instead: the address goes back to what it was, and nothing here changes.
+window.addEventListener("hashchange", (e) => {
+  const msg = EMBED ? editorJob(location.hash, parentOrigin, S.repos, JOB_TAB ? TAB_JOB : null) : null;
+  if (!msg) {
+    route();
+    return;
+  }
+  history.replaceState(null, "", e.oldURL);
+  postToParent(msg);
+});
 document.addEventListener("keydown", (e) => {
   const typing = /^(TEXTAREA|INPUT|SELECT)$/.test(document.activeElement.tagName);
-  // Escape in a dialog closes the dialog, not the job too
-  if (e.key === "Escape" && S.selected && !typing && !document.querySelector("dialog[open]")) selectJob(null);
+  // Escape in a dialog closes the dialog, not the job too; the job tab has no board to go back to
+  if (e.key === "Escape" && S.selected && !JOB_TAB && !typing && !document.querySelector("dialog[open]")) selectJob(null);
 });
 
 if (EMBED) {
@@ -2607,6 +2670,10 @@ if (EMBED) {
     const first = !parentOrigin;
     parentOrigin = e.origin;
     if (msg.type === "theme") applyTheme(themeTokens(msg.kind, msg.colors));
+    if (msg.type === "jobTab") {
+      S.beside = msg.repo ? { repo: msg.repo, job: msg.job } : null;
+      if (S.state) renderBoard();
+    }
     // the parent has spoken: the shown job's Changed files now open the editor's diff
     const job = first ? S.jobs[S.selected] : null;
     if (job && $("d-changes")) {
