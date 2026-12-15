@@ -696,7 +696,7 @@ def test_restored_panel_is_adopted(machine_home):
 # ---- reviewing a job's changes --------------------------------------------------------------------------------
 
 
-REPO = "my repo+1"
+REPO = "my.repo_1"
 JOB = "7-add-things"
 
 
@@ -771,16 +771,20 @@ def side(uri: dict) -> tuple | None:
 
 def test_review_message_parsing():
     good = [{"type": "review", "repo": "r", "job": "1-x"},
-            {"type": "review", "repo": "my repo", "job": "a.B_c-1", "path": "src/a b.py"},
-            {"type": "review", "repo": "r", "job": "1", "path": "x", "sha": "f" * 40, "url": "https://x"}]
+            {"type": "review", "repo": "my.repo", "job": "a.B_c-1", "path": "src/a b.py"},
+            {"type": "review", "repo": "r", "job": "1", "path": "x", "sha": "f" * 40, "url": "https://x"},
+            {"type": "review", "repo": "R-2", "job": "110-a.b"}, {"type": "review", "repo": "...", "job": "..."}]
     assert node_value(f"{json.dumps(good)}.map(review.parseMessage)") == [
-        {"repo": "r", "job": "1-x", "path": None}, {"repo": "my repo", "job": "a.B_c-1", "path": "src/a b.py"},
-        {"repo": "r", "job": "1", "path": "x"}]  # extra fields aren't passed on
+        {"repo": "r", "job": "1-x", "path": None}, {"repo": "my.repo", "job": "a.B_c-1", "path": "src/a b.py"},
+        {"repo": "r", "job": "1", "path": "x"},  # extra fields aren't passed on
+        {"repo": "R-2", "job": "110-a.b", "path": None}, {"repo": "...", "job": "...", "path": None}]
     ok = {"type": "review", "repo": "r", "job": "1"}
     bad = [None, "review", 3, [ok], {**ok, "type": "open"}, {**ok, "repo": 3}, {**ok, "repo": ""},
            {**ok, "repo": "x" * 201}, {**ok, "repo": "a\nb"}, {**ok, "repo": "a\u0085b"}, {**ok, "job": 1},
            {**ok, "job": "a/b"}, {**ok, "job": "a b"}, {**ok, "job": ""}, {**ok, "job": "x" * 201},
-           {**ok, "job": "../x/y"}, {**ok, "path": ""}, {**ok, "path": "a\u0000b"}, {**ok, "path": "a\tb"},
+           {**ok, "job": "../x/y"}, {**ok, "job": "."}, {**ok, "job": ".."}, {**ok, "repo": "."},
+           {**ok, "repo": ".."}, {**ok, "repo": "a/b"}, {**ok, "repo": "a%2e"}, {**ok, "repo": "a b"},
+           {**ok, "repo": "a?b"}, {**ok, "path": ""}, {**ok, "path": "a\u0000b"}, {**ok, "path": "a\tb"},
            {**ok, "path": 3}, {**ok, "path": None}, {**ok, "path": "x" * 4097}]
     assert node_value(f"{json.dumps(bad)}.map(review.parseMessage)") == [None] * len(bad)
     assert node_value("review.parseMessage({ type: 'review', repo: 'x'.repeat(200), job: 'j', path: 'p'.repeat(4096) })")
