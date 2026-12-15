@@ -34,8 +34,8 @@ Send = Callable[[str, str, str], None]
 def needs_you(job: dict) -> str | None:
     """Why a job is waiting on a person, in a few words; None when it isn't.
 
-    A cancelled job isn't included: the person who cancelled it already knows. Neither is an approved job set
-    aside until another job merges (`merge_after`): it waits for that job, not for a person.
+    A cancelled or paused job isn't included: the person who cancelled or paused it already knows. Neither is
+    an approved job set aside until another job merges (`merge_after`): it waits for that job, not for a person.
     static/app.js has the same rule (`needsYou`) for the page's own notifications.
     """
     stage = job["stage"]

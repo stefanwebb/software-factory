@@ -910,7 +910,8 @@ def test_app_js_merging_column():
                                 "mergeOrder", "ordinal", "mergeStatus")
     buckets = [{"stage": "merging"}, {"stage": "approved", "merge_after": 5}, {"stage": "approved"},
                {"stage": "merging", "error": "x"}, {"stage": "needs-human"}, {"stage": "cancelled"},
-               {"stage": "merged"}, {"stage": "build"}, {"stage": "on-hold"}]
+               {"stage": "merged"}, {"stage": "build"}, {"stage": "on-hold"},
+               {"stage": "paused", "resume_stage": "build"}]
     line = [{"id": "002-b", "stage": "merging", "merge_position": 2},
             {"id": "001-a", "stage": "approved", "merge_after": 5, "merge_position": None},
             {"id": "004-d", "stage": "merging", "merge_position": 0, "merge_phase": "checks"},
@@ -930,7 +931,7 @@ def test_app_js_merging_column():
     parity = [{"stage": "needs-info"}, {"stage": "needs-human"}, {"stage": "approved", "pr": 7},
               {"stage": "build", "error": "boom"}, {"stage": "cancelled"}, {"stage": "build"},
               {"stage": "approved", "pr": 7, "merge_after": 3}, {"stage": "merging", "merge_position": 1},
-              {"stage": "on-hold"}]
+              {"stage": "on-hold"}, {"stage": "paused", "resume_stage": "build"}]
     script = (code + "console.log(JSON.stringify({"
               f"buckets: {json.dumps(buckets)}.map(bucket),"
               f"order: {json.dumps(line)}.sort(mergeOrder).map((j) => j.id),"
@@ -941,7 +942,7 @@ def test_app_js_merging_column():
               "}));")
     out = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
     assert out["buckets"] == ["merging", "merging", "waiting", "waiting", "waiting", "waiting", "done", "running",
-                              "held"]  # a held job shows as its issue in the Queue, not as a card
+                              "held", "waiting"]  # a held job shows as its issue in the Queue, not as a card
     assert out["order"] == ["004-d", "003-c", "002-b", "001-a"]
     assert out["statuses"] == [
         {"tone": "info", "text": "Merging now · waiting for the checks"},
@@ -958,6 +959,54 @@ def test_app_js_merging_column():
     assert out["slots"] == [True, False]
     assert out["needs"] == [notify.needs_you(job) for job in parity]
     assert out["needs"][2] == "Approved: PR #7 is ready to merge" and out["needs"][6] is None
+    assert out["needs"][9] is None  # paused: the person who paused it knows
+
+
+def test_app_js_pause_labels():
+    import shutil
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    code = _app_js_declarations("RUNNING", "STEPS", "stopped", "pausing", "setAside", "callToAction", "progress")
+    jobs = [{"stage": "paused", "resume_stage": "build", "runs": [{"step": "spec"}]},
+            {"stage": "spec", "active": True, "pause_requested": True, "runs": []},
+            {"stage": "spec", "active": True, "pause_requested": False, "runs": []},
+            {"stage": "build", "error": "boom", "pause_requested": True, "runs": []}]
+    script = (code + f"const jobs = {json.dumps(jobs)};"
+              "console.log(JSON.stringify({cta: jobs.map(callToAction), at: jobs.map((j) => progress(j))}));")
+    out = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    assert out["cta"][0] == {"tone": "idle", "text": "Paused before build"}
+    assert out["cta"][1] == {"tone": "idle", "text": "Pausing after spec"}
+    assert out["cta"][2] is None
+    assert out["cta"][3]["text"] == "Stopped · resume to continue"
+    assert out["at"][0] == {"at": 2, "tone": "idle"}  # at build, where it will resume
+    assert out["at"][1] == {"at": 1, "tone": "info live"}
+
+
+def test_paused_stage_and_store_pause():
+    from software_factory import store
+    assert "paused" in store.WAITING and "paused" not in RUNNING
+    for step in ("intake", "spec", "build", "review", "approve"):
+        assert "paused" in TRANSITIONS[step]
+    assert "paused" not in TRANSITIONS["merging"]
+    assert TRANSITIONS["paused"] == {*RUNNING, "rejected"}
+
+    job = {"id": "001-x", "stage": "merging", "resume_stage": None, "pause_requested": True, "ended": None,
+           "round": 1}
+    store.pause(job, "approve")  # approve sent it on to merging: held before merging
+    assert job["stage"] == "paused" and job["resume_stage"] == "merging" and job["ended"]
+    assert not job["pause_requested"]
+    move(job, "merging")
+    assert job["resume_stage"] is None and job["ended"] is None
+
+    job.update(stage="build", pause_requested=True)
+    with pytest.raises(Refused):
+        store.pause(job, "merging")  # merging → build can't be held
+    with pytest.raises(Refused):
+        store.pause({**job, "stage": "needs-human"}, "build")  # not a running stage
+    assert job["stage"] == "build" and job["pause_requested"]
+    move(job, "rejected")
+    assert not job["pause_requested"]
 
 
 def test_app_js_base_pill():
@@ -1052,9 +1101,56 @@ def test_app_js_board_has_a_merging_column():
     assert "queue:" not in captions
     assert all(key in captions for key in ("running:", "done:"))
     start = css.index("\n.kanban {")
-    assert "repeat(6, minmax(250px, 1fr))" in css[start:css.index("}", start)]
+    assert "repeat(6, minmax(0, 1fr))" in css[start:css.index("}", start)]
     start = css.index(".kanban.no-done {")
-    assert "repeat(5, minmax(250px, 1fr)) auto" in css[start:css.index("}", start)]
+    assert "repeat(5, minmax(0, 1fr)) auto" in css[start:css.index("}", start)]
+    assert "minmax(250px" not in css
+    start = css.index("@media (max-width: 1100px) {")
+    tablet = css[start:css.index("\n}\n", start)]
+    assert "grid-auto-columns: minmax(270px, 78vw)" in tablet
+    assert ".kanban.no-done { grid-template-columns: repeat(5, minmax(270px, 78vw)) auto; }" in tablet
+
+
+def test_board_cards_fit_narrow_desktop_columns():
+    from importlib import resources
+    css = resources.files("software_factory").joinpath("static").joinpath("app.css").read_text()
+
+    def rule(selector: str) -> str:
+        start = css.index(f"\n{selector} {{") + 1
+        return css[start:css.index("}", start)]
+
+    assert "min-width: 0" in rule(".column")
+    assert ".column.done.collapsed { min-width: max-content; }" in css  # the strip keeps its width below 1100px
+    assert "flex-wrap: wrap" in rule(".column-head")
+    assert "overflow-wrap: anywhere" in rule(".card")
+    assert "flex-wrap: wrap" in rule(".card .line1")
+    pill = rule(".card .pill")
+    assert "white-space: normal" in pill and "max-width: 100%" in pill
+
+
+def test_job_card_footer_has_two_lines():
+    from importlib import resources
+    static = resources.files("software_factory").joinpath("static")
+    js = static.joinpath("app.js").read_text()
+    css = static.joinpath("app.css").read_text()
+    start = js.index("function jobCard(")
+    card = js[start:js.index("\n}\n", start)]
+    assert 'class: "meta"' not in card
+    foot, badges = card.index('class: "card-foot"'), card.index('class: "card-badges"')
+    line1 = card[foot:badges]
+    assert "fmtUSD(" in line1 and "since(" in line1
+    assert "verdictPill(" not in line1 and "risk`" not in line1
+    assert "verdictPill(" in card[:foot] and "risk`" in card[:foot]
+    assert card.index("badges.length ?") < badges
+    assert "round ${job.round} of ${job.round_limit}" in card
+    start = css.index("\n.card .card-foot {")
+    assert "flex-wrap: nowrap" in css[start:css.index("}", start)]
+    assert "container-type: inline-size" in css[start:css.index("}", start)]
+    start = css.index("\n.card .card-badges {")
+    assert "flex-wrap: wrap" in css[start:css.index("}", start)]
+    assert "@container (max-width: 190px)" in css
+    start = css.index(".card .meta {")
+    assert "flex-wrap: wrap" in css[start:css.index("}", start)]
 
 
 def test_top_bar_wraps_on_narrow_screens():
