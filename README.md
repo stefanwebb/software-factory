@@ -137,7 +137,7 @@ reviews and inline comments from your own `gh` login start another round on
 the next refresh, and the factory replies on the PR once it's pushed.
 
 To see the board in a VS Code editor tab, and start the server from there, install the
-VS Code extension in [`vscode/`](vscode/README.md).
+VS Code extension with `factory vscode` (see [`vscode/`](vscode/README.md)).
 
 ## Configuration
 

@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import os
 import re
+import shutil
 import subprocess
+import tempfile
 import threading
+import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -12,7 +17,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import FAKE_BIN, settle, sh
-from software_factory import cli, costs, denials, github, roles, tailnet
+from software_factory import cli, costs, denials, github, roles, tailnet, vsix
 from software_factory.claude import AgentSpec, build_command, view
 from software_factory import config as config_mod
 from software_factory.config import ConfigError, check_claude_extra_args, check_fallback_models, strip_fallback_model
@@ -2708,6 +2713,206 @@ def test_init_scaffolds_a_python_repo(tmp_path, monkeypatch):
     assert (repo / ".gitignore").read_text().count("/factory/replays/") == 1
     assert (repo / ".gitignore").read_text().count("/factory/queue-order.json") == 1
     assert (repo / ".gitignore").read_text().count("/factory/auto-refresh.json") == 1
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def fake_code(tmp_path: Path, monkeypatch) -> Path:
+    """Puts the fake `code` first on PATH and returns its log; `factory vscode` writes its temporary files to
+    tmp_path/tmp, which a test can check is left empty."""
+    bin_dir = tmp_path / "codebin"
+    bin_dir.mkdir()
+    (bin_dir / "code").symlink_to(FAKE_BIN / "code")
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_CODE_LOG", str(tmp_path / "code.jsonl"))
+    (tmp_path / "tmp").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    return tmp_path / "code.jsonl"
+
+
+def code_calls(log: Path) -> list[dict]:
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+def test_vscode_builds_and_installs(tmp_path, monkeypatch, capsys):
+    log = fake_code(tmp_path, monkeypatch)
+    assert cli.main(["vscode"]) == 0
+    [call] = code_calls(log)
+    assert call["argv"][0] == "--install-extension" and call["argv"][1].endswith(".vsix") and call["argv"][2:] == [
+        "--force"]
+    assert len(call["argv"]) == 3 and not Path(call["argv"][1]).exists() and not list((tmp_path / "tmp").iterdir())
+    assert {"extension.vsixmanifest", "[Content_Types].xml", "extension/package.json", "extension/extension.js",
+            "extension/lib/cli.js", "extension/lib/update.js", "extension/fingerprint.json"} <= set(call["files"])
+    fp = vsix.fingerprint(ROOT / "vscode")
+    assert json.loads(call["fingerprint"]) == {"fingerprint": fp}
+    assert Path(call["argv"][1]).name == f"software-factory-{fp}.vsix"
+    out = capsys.readouterr().out
+    assert out == (f"Installed the Software Factory extension (build {fp}) with {tmp_path / 'codebin' / 'code'}.\n"
+                   "Open VS Code windows pick it up after Developer: Reload Window.\n")
+
+
+def test_vsix_manifest_and_content_types(tmp_path):
+    package = vsix.build(ROOT / "vscode", tmp_path)
+    with zipfile.ZipFile(package) as z:
+        names = z.namelist()
+        manifest = z.read("extension.vsixmanifest").decode()
+        types = z.read("[Content_Types].xml").decode()
+        assert z.read("extension/package.json") == (ROOT / "vscode" / "package.json").read_bytes()
+    pkg = json.loads((ROOT / "vscode" / "package.json").read_text())
+    assert f'Id="{pkg["name"]}" Version="{pkg["version"]}" Publisher="{pkg["publisher"]}"' in manifest
+    assert f'Value="{pkg["engines"]["vscode"]}"' in manifest and "<License>extension/LICENSE</License>" in manifest
+    assert 'Path="extension/README.md"' in manifest
+    for ext, kind in (("json", "application/json"), ("js", "application/javascript"), ("md", "text/markdown"),
+                      ("vsixmanifest", "text/xml")):
+        assert f'<Default Extension="{ext}" ContentType="{kind}" />' in types
+    assert '<Override PartName="/extension/LICENSE" ContentType="text/plain" />' in types
+    assert [n for n in names if n.startswith("extension/")] == [f"extension/{rel}" for rel, _ in
+                                                                 vsix.shipped_files(ROOT / "vscode")] + [
+        "extension/fingerprint.json"]
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    (bare / "package.json").write_text(json.dumps({"name": "a&b", "description": "<x>"}))
+    manifest = zipfile.ZipFile(vsix.build(bare, tmp_path)).read("extension.vsixmanifest").decode()
+    assert 'Id="a&amp;b"' in manifest and "&lt;x&gt;" in manifest
+    assert "LICENSE" not in manifest and "README" not in manifest
+
+
+def test_vscode_without_code_says_where_it_looked(tmp_path, monkeypatch, capsys):
+    log = fake_code(tmp_path, monkeypatch)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    places = (str(tmp_path / "a" / "code"), str(tmp_path / "b" / "code"))
+    monkeypatch.setattr(vsix, "CODE_LOCATIONS", places)
+    assert cli.main(["vscode"]) == 1
+    err = capsys.readouterr().err
+    assert "couldn't find VS Code's `code` command" in err and "PATH" in err and "--code /path/to/code" in err
+    assert all(p in err for p in places)
+    assert code_calls(log) == [] and not list((tmp_path / "tmp").iterdir())
+
+
+def test_vscode_code_option(tmp_path, monkeypatch, capsys):
+    log = fake_code(tmp_path, monkeypatch)
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "code").write_text(f"#!/bin/sh\ntouch {tmp_path / 'wrong'}\nexit 1\n")
+    (other / "code").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{other}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert cli.main(["vscode", "--code", "~/codebin/code"]) == 0
+    assert len(code_calls(log)) == 1 and not (tmp_path / "wrong").exists()
+    assert f"with {tmp_path / 'codebin' / 'code'}." in capsys.readouterr().out
+    assert cli.main(["vscode", "--code", str(tmp_path / "missing")]) == 1
+    assert capsys.readouterr().err == f"factory: --code {tmp_path / 'missing'} isn't an executable file\n"
+    assert len(code_calls(log)) == 1 and not (tmp_path / "wrong").exists()
+
+
+def test_vscode_install_failure_removes_the_file(tmp_path, monkeypatch, capsys):
+    log = fake_code(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CODE_FAIL", "Failed Installing Extensions: it broke")
+    assert cli.main(["vscode"]) == 1
+    [call] = code_calls(log)
+    assert not Path(call["argv"][1]).exists() and not list((tmp_path / "tmp").iterdir())
+    code = tmp_path / "codebin" / "code"
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        f"factory: {code} --install-extension failed: Failed Installing Extensions: it broke")
+    broken = tmp_path / "broken"
+    broken.write_text("#!/nonexistent/interpreter\n")
+    broken.chmod(0o755)
+    assert cli.main(["vscode", "--code", str(broken)]) == 1  # can't be started
+    assert capsys.readouterr().err.startswith(f"factory: {broken} --install-extension failed: ")
+    assert not list((tmp_path / "tmp").iterdir())
+
+
+def test_vscode_twice(tmp_path, monkeypatch, capsys):
+    log = fake_code(tmp_path, monkeypatch)
+    assert cli.main(["vscode"]) == 0
+    assert cli.main(["vscode"]) == 0
+    assert [c["argv"][2] for c in code_calls(log)] == ["--force", "--force"]
+    assert capsys.readouterr().out.count("Installed the Software Factory extension") == 2
+
+
+def test_fingerprint_changes_with_the_files(tmp_path):
+    small = tmp_path / "small"
+    small.mkdir()
+    (small / "b.js").write_bytes(b"bb")
+    (small / "a.json").write_bytes(b"{}")
+    digest = hashlib.sha256(b"a.json\x002\x00{}" + b"b.js\x002\x00bb").hexdigest()[:16]
+    assert vsix.fingerprint(small) == digest
+
+    src = tmp_path / "ext"
+    shutil.copytree(ROOT / "vscode", src, ignore=shutil.ignore_patterns("node_modules", ".*", "*.vsix",
+                                                                        "fingerprint.json"))
+    first = vsix.fingerprint(src)
+    assert first == vsix.fingerprint(ROOT / "vscode") and re.fullmatch(r"[0-9a-f]{16}", first)
+    (src / "fingerprint.json").write_text('{"fingerprint": "x"}')
+    (src / ".DS_Store").write_text("x")
+    (src / ".git").mkdir()
+    (src / ".git" / "HEAD").write_text("x")
+    (src / "node_modules" / "m").mkdir(parents=True)
+    (src / "node_modules" / "m" / "index.js").write_text("x")
+    (src / "old.vsix").write_text("x")
+    (src / "lib" / "fingerprint.json").write_text("x")  # only the top-level one is left out
+    assert vsix.fingerprint(src) != first
+    (src / "lib" / "fingerprint.json").unlink()
+    assert vsix.fingerprint(src) == first
+    assert "fingerprint.json" not in [rel for rel, _ in vsix.shipped_files(src)]
+    js = src / "lib" / "cli.js"
+    original = js.read_bytes()
+    js.write_bytes(original[:-1] + b"X")
+    assert vsix.fingerprint(src) != first
+    js.write_bytes(original)
+    assert vsix.fingerprint(src) == first
+    (src / "lib" / "new.js").write_text("")
+    assert vsix.fingerprint(src) != first
+    (src / "lib" / "new.js").unlink()
+    js.rename(src / "lib" / "cli2.js")
+    assert vsix.fingerprint(src) != first
+
+
+def test_doctor_reports_the_extension(sandbox, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("FACTORY_SRT", "/nonexistent/srt")  # keep the sandbox self-test out of this
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    fp = vsix.fingerprint(ROOT / "vscode")
+
+    def doctor() -> tuple[int, str]:
+        code = cli.main(["doctor", "--repo", str(sandbox.repo)])
+        lines = capsys.readouterr().out.splitlines()
+        at = next(i for i, line in enumerate(lines) if "runtime state gitignored" in line)
+        return code, lines[at + 1]
+
+    code, line = doctor()
+    assert line == "note  VS Code extension: not installed; `factory vscode` installs it"
+    fake_code(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CODE_EXTENSIONS", str(home / ".vscode" / "extensions"))
+    assert cli.main(["vscode"]) == 0
+    assert doctor() == (code, f"ok    VS Code extension: up to date (build {fp})")
+    [installed] = (home / ".vscode" / "extensions").iterdir()
+    (installed / "fingerprint.json").write_text('{"fingerprint": "0000000000000000"}')
+    assert doctor() == (code, "note  VS Code extension: out of date; run `factory vscode` to update it")
+    (installed / "fingerprint.json").unlink()
+    assert doctor() == (code, "note  VS Code extension: out of date; run `factory vscode` to update it")
+    monkeypatch.setattr(vsix, "source_dir", lambda package_dir=None: None)
+    assert doctor() == (code, "note  VS Code extension: the factory's copy of its files wasn't found")
+
+
+def test_wheel_contains_the_extension(tmp_path):
+    if shutil.which("uv") is None:
+        pytest.skip("uv isn't installed")
+    subprocess.run(["uv", "build", "--wheel", "--out-dir", str(tmp_path / "dist")], cwd=ROOT, check=True,
+                   capture_output=True)
+    [wheel] = (tmp_path / "dist").glob("*.whl")
+    with zipfile.ZipFile(wheel) as z:
+        z.extractall(tmp_path / "unpacked")
+    package = tmp_path / "unpacked" / "software_factory"
+    shipped = [rel for rel, _ in vsix.shipped_files(ROOT / "vscode")]
+    assert "package.json" in shipped and "lib/update.js" in shipped
+    assert [rel for rel, _ in vsix.shipped_files(package / "vscode_extension")] == shipped
+    assert vsix.source_dir(package) == package / "vscode_extension"
+    assert vsix.fingerprint(package / "vscode_extension") == vsix.fingerprint(ROOT / "vscode")
+    assert vsix.source_dir(ROOT / "src" / "software_factory") == ROOT / "vscode"
+    assert vsix.source_dir(tmp_path / "nowhere" / "a" / "software_factory") is None
 
 
 def test_permission_mode_is_configurable(sandbox):

@@ -13,15 +13,32 @@ It works in desktop VS Code on macOS and Linux, in windows on local folders. It 
 
 ## Install
 
-The extension is plain JavaScript with no dependencies. Package it and install the file:
+With the factory installed, run:
 
 ```bash
-cd vscode
-npx @vscode/vsce package
-code --install-extension software-factory-*.vsix
+factory vscode
 ```
 
-Or, in VS Code, run **Extensions: Install from VSIX…** and pick the `.vsix` file.
+It builds the extension from the files the factory ships and installs it with VS Code's `code` command. It needs
+no Node and no network. It looks for `code` on `PATH`, then in VS Code's usual places (the app in
+`/Applications` or `~/Applications` on macOS, `/usr/bin`, `/usr/local/bin` and `/snap/bin`). For another
+editor, such as VS Code Insiders or VSCodium, pass its command: `factory vscode --code /path/to/code`. Windows
+that are already open pick up the extension after **Developer: Reload Window**.
+
+`factory doctor` says whether the extension installed in `~/.vscode/extensions` is up to date.
+
+## Updates
+
+The extension's version number never changes, so each build carries a fingerprint of its files instead. When the
+running server's copy of the extension is a different build from the one installed, the extension shows "A newer
+Software Factory extension is available" with an **Update** button. **Update** runs `factory vscode`, then offers
+**Reload Window** to start using the new build. If the update fails, a warning shows the last line the command
+printed, and the board carries on as before.
+
+The notification shows once per window for each server build: dismissing it keeps it away until the server's copy
+changes again, or a new window opens. You can always update by hand with `factory vscode`. An extension built by
+hand from the source, as the extension's README describes for development, has no fingerprint, so it never shows
+the notification.
 
 ## Open the board
 

@@ -28,18 +28,35 @@ It works in desktop VS Code on macOS and Linux, in windows on local folders. It 
 Empty by default: the extension then looks on `PATH` and in `~/.local/bin`. It is a machine setting, so a
 workspace's settings can't change it.
 
-## Build and install
+## Install and update
 
-Plain JavaScript, no dependencies and no build step. From this folder:
+With the factory installed, run:
+
+```bash
+factory vscode
+```
+
+It builds the extension from the factory's own copy of these files and installs it with VS Code's `code` command
+(`code --install-extension --force`). It needs no Node and no network. It looks for `code` on `PATH`, then in VS
+Code's usual places; for another editor, such as VS Code Insiders or VSCodium, pass `--code /path/to/code`. Run
+**Developer: Reload Window** in open windows to start using it.
+
+Run the same command again after updating the factory. Each build carries a fingerprint of its files: when the
+running server's copy of the extension differs from the installed one, the extension shows "A newer Software Factory
+extension is available" with an **Update** button, which runs `factory vscode` and then offers **Reload Window**.
+`factory doctor` also says whether the installed extension is up to date.
+
+## Development
+
+`extension.js` is the only module that uses the `vscode` API; the logic is in `lib/`. `tests/test_vscode.py` in the
+repository runs it under node with a stand-in `vscode` module (`uv run pytest -q tests/test_vscode.py`).
+
+To build the extension by hand instead, with Node, from this folder:
 
 ```bash
 npx @vscode/vsce package
 code --install-extension software-factory-*.vsix
 ```
 
-Or run **Extensions: Install from VSIX…** in VS Code and pick the `.vsix` file.
-
-## Development
-
-`extension.js` is the only module that uses the `vscode` API; the logic is in `lib/`. `tests/test_vscode.py` in the
-repository runs it under node with a stand-in `vscode` module (`uv run pytest -q tests/test_vscode.py`).
+Or run **Extensions: Install from VSIX…** in VS Code and pick the `.vsix` file. A hand-built extension has no
+fingerprint (`fingerprint.json`), so it never shows the update notification.
