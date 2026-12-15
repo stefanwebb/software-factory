@@ -41,6 +41,9 @@ every commit not listed. Without `base_ci`, a commit has no checks; a ref origin
 checks in progress. With `ci_from_base` set, a PR check `<job>` also fails when `base_ci` fails `<job>` on the
 base's head on origin, as it stands at the first look at each head and attempt (so a re-run sees a fixed base).
 
+`api repos/<owner>/<name>/commits/<sha>` (without `-i`) answers that commit with a committer date of
+2026-01-02T03:04:05Z. With `offline` set, it fails, as every call does.
+
 `issue create` adds an OPEN issue numbered one past the highest issue or PR number, authored by the state's
 `login`, with a label event for each `--label`, and prints its URL. With `issue_create_fails` set, it fails.
 `created_unlisted` (a number) makes that many reads of the queued issues leave the new issue out, as GitHub's
@@ -60,7 +63,7 @@ replaced atomically (a temporary file in the same folder, then `os.replace`), so
 the new state. Tests must change the state through `Sandbox.change_gh()` in `tests/conftest.py`, never with a plain
 write.
 """
-import fcntl, hashlib, json, os, subprocess, sys, time
+import fcntl, hashlib, json, os, re, subprocess, sys, time
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, unquote
@@ -315,6 +318,8 @@ elif group == "api" and cmd == "graphql":
         "userContentEdits": {"totalCount": issue.get("edits_total", len(edits)),
                              "nodes": [{"editedAt": e["at"], "editor": {"login": e["editor"]} if e["editor"] else None}
                                        for e in edits]}}}}})
+elif group == "api" and cmd and re.fullmatch(r"repos/[^/{}]+/[^/{}]+/commits/[0-9a-f]+", cmd):
+    out({"sha": cmd.rsplit("/", 1)[1], "commit": {"committer": {"date": "2026-01-02T03:04:05Z"}}})
 elif group == "api" and cmd == "-i" and args[2].startswith("repos/{owner}/{repo}/"):
     where, _, query = args[2].removeprefix("repos/{owner}/{repo}/").partition("?")
     query = parse_qs(query)
