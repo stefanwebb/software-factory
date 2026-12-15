@@ -24,6 +24,7 @@ from . import machine
 GIT_TIMEOUT = 5.0
 HASH = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 SEGMENT = re.compile(r"[A-Za-z0-9_.-]+")
+SCP = re.compile(r"git@github\.com:(\S*)")  # only ever with fullmatch, so a trailing newline can't slip through
 
 
 @dataclass(frozen=True)
@@ -39,9 +40,15 @@ def valid(value: object) -> str | None:
 
 
 def _github_repo(url: object) -> str | None:
-    """"owner/name" for an https or ssh URL of a repository on github.com, else None."""
+    """"owner/name" for an https or ssh URL, or the scp-like git@github.com:owner/name(.git) form, of a repository
+    on github.com, else None."""
     if not isinstance(url, str):
         return None
+    if scp := SCP.fullmatch(url):
+        segments = scp.group(1).removesuffix("/").removesuffix(".git").split("/")
+        if len(segments) != 2 or not all(SEGMENT.fullmatch(s) for s in segments):
+            return None
+        return "/".join(segments)
     try:
         parts = urlsplit(url)
         host = parts.hostname
