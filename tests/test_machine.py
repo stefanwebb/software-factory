@@ -790,7 +790,7 @@ def test_settings_page_refuses_an_empty_port_before_sending():
     # An empty or non-numeric port is refused on the page, before the change check and the host confirmation.
     message = "Enter a port number from 1 to 65535."
     assert message in body
-    assert body.index(message) < body.index("Nothing changed.") and body.index(message) < body.index("window.confirm(")
+    assert body.index(message) < body.index("Nothing changed.") and body.index(message) < body.index("ask(")
     assert '$("set-port").focus()' in body
 
 
