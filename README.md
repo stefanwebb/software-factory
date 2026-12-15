@@ -55,15 +55,15 @@ git add factory .github/workflows .gitignore && git commit -m "Add the software 
 claude setup-token      # once: a login token for the sandboxed agents
 factory token           # paste it; saved to ~/.software-factory/oauth-token (0600)
 factory doctor          # prerequisites, plus a self-test of the sandbox
-factory serve --open    # http://localhost:8765
+factory serve --open    # http://localhost:8765, in the background; `factory stop` stops it
 ```
 
 There is one server per machine. `factory init` puts the repository on its
 list, and every repository on the list shows up in the same page, which you
 can install as a desktop app. It notifies you when a job needs you.
 
-On a Mac, `factory menubar` adds an icon to the menu bar that shows whether the server is up, how many jobs are
-running and whether one needs you. It also checks GitHub for a newer commit of the factory, at start and when it
+On a Mac, `factory serve` also adds an icon to the menu bar that shows whether the server is up, how many jobs are
+running and whether one needs you; its **Quit Factory** stops the server and the icon. It also checks GitHub for a newer commit of the factory, at start and when it
 connects to a server, and its menu shows **Update to `<hash>`…** when there is one, or **Check for updates…**.
 On a `uv tool` install like the one below, or a checkout of `main`, it installs the update after you confirm and
 restarts a running server in the background. It needs the `menubar` extra:
@@ -89,9 +89,11 @@ prompt.
 
 ```
 factory init [--agents] [--force] [--no-labels]   set up the current repo
-factory serve [--port N] [--open] [--tailnet]     this machine's one server and its web UI
+factory serve [--port N] [--open] [--tailnet]     this machine's one server, its web UI and menu bar icon
+              [--foreground] [--no-menubar]       (in the background unless --foreground)
+factory stop [--yes]                              stop the server and the menu bar icon
 factory add [PATH] | remove NAME | repos          the repositories that server serves
-factory menubar                                   an icon in the macOS menu bar with the factory's state
+factory menubar                                   only the macOS menu bar icon with the factory's state
 factory status                                    jobs, stages, tokens and cost
 factory queue-pr N [--wait] [--remove]            merge a PR made outside the factory in its merge queue
 factory doctor                                    check claude, gh, origin, config, PR checks, sandbox

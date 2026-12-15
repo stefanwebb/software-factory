@@ -809,7 +809,8 @@ exits. The old check for a factory answering on the port stays, for servers
 from before the lock. The lock's descriptor is close-on-exec, so an agent or
 `tailscale serve` the server started never keeps it; a crash frees it. The file
 is never deleted, so what it says may be stale: readers confirm with the ping.
-`factory serve --background` takes the lock itself, before it starts anything,
+`factory serve` runs the server in the background unless given `--foreground`.
+The starter takes the lock itself, before it starts anything,
 so of two starts at once the loser only hands over as above. While holding it,
 the starter writes a record without a pid, moves `server.log` to `server.log.1`
 (only the lock's holder ever rotates, so a running server's log is never moved),
@@ -820,16 +821,16 @@ signals only the process that holds the lock, by the pid it wrote, never a pid
 from a file nobody holds; it sends SIGINT, as Ctrl+C would, waits until the
 lock is free and the process gone, and never kills.
 
-**The menu bar icon is a client, in its own process.** `factory menubar` puts
-an icon in the macOS menu bar that says whether the server is up, how many jobs
+**The menu bar icon is a client, in its own process.** `factory serve` (or
+`factory menubar` alone) puts an icon in the macOS menu bar that says whether the server is up, how many jobs
 have a step running, and whether a job needs a person (amber) or something is
 broken (red). It is a separate, detached process, not part of the server, so
 it can say "off" when the server is stopped or has crashed, and start it
 again. It knows only the server's HTTP API: it finds the port in
 `server.lock`, confirms it with `/api/ping`, follows `/api/events` and keeps
 its own copy of the hub snapshot, and acts through the same routes as the page
-(merge, Auto-refresh) or by running `factory serve --background` and
-`factory stop --yes`. It follows the stream without `notify=1`, so it never
+(merge, Auto-refresh) or by running `factory serve --background --no-menubar`
+and `factory stop --yes --keep-menubar`. It follows the stream without `notify=1`, so it never
 counts as an open page: the server keeps sending its own desktop notifications,
 and the icon sends none. When the stream ends, or is silent for 15 seconds
 (the server pings every 5), it goes off and reads `server.lock` again, so a
@@ -843,6 +844,19 @@ out in `menubar.py`, which imports no PyObjC and is tested anywhere. Its
 non-modal) with the running commit's short hash and date, the author and a
 link; when the server's `/api/ping` reports another `commit`, it shows both.
 The date is looked up on a worker thread the first time About is chosen.
+
+**To the user, the icon is the factory.** So `factory serve` starts the icon
+once the server answers (a foreground server, from a thread it never waits
+on), its **Quit Factory** stops the server and then quits, and `factory stop`
+ends the icon too. `stop` finds the icon the way it finds the server: only when
+another process holds `menubar.lock` does it send SIGTERM to the pid written
+there, then wait for the lock to be free; it never signals a pid from a lock
+nobody holds, and an icon that won't go is only a warning. The icon's own stops
+(Quit Factory, and the restart after an update) pass a hidden `--keep-menubar`,
+and its Start passes `--no-menubar`, so a restart never ends the icon or starts
+a second one. Only Quit Factory stops the server from the icon: a crash, a
+signal or a server ended with Ctrl+C leaves it running and showing "off".
+Tests set `$FACTORY_MENUBAR` to a stand-in, so no test starts a real icon.
 
 **The icon checks GitHub for a newer commit of the factory.** `updates.py`
 (no PyObjC) reads the head of `main` of `stefanwebb/software-factory` with
@@ -872,11 +886,12 @@ holds a `uv-receipt.toml` with that one requirement, unpinned), a checkout of
 says to update the install the way it was made. On the two others a newer
 commit is offered behind an **Update** / **Cancel** confirmation that says what
 happens to the server and its running jobs. The install runs on a worker thread,
-one at a time, with the menu's Start, Stop and Quit disabled: `uv tool upgrade
+one at a time, with the menu's Start and Quit Factory disabled: `uv tool upgrade
 software-factory`, or `gitops.update_checkout` (fast-forward only, so nothing is
 ever stashed or overwritten) and `uv sync --extra menubar`. When it worked and a
-server was connected, the icon reads `server.lock`, runs `factory stop --yes`,
-and only if that stopped the server, `factory serve --background` with the
+server was connected, the icon reads `server.lock`, runs `factory stop --yes
+--keep-menubar`, and only if that stopped the server, `factory serve
+--background --no-menubar` with the
 lock's `flags` (or, for a server from before `flags`, its host and port). A stop
 that fails leaves the server running; nothing is ever killed. The icon itself
 keeps running the code it loaded, so the last dialog asks to restart it, and it

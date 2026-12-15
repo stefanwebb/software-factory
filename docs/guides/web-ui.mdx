@@ -15,13 +15,15 @@ connected. It follows your system's light or dark theme.
 factory serve --open            # open the browser too
 factory serve --port 9000       # another port
 factory serve --repo ../other   # put another repository on the list first
-factory serve --background      # run it detached, logging to ~/.software-factory/server.log
+factory serve --foreground      # run it in this terminal until Ctrl+C
+factory serve --no-menubar      # without the menu bar icon
 factory stop                    # stop it, wherever it was started
 ```
 
-`factory serve --background` returns once the server answers and keeps it running after the terminal closes. Its
-output goes to `server.log` in the machine folder; the previous background start's log is kept as `server.log.1`.
-`factory stop` stops the server however it was started, and asks first when jobs are running (see
+`factory serve` returns once the server answers and keeps it running after the terminal closes. Its output goes to
+`server.log` in the machine folder; the previous background start's log is kept as `server.log.1`. On a Mac it then
+starts the [menu bar icon](#without-the-page-the-menu-bar-icon). `factory stop` stops the server however it was
+started, and the icon with it, and asks first when jobs are running (see
 [`factory stop`](/reference/cli#factory-stop)).
 
 ## Repositories
@@ -629,17 +631,18 @@ announced again. A page counts as closed a few seconds after its window goes.
 
 ## Without the page: the menu bar icon
 
-On a Mac, `factory menubar` puts an icon in the menu bar that shows the factory's state while no page is open:
-`off` when no server is running, otherwise the number of jobs running and a dot, amber when a job needs you and
-red when a repository couldn't be loaded or its base branch's checks fail. Its menu opens the jobs that need you,
-merges an approved PR, switches Auto-refresh, and starts or stops the server. Its **About Software Factory** item
+On a Mac, `factory serve` also puts an icon in the menu bar that shows the factory's state while no page is open
+(`factory menubar` starts only the icon): `off` when no server is running, otherwise the number of jobs running and
+a dot, amber when a job needs you and red when a repository couldn't be loaded or its base branch's checks fail. Its
+menu opens the jobs that need you, merges an approved PR, switches Auto-refresh, and starts the server when it is
+off. **Quit Factory** stops the server and quits the icon, asking first when jobs are running. Its **About Software Factory** item
 says which commit of the factory is running, and when it was made; when the server (whose `/api/ping` answer has
 its `commit`) runs another commit, it shows both. When it starts and each time it connects to a server, it asks
 GitHub whether `main` has a newer commit than the icon or the server runs; the menu then shows **Update to
 `<hash>`…** instead of **Check for updates…**. Both check again. On a `uv tool` install from GitHub with no pinned
 revision, or a checkout of `main` with its own `.venv`, a newer commit is installed after an **Update** / **Cancel**
 confirmation, and a running server is stopped and started again in the background with the flags it was started
-with; the icon keeps running the old commit until you restart it. Any other install is updated the way it was
+with; the icon keeps running the old commit until you **Quit Factory** and run `factory serve` again. Any other install is updated the way it was
 made. It needs the `menubar` extra; see
 [`factory menubar`](/reference/cli#factory-menubar).
 
