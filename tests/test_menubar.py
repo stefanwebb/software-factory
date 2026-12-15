@@ -1074,7 +1074,7 @@ def test_menubar_starts_a_detached_child_that_holds_the_lock(monkeypatch, capsys
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(menubar, "has_pyobjc", lambda: True)
     assert menubar._child_argv(7) == [sys.executable, "-m", "software_factory.menubar", "--lock-fd", "7"]
-    monkeypatch.setattr(menubar, "_child_argv", lambda fd: [sys.executable, "-c", READY, str(fd)])
+    monkeypatch.setattr(menubar, "_child_argv", lambda fd, *extra: [sys.executable, "-c", READY, str(fd)])
     assert cli.main(["menubar"]) == 0
     assert capsys.readouterr().out == "The factory's menu bar icon is running. Quit it from its menu.\n"
     pid = machine.read_menubar()["pid"]
@@ -1090,13 +1090,219 @@ def test_menubar_starts_a_detached_child_that_holds_the_lock(monkeypatch, capsys
 def test_menubar_says_why_its_child_didnt_start(monkeypatch, capsys):
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(menubar, "has_pyobjc", lambda: True)
-    monkeypatch.setattr(menubar, "_child_argv", lambda fd: [sys.executable, "-c", FAILS])
+    monkeypatch.setattr(menubar, "_child_argv", lambda fd, *extra: [sys.executable, "-c", FAILS])
     assert cli.main(["menubar"]) == 1
     assert capsys.readouterr().err == (f"factory: the menu bar icon didn't start (it exited with status 3); the end of "
                                        f"{machine.menubar_log_path()}:\n  no window server\n")
     fd = machine.lock_menubar()
     assert fd is not None  # free again
     os.close(fd)
+
+
+# ---- relaunching the icon after an update -----------------------------------------------
+
+HANDS_OVER = """
+import json, os, sys, time
+from software_factory import machine
+fd, record = int(sys.argv[1]), sys.argv[2]
+with open(record, "w") as f:
+    json.dump(sys.argv[3:], f)
+machine.write_menubar(fd, {"pid": os.getpid()})
+time.sleep(60)
+"""
+
+NEVER_UP = """
+import sys, time
+from software_factory import machine
+machine.write_menubar(int(sys.argv[1]), {"starting": True})
+time.sleep(60)
+"""
+
+
+def handing_over(monkeypatch, script: str, *args: str) -> list[subprocess.Popen]:
+    """Run `script` as the new icon (with the lock's descriptor, `args` and the notice arguments); the processes
+    started."""
+    started, spawn = [], menubar._spawn
+
+    def recorded(fd, *extra):
+        started.append(spawn(fd, *extra))
+        return started[-1]
+    monkeypatch.setattr(menubar, "_spawn", recorded)
+    monkeypatch.setattr(menubar, "_child_argv", lambda fd, *extra: [sys.executable, "-c", script, str(fd), *args,
+                                                                    *extra])
+    return started
+
+
+@contextlib.contextmanager
+def the_icon(c: menubar.Client):
+    """The test as the running icon: it holds menubar.lock, which names it, and `c` knows the descriptor."""
+    fd = machine.lock_menubar()
+    machine.write_menubar(fd, {"pid": os.getpid()})
+    c.lock_fd = fd
+    try:
+        yield fd
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+
+
+def ended(procs: list[subprocess.Popen]) -> None:
+    for proc in procs:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+
+
+@contextlib.contextmanager
+def watching_the_lock():
+    """Try to take menubar.lock all along; yields the list of times it was free."""
+    stop, free = threading.Event(), []
+
+    def poll() -> None:
+        while not stop.is_set():
+            if (fd := machine.lock_menubar()) is not None:
+                free.append(fd)
+                os.close(fd)
+            time.sleep(0.005)
+    thread = threading.Thread(target=poll)
+    thread.start()
+    try:
+        yield free
+    finally:
+        stop.set()
+        thread.join()
+
+
+def test_an_update_hands_the_icon_over(fake_uv, monkeypatch, tmp_path, capsys):
+    assert menubar._child_argv(7, "--x", "y") == [sys.executable, "-m", "software_factory.menubar", "--lock-fd", "7",
+                                                  "--x", "y"]
+    record = tmp_path / "argv.json"
+    started = handing_over(monkeypatch, HANDS_OVER, str(record))
+    calls = []
+    c = updatable("uv-tool", LOCK, True)
+    try:
+        with the_icon(c):
+            outcome = c.update(recording(calls))
+            [proc] = started
+            assert outcome.relaunched and outcome.relaunch_error is None
+            assert machine.read_menubar() == {"pid": proc.pid}
+            assert machine.lock_menubar() is None  # held by both, until the old icon exits
+            assert os.getpgid(proc.pid) == proc.pid  # its own session
+        assert machine.lock_menubar() is None  # the old icon's descriptor is gone: the new one holds it
+        assert proc.poll() is None
+        notice = selfupdate.outcome_dialog(outcome, OWN)
+        assert notice == updates.Dialog(
+            "The factory is updated to ccccccc",
+            "ccccccc is installed. The server was restarted on it.\n\nThe menu bar icon has restarted on ccccccc.")
+        assert json.loads(record.read_text()) == ["--notice-title", notice.title, "--notice-text", notice.text]
+        assert [argv[0] for argv in factory_calls(calls)] == ["stop", "serve"]
+        assert c.status.installed == LATEST and not c.status.updating
+        assert f"menubar: update: the icon restarted as pid {proc.pid}\n" in capsys.readouterr().err
+    finally:
+        ended(started)
+
+
+def test_the_lock_is_never_free_during_a_handover(fake_uv, monkeypatch, tmp_path):
+    for script in (HANDS_OVER, FAILS):
+        started = handing_over(monkeypatch, script, str(tmp_path / "argv.json"))
+        c = updatable("uv-tool", None, False)
+        try:
+            with the_icon(c), watching_the_lock() as free:
+                outcome = c.update(recording([]))
+            assert free == [] and outcome.relaunched == (script is HANDS_OVER)
+        finally:
+            ended(started)
+
+
+def failed_handover(c: menubar.Client, started: list[subprocess.Popen], reason: str) -> None:
+    calls = []
+    try:
+        with the_icon(c):
+            outcome = c.update(recording(calls))
+            assert not outcome.relaunched and outcome.relaunch_error == reason
+            assert all(proc.poll() is not None for proc in started)  # ended
+            assert machine.read_menubar() == {"pid": os.getpid()}  # this icon again
+            assert machine.lock_menubar() is None  # still held
+            assert c.status.installed == LATEST and not c.status.updating
+            dialog = selfupdate.outcome_dialog(outcome, OWN)
+            assert dialog.text.endswith(
+                f"\n\nThe menu bar icon couldn't restart on ccccccc ({reason}); it still runs a1b2c3d: quit it and run "
+                f"`factory menubar` again. Its output is in {machine.menubar_log_path()}.")
+    finally:
+        ended(started)
+
+
+def test_a_relaunch_that_exits_keeps_the_old_icon(fake_uv, monkeypatch, capsys):
+    started = handing_over(monkeypatch, FAILS)
+    failed_handover(updatable("uv-tool", LOCK, True), started, "it exited with status 3")
+    assert len(started) == 1
+    assert "menubar: update: the icon didn't restart: it exited with status 3\n" in capsys.readouterr().err
+    assert machine.menubar_log_path().read_text() == "no window server\n"
+    # One that can't be started at all.
+    monkeypatch.setattr(menubar, "_child_argv", lambda fd, *extra: [str(FAKE_BIN / "missing-python")])
+    failed_handover(updatable("uv-tool", None, False), [], "it couldn't be started: No such file or directory")
+
+
+def test_a_relaunch_that_never_comes_up_keeps_the_old_icon(fake_uv, monkeypatch):
+    monkeypatch.setattr(menubar, "READY_WAIT", 0.5)
+    started = handing_over(monkeypatch, NEVER_UP)
+    failed_handover(updatable("uv-tool", LOCK, True), started, "it wasn't up within 0.5 seconds")
+
+
+def test_a_failed_install_relaunches_nothing(fake_uv, monkeypatch):
+    monkeypatch.setenv("FAKE_UV_FAIL", "error: no network")
+
+    def never(fd, *extra):
+        raise AssertionError("an icon was started")
+    monkeypatch.setattr(menubar, "_child_argv", never)
+    c = updatable("uv-tool", LOCK, True)
+    with the_icon(c):
+        outcome = c.update(recording([]))
+        assert not outcome.installed.ok and not outcome.relaunched and outcome.relaunch_error is None
+        assert machine.read_menubar() == {"pid": os.getpid()}
+    assert selfupdate.outcome_dialog(outcome, OWN).title == "The update wasn't installed"
+
+
+def test_the_child_passes_its_notice_on(monkeypatch, tmp_path):
+    import types
+
+    import software_factory
+    runs = []
+    fake = types.ModuleType("software_factory.menubar_app")
+    fake.run = lambda fd, notice=None: runs.append((fd, notice))
+    monkeypatch.setitem(sys.modules, "software_factory.menubar_app", fake)
+    monkeypatch.setattr(software_factory, "menubar_app", fake, raising=False)
+    fd = os.open(tmp_path / "lock", os.O_RDWR | os.O_CREAT)
+    try:
+        assert menubar.main(["--lock-fd", str(fd)]) == 0
+        assert menubar.main(["--lock-fd", str(fd), "--notice-title", "Updated", "--notice-text", "a\n\nb"]) == 0
+        assert runs == [(fd, None), (fd, updates.Dialog("Updated", "a\n\nb"))]
+        with pytest.raises(SystemExit):
+            menubar.main(["--lock-fd", str(fd), "--notice-title", "Updated"])
+        assert len(runs) == 2
+    finally:
+        os.close(fd)
+
+
+def test_outcome_dialogs_after_a_relaunch():
+    installed = selfupdate.Installed(True, LATEST)
+    done = "The menu bar icon has restarted on ccccccc."
+    failed = (f"The menu bar icon couldn't restart on ccccccc (it exited with status 3); it still runs a1b2c3d: quit "
+              f"it and run `factory menubar` again. Its output is in {machine.menubar_log_path()}.")
+    for outcome, before in [
+        (selfupdate.Outcome(installed, True), "ccccccc is installed. The server was restarted on it."),
+        (selfupdate.Outcome(installed, True, stop_error="busy"),
+         "ccccccc is installed, but the server couldn't be stopped: busy\n\nThe server still runs the old commit: "
+         "restart it with Stop server…, then Start server."),
+        (selfupdate.Outcome(installed, True, start_error="port 9000 is in use"),
+         "ccccccc is installed and the server was stopped, but it didn't start again: port 9000 is in use. Show log "
+         "has the rest."),
+    ]:
+        title = selfupdate.outcome_dialog(outcome, OWN).title
+        assert selfupdate.outcome_dialog(replace(outcome, relaunched=True), OWN) == updates.Dialog(
+            title, f"{before}\n\n{done}")
+        assert selfupdate.outcome_dialog(replace(outcome, relaunch_error="it exited with status 3"), OWN) == (
+            updates.Dialog(title, f"{before}\n\n{failed}"))
 
 
 # ---- the running commit -----------------------------------------------------------------
