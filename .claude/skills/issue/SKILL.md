@@ -48,11 +48,41 @@ Also check what the change runs into:
 - **Existing issues.** `gh issue list --state open --search "<keywords>"`. If one already covers the request,
   tell the user and don't file a duplicate. If an open issue changes the same code, the new one should be built
   on top of it: see dependencies below.
-- **Files a job can't change.** `protected_paths` and `forbidden_paths` in `factory/config.toml` (CI workflows
-  and `.claude/` by default). If the change needs one of them, say so: that part is the user's to do by hand,
-  and the issue should cover only the rest, or not be filed.
+- **What a job can't do.** A job can't change `protected_paths` or `forbidden_paths` in `factory/config.toml`
+  (CI workflows and `.claude/` by default), and it only changes the repository's files: not GitHub settings,
+  labels, rulesets, releases or anything outside the repo. If the request needs any of that, see step 2a.
 - **Size.** One issue is one focused pull request. If the request is several, propose a split into issues that
   are each useful alone, and file them in order so later ones can name earlier ones.
+
+### 2a. When the factory can't build it
+
+Don't file an issue the factory would have to reject, and don't drop the request either. Tell the user which part
+the factory can't do and why (the path and the rule, or "not a change to the repo"), and offer to do that part in
+this session instead. Ask once, with that as your recommendation, and wait for the answer: work done here skips the
+factory's intake, spec, review and approval, so it's the user's call each time.
+
+- **All of it is out of reach:** offer to make the whole change here. File nothing.
+- **Part of it is:** file the rest as a factory issue (steps 3 to 6), and offer to make the blocked part here. If
+  the factory's part needs the hand-made part first, make and merge that first, then file the issue.
+
+If the user agrees, for a change to the repository's files:
+
+1. Work in a new worktree on a new branch from the base (`git fetch origin`, then
+   `git worktree add -b <branch> "$TMPDIR/<branch>" origin/<base>`), not in the main checkout: the factory's server
+   may be running from it.
+2. Make the change, keeping to the repository's conventions (`AGENTS.md` or `CLAUDE.md`), and run the lint and the
+   tests that cover what changed.
+3. Commit, push the branch and open a pull request. Its description says what changed, and that it was made outside
+   the factory and why (for example "`.claude/` is a forbidden path for factory jobs").
+4. Wait for its checks (`gh pr checks <pr> --watch`). Merge it only if the user asked you to; otherwise leave it open
+   for them. If a check fails, find out why before anything else. Re-run it only when the failure plainly has
+   nothing to do with the change, and say so in your report.
+5. Remove the worktree when you're done.
+
+For a change that isn't to the repository (a label, a setting, a ruleset), make it with `gh` only when the user has
+agreed to that exact change, and say afterwards what you changed.
+
+Report the pull request (number, link, merged or open) or the change, alongside any issue you filed.
 
 ### 3. Settle what only the user can decide
 
@@ -119,7 +149,7 @@ Writing it well:
 
 File the issue as soon as it is written. Don't show a draft and wait: the user asked for an issue, not a review.
 Hold back only if their request asked to see it first ("draft", "show me before filing"), or if step 2 found a
-reason not to file at all (a duplicate, or a change that needs files a job can't touch).
+reason not to file at all (a duplicate, or a change the factory can't make: see step 2a).
 
 File with the label in the same call, so the label covers exactly this text. Write the body to a file in the
 scratch folder and pass it with `--body-file`, which avoids shell quoting problems:
