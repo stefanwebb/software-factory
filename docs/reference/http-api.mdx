@@ -16,7 +16,7 @@ from `factory repos`.
   must come from the page's own origin or send no `Origin` header. Other
   requests get `415` or `403`. The `Host` header must be a loopback name unless
   the server was started with a non-loopback `--host`. `POST /api/repos`,
-  `POST /api/repos/remove` and `POST /api/settings` also need a loopback `Host`
+  `POST /api/repos/remove`, `POST /api/settings` and `POST /api/shutdown` also need a loopback `Host`
   and a loopback peer address, whatever `--host` says; otherwise they return
   `403` with `{"error": "Settings can only be changed from the computer the factory server runs on."}`.
   While `factory serve --tailnet` shares the page they return `403` to every request, this computer's
@@ -336,6 +336,7 @@ equal the sum of the jobs' `totals` in `/state`. Like the denials, this reads
 | `POST` | `/api/repos` | `{"path": "/abs/path"}` | Local only. Put the repository at that absolute path on the list, as `factory add` does. Returns the `/api/state` snapshot plus `name` and `added` (`false` if it was already listed) |
 | `POST` | `/api/repos/remove` | `{"name": "…"}` | Local only. Take the repository with that name (not a path) off the list; its folder is untouched. Returns the snapshot plus `name`. One with jobs still running stays, with an `error` saying so, until they finish |
 | `POST` | `/api/settings` | Any of `{"host": "…", "port": 8765, "native": true}` | Local only. Check every value, then rewrite `config.toml` (comments aren't kept). `native` takes effect at once, `host` and `port` at the next `factory serve`. Returns what `GET /api/settings` returns |
+| `POST` | `/api/shutdown` | `{}` | Local only. Answers `202` `{"stopping": true}`, then shuts the server down as `factory stop` does (running steps are cancelled and can be resumed) and ends the menu bar icon. Sent again while it is stopping: `202`, nothing more. `403` when not local or while shared on the tailnet, `403` cross-origin, `415` when not JSON |
 | `POST` | `/api/repos/{repo}/queue/refresh` | `{}` | Re-read open `factory` issues, detect PRs merged or closed on GitHub, take your PR feedback |
 | `POST` | `/api/repos/{repo}/queue/auto` | `{"on": true}` or `{"on": false}` | Turn the repository's Auto-refresh on or off, save it in `factory/auto-refresh.json`, and return the `/api/repos/{repo}/state` snapshot without waiting for the first check. While on, checks start queued issues up to `concurrency`, skipping issues with a non-empty `blocked_by`. `409` when `on` isn't a boolean |
 | `POST` | `/api/repos/{repo}/queue/order` | `{"order": [23, 21]}` | Save the queue order and return the `/api/repos/{repo}/state` snapshot. Numbers that aren't queued are dropped, and so are repeats; `{"order": []}` resets to start order. Makes no GitHub call. `409` before the queue has been read, or when `order` isn't a list of whole numbers |

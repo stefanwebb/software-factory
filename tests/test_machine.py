@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import tomllib
+import urllib.request
 import zlib
 from importlib import resources
 from pathlib import Path
@@ -1089,6 +1090,49 @@ def test_stop_warns_when_the_icon_wont_quit(spawned, monkeypatch, capsys):
         "factory: warning: couldn't end the menu bar icon (it is still starting); choose Quit Factory in its menu"]
 
 
+def foreground_server(spawned: list, port: int) -> subprocess.Popen:
+    """`factory serve --foreground --no-menubar` in a process of its own, answering on `port`."""
+    proc = subprocess.Popen([sys.executable, "-m", "software_factory.cli", "serve", "--foreground", "--no-menubar",
+                             "--port", str(port)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            env=os.environ.copy())
+    spawned.append(proc)
+    wait_ping(port)
+    return proc
+
+
+def test_page_shutdown_ends_the_server_and_the_icon(spawned, capsys):
+    pid = icon_up()
+    port = free_port()
+    proc = foreground_server(spawned, port)
+    request = urllib.request.Request(f"http://localhost:{port}/api/shutdown", data=b"{}", method="POST",
+                                     headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=10) as r:
+        assert r.status == 202 and json.loads(r.read()) == {"stopping": True}
+    assert proc.wait(timeout=30) == 0
+    assert lock_free()
+    assert os.waitpid(pid, 0)[0] == pid  # the icon has exited
+    assert icon_lock_free()
+
+
+@pytest.mark.parametrize("sig", [signal.SIGKILL, signal.SIGINT])
+def test_a_crash_or_ctrl_c_leaves_the_icon(spawned, sig):
+    port = free_port()
+    proc = foreground_server(spawned, port)
+    pid = icon_up()
+    proc.send_signal(sig)
+    proc.wait(timeout=30)
+    assert lock_free()
+    assert alive(pid) and not icon_lock_free() and machine.read_menubar() == {"pid": pid}
+
+
+def test_a_failing_icon_end_doesnt_block_the_shutdown(spawned, monkeypatch, capsys):
+    monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: setattr(app.state, "stopping", True))
+    monkeypatch.setattr(cli, "_end_menubar", lambda: (_ for _ in ()).throw(OSError("boom")))
+    assert cli.main(["serve", "--foreground", "--no-menubar", "--port", str(free_port())]) == 0
+    assert "factory: warning: couldn't end the menu bar icon: boom" in capsys.readouterr().err
+    assert lock_free()
+
+
 # ---- the hub ------------------------------------------------------------------------
 
 
@@ -1297,12 +1341,14 @@ def test_settings_page_refuses_an_empty_port_before_sending():
     assert '$("set-port").focus()' in body
 
 
-def test_settings_and_repos_are_written_only_from_this_machine(sandbox, machine_home):
+def test_settings_and_repos_are_written_only_from_this_machine(sandbox, machine_home, monkeypatch):
     config, listed = machine_home / "config.toml", machine_home / "repos.json"
     app = create_app(sandbox.factory())
     app.state.allow_remote = True
     writes = [("/api/settings", {"port": 9000}), ("/api/repos", {"path": str(sandbox.repo)}),
-              ("/api/repos/remove", {"name": "repo"})]
+              ("/api/repos/remove", {"name": "repo"}), ("/api/shutdown", {})]
+    exits = []
+    monkeypatch.setattr(server, "request_exit", lambda: exits.append(1))
     machine.add(sandbox.repo)
     files = (config.read_bytes(), listed.read_bytes())
     for base_url, peer in (("http://192.168.1.5:8765", "127.0.0.1"), ("http://localhost:8765", "192.168.1.5"),
@@ -1314,6 +1360,7 @@ def test_settings_and_repos_are_written_only_from_this_machine(sandbox, machine_
                 assert r.json() == {"error": "Settings can only be changed from the computer the factory server runs on."}
             assert client.get("/api/settings").json()["writable"] is False  # but it may read them
         assert (config.read_bytes(), listed.read_bytes()) == files
+        assert exits == [] and app.state.stopping is False  # a refused shutdown never starts one
     with TestClient(app, **LOCAL) as client:
         assert client.get("/api/settings").json()["writable"] is True
         assert client.post("/api/settings", json={"port": 9000}).status_code == 200
@@ -1322,13 +1369,15 @@ def test_settings_and_repos_are_written_only_from_this_machine(sandbox, machine_
     assert machine.repos() == []
 
 
-def test_settings_and_repos_are_read_only_while_shared_on_the_tailnet(sandbox, machine_home):
+def test_settings_and_repos_are_read_only_while_shared_on_the_tailnet(sandbox, machine_home, monkeypatch):
     """`tailscale serve` forwards from this machine, so a tailnet request has a loopback peer and any Host it likes."""
     config, listed = machine_home / "config.toml", machine_home / "repos.json"
     app = create_app(sandbox.factory())
     name = "mac.tail1234.ts.net"
     writes = [("/api/settings", {"port": 9000}), ("/api/repos", {"path": str(sandbox.repo)}),
-              ("/api/repos/remove", {"name": "repo"})]
+              ("/api/repos/remove", {"name": "repo"}), ("/api/shutdown", {})]
+    exits = []
+    monkeypatch.setattr(server, "request_exit", lambda: exits.append(1))
     machine.add(sandbox.repo)
     files = (config.read_bytes(), listed.read_bytes())
     with TestClient(app, **LOCAL) as client:
@@ -1353,9 +1402,32 @@ def test_settings_and_repos_are_read_only_while_shared_on_the_tailnet(sandbox, m
         view = client.get("/api/settings").json()
         assert view["writable"] is False and view["tailnet"] is True
         assert (config.read_bytes(), listed.read_bytes()) == files
+        assert exits == [] and app.state.stopping is False  # a refused shutdown never starts one
         app.state.tailnet_locked = False
         assert client.get("/api/settings").json()["writable"] is True
         assert client.post("/api/settings", json={"port": 9000}).status_code == 200
+
+
+def test_shutdown_answers_202_once(sandbox, machine_home, monkeypatch):
+    exits = []
+    monkeypatch.setattr(server, "request_exit", lambda: exits.append(1))
+    app = create_app(sandbox.factory())
+    with TestClient(app, **LOCAL) as client:
+        assert app.state.stopping is False
+        for _ in range(2):  # a second request while stopping is harmless
+            r = client.post("/api/shutdown", json={})
+            assert r.status_code == 202 and r.json() == {"stopping": True}
+        assert exits == [1] and app.state.stopping is True
+
+
+def test_shutdown_needs_json_from_the_page(sandbox, machine_home, monkeypatch):
+    exits = []
+    monkeypatch.setattr(server, "request_exit", lambda: exits.append(1))
+    app = create_app(sandbox.factory())
+    with TestClient(app, **LOCAL) as client:
+        assert client.post("/api/shutdown", content=b"{}", headers={"content-type": "text/plain"}).status_code == 415
+        assert client.post("/api/shutdown", json={}, headers={"origin": "http://evil.example"}).status_code == 403
+    assert exits == [] and app.state.stopping is False
 
 
 def test_settings_never_send_the_token(sandbox, machine_home):
@@ -1523,7 +1595,8 @@ def test_page_keeps_every_view_and_call_inside_a_repository():
     js = STATIC.joinpath("app.js").read_text()
     # Calls about jobs, issues, follow-ups and the queue go through repoPath(); only the machine's routes are spelled out.
     assert set(re.findall(r'[`"](/api/[a-z/]*)', js)) == {
-        "/api/repos/", "/api/repos/sync", "/api/events", "/api/repos", "/api/repos/remove", "/api/settings"}
+        "/api/repos/", "/api/repos/sync", "/api/events", "/api/repos", "/api/repos/remove", "/api/settings",
+        "/api/shutdown"}
     # The dependency graph, pipeline, usage, tests and feedback are views of one repository, like its board and
     # its jobs; the old denials address still matches, and opens the feedback view.
     assert "`^#/r/([^/]+)(?:/(job)/([^/]+)|/(${NAMED_VIEWS}))?$`" in js

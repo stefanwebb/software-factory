@@ -39,6 +39,7 @@ const S = {
   beside: null,  // embedded: the { repo, job } open in the editor's job tab beside this board (its jobTab message)
   comments: null,  // embedded: { repo, job, list }, the shown job's unsent line comments (its comments message)
   changeShas: null,  // { repo, job, base, head }: the commits of the shown job's last /changes
+  stopped: false,  // the server was shut down from this page: no reconnecting, and #stopped instead of #down
 };
 
 // The front views, one tab each under the top bar: their address after #/r/<repo>, and the job view's back link.
@@ -2607,7 +2608,36 @@ function renderServerSettings() {
       h("li", {}, "native takes effect at once."),
       h("li", {}, "Saving rewrites config.toml without its comments.")),
     h("p", { class: "fine" }, "Machine folder: ", h("code", {}, data.home)),
-    h("p", { class: "fine" }, data.token_saved ? "login token saved" : "no login token saved"));
+    h("p", { class: "fine" }, data.token_saved ? "login token saved" : "no login token saved"),
+    h("div", { class: "shutdown" },
+      h("button", { class: "danger", "data-focus": "shutdown", disabled: off || S.stopped,
+        onclick: (e) => shutDown(e.currentTarget) }, "Shut down server…")));
+}
+
+// How many jobs have a step running, in every repository: what `factory stop` counts from /api/state.
+function runningJobs(repos) {
+  return Object.values(repos).filter((r) => r.state)
+    .reduce((n, r) => n + r.state.jobs.filter((j) => j.active === true).length, 0);
+}
+
+function shutdownQuestion(n) {
+  const question = "Shut down the factory server? The menu bar icon closes too.";
+  return n > 0 ? `${question} ${n} job(s) are running; stopping the server cancels their steps, and you can resume them later.`
+    : question;
+}
+
+async function shutDown(button) {
+  if (!(await ask(shutdownQuestion(runningJobs(S.repos)), button, { ok: "Shut down" }))) return;
+  await act(button, async () => {
+    await api("POST", "/api/shutdown", {});
+    S.stopped = true;
+    if (S.es) S.es.close();  // the server is going away on purpose: don't keep reconnecting
+    $("conn").classList.remove("live");
+    $("conn").setAttribute("aria-label", "The factory server was shut down");
+    $("down").hidden = true;
+    $("stopped").hidden = false;
+  });
+  if (S.stopped) button.disabled = true;  // act() enables it again; there's no server left to shut down
 }
 
 async function saveSettings(button) {
@@ -2785,10 +2815,12 @@ function maybeFollow(job) {
 // One stream carries every repository's events. `notify=1` tells the server this page shows its own
 // notifications, so the server only sends desktop ones while no such page is connected.
 function connect() {
+  if (S.stopped) return;  // shut down from this page (the bell calls this too): #stopped says to reload
   if (S.es) S.es.close();
   const es = new EventSource(`/api/events${notifying() ? "?notify=1" : ""}`);
   // a phone shows only the dot: the label says the state the hidden word would
   const conn = (live) => {
+    if (S.stopped) return;
     $("conn").classList.toggle("live", live);
     $("conn").setAttribute("aria-label", live ? "Connected to the factory server" : "Not connected to the factory server");
     $("down").hidden = live;

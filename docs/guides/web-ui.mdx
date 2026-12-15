@@ -24,7 +24,7 @@ factory stop                    # stop it, wherever it was started
 `server.log` in the machine folder; the previous background start's log is kept as `server.log.1`. On a Mac it then
 starts the [menu bar icon](#without-the-page-the-menu-bar-icon). `factory stop` stops the server however it was
 started, and the icon with it, and asks first when jobs are running (see
-[`factory stop`](/reference/cli#factory-stop)).
+[`factory stop`](/reference/cli#factory-stop)). So does **Shut down server…** in the page's [Settings](#settings).
 
 ## Repositories
 
@@ -607,6 +607,11 @@ than one repository. The repository tabs stay where they are.
   permission belong to the old address. Saving rewrites `config.toml` without
   its comments. A host other than `localhost`, `127.0.0.1` or `::1` asks you
   to confirm first, in the page: the page has no login.
+  **Shut down server…**, set apart below the settings, stops the server as `factory stop` does: running steps are
+  cancelled and can be resumed later, and the menu bar icon quits too. It asks first, in the page, and says how
+  many jobs are running. Afterwards the page stops reconnecting and a banner says the server was shut down from it:
+  start it again with `factory serve`, then reload the page. The button is disabled wherever the page is
+  read-only (see below).
 
 Only a page on the computer the server runs on can change anything here. Opened
 from anywhere else, the page is read-only and says so.
