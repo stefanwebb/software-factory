@@ -148,6 +148,9 @@ async function act(button, fn) {
   // Icon buttons keep their SVGs and show they're busy; text buttons show "…" instead of their label.
   const icon = button.classList.contains("icon");
   const label = button.textContent;
+  // disabling the button drops keyboard focus: note whether it had it, and its key for finding a rebuilt twin
+  const hadFocus = document.activeElement === button;
+  const focusKey = button.getAttribute("data-focus");
   button.disabled = true;
   if (icon) {
     button.classList.add("busy");
@@ -166,6 +169,13 @@ async function act(button, fn) {
       button.removeAttribute("aria-busy");
     } else {
       button.textContent = label;
+    }
+    // put focus back only if it was lost, on the button or, when it was rebuilt, on its first enabled twin
+    const lost = !document.activeElement || document.activeElement === document.body;
+    if (hadFocus && lost) {
+      const target = button.isConnected ? button
+        : focusKey ? [...document.querySelectorAll(`[data-focus="${focusKey}"]`)].find((el) => !el.disabled) : null;
+      if (target) target.focus({ preventScroll: true });
     }
   }
 }
@@ -465,7 +475,7 @@ function callToAction(job) {
   return null;
 }
 
-// The pause control a job's card offers: the same rules as the job page's buttons.
+// The pause control a running job offers, on its board card and its job page.
 function cardPauseAction(job) {
   if (pausing(job)) return { label: "Don't pause", path: "unpause" };
   if (job.active && PAUSABLE.includes(job.stage)) return { label: "Pause", path: "pause" };
@@ -567,13 +577,9 @@ function jobCard(job) {
       h("span", { class: "spacer" }),
       stagePill(job),
       pause ? h("button", { type: "button", class: "small", "aria-label": `${pause.label} #${job.issue}`,
-        title: `${pause.label} #${job.issue}`, dataset: { focus: `pause-${job.id}` }, onclick: async (e) => {
+        title: `${pause.label} #${job.issue}`, dataset: { focus: `pause-${job.id}` }, onclick: (e) => {
           e.stopPropagation();
-          await act(e.currentTarget, () => api("POST", repoPath(`/jobs/${job.id}/${pause.path}`)));
-          // act() disabled the button, which dropped keyboard focus: put it back on the card's (maybe rebuilt) button
-          const again = document.querySelector(`[data-focus="pause-${job.id}"]`);
-          const lost = !document.activeElement || document.activeElement === document.body;
-          if (again && lost) again.focus({ preventScroll: true });
+          act(e.currentTarget, () => api("POST", repoPath(`/jobs/${job.id}/${pause.path}`)));
         } }, pause.label) : null),
     h("div", { class: "title", title: job.title }, job.title),
     finished ? null : track(job),
@@ -1328,8 +1334,9 @@ function renderActions(job) {
   };
   const parts = [];
   if (job.active) {
-    if (pausing(job)) parts.push(h("div", { class: "cta idle" }, `Pausing after ${job.stage}`), btn("Don't pause", "unpause"));
-    else if (PAUSABLE.includes(job.stage)) parts.push(btn("Pause", "pause"));
+    const pause = cardPauseAction(job);
+    if (pause && pause.path === "unpause") parts.push(h("div", { class: "cta idle" }, `Pausing after ${job.stage}`));
+    if (pause) parts.push(btn(pause.label, pause.path));
     parts.push(btn("Cancel", "cancel", "danger"));
   } else if (RUNNING.includes(job.stage)) {
     parts.push(btn("Resume", "resume", "primary"), btn("Cancel", "cancel", "danger"));
