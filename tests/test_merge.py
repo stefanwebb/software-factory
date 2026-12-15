@@ -596,6 +596,50 @@ async def test_approved_clean_sync_of_escalate_file_merges(sandbox):
     assert sh(sandbox.origin, "git", "show", "main:uv.lock") == "base lock\n"
 
 
+async def test_approved_branch_rewritten_goes_back_to_human(sandbox):
+    f = sandbox.factory()
+    job = await escalated(sandbox, f, 85, "Asked, then rewritten", approver=[{"decision": "ESCALATE", "for_human": "OK?"}])
+    await f.approve(job["id"])
+    approved = job["approval"]["head"]
+    # Someone rewrites the approved commit before the merge step runs; the factory's own push is then a no-op.
+    wt = Path(job["worktree"])
+    sh(wt, "git", "commit", "--amend", "--allow-empty", "-m", "rewritten")
+    sh(wt, "git", "push", "-f", "origin", f"HEAD:refs/heads/{job['branch']}")
+    head = sh(wt, "git", "rev-parse", "HEAD").strip()
+    await settle(f)
+
+    assert job["stage"] == "needs-human", job.get("error")
+    assert latest_request(job) == ("merging", "approved-commit-gone")
+    assert job["approval"] is None and merges(sandbox) == []
+    gh = sandbox.gh()
+    assert gh["prs"][str(job["pr"])]["state"] == "OPEN"
+    labels = gh["issues"]["85"]["labels"]
+    assert "factory:needs-human" in labels and "factory:approved" not in labels
+    decision = (f.job_dir(job) / "decision.md").read_text()
+    assert "no longer contains the commit @operator approved" in decision
+    assert f"({approved[:7]})" in decision and f"head is now {head[:7]}" in decision
+    assert "Approve & merge" not in gh["prs"][str(job["pr"])]["comments"][-1]["body"]
+    with pytest.raises(Refused, match="for approved-commit-gone, not from the approve step"):
+        await f.approve(job["id"])
+
+
+async def test_approved_base_merge_still_merges(sandbox):
+    f = sandbox.factory()
+    job = await escalated(sandbox, f, 86, "Asked, then the base moves",
+                          approver=[{"decision": "ESCALATE", "for_human": "OK?"}])
+    await f.approve(job["id"])
+    approved = job["approval"]["head"]
+    sandbox.advance_base("other.txt", "landed after the approval\n")
+    await settle(f)
+
+    assert job["stage"] == "merged", job.get("error")
+    merge = [c for c in sandbox.gh_calls() if c[:2] == ["pr", "merge"]][-1]
+    head = merge[merge.index("--match-head-commit") + 1]
+    assert head != approved
+    sh(sandbox.origin, "git", "merge-base", "--is-ancestor", approved, head)
+    assert sh(sandbox.origin, "git", "show", "main:other.txt") == "landed after the approval\n"
+
+
 async def test_jobs_merge_one_at_a_time_in_order_of_arrival(sandbox):
     sandbox.add_issue(44, "First to merge")
     sandbox.add_issue(45, "Second to merge")

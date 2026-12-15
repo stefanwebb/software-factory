@@ -196,6 +196,13 @@ flowchart LR
     goes back to `needs-human`, with the files listed, and offers only
     Feedback and Reject. Files the base brings in by a clean merge don't
     count; every resolution of a conflict in such a file does.
+
+    Just before it merges, the factory also checks that the PR's head still
+    contains the commit you approved. Commits on top of it (the base merged
+    in, the merger's fixes) are fine. If the branch was rewritten or replaced
+    after your approval, the factory doesn't merge: the job goes back to
+    `needs-human`, naming the approved commit and the current head, and
+    offers only Feedback and Reject.
   </Accordion>
   <Accordion title="Reject: end the job" icon="ban">
     Asks for a reason, which is posted on the issue and saved as

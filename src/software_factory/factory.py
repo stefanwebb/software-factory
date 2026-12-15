@@ -1853,6 +1853,8 @@ class Factory:
                     if current == synced_base:
                         if await self._feedback_before_merge(job):  # written while the checks ran
                             return
+                        if not await self._approval_holds(job, head):
+                            return
                         await self.gh.ready_pr(job["pr"])
                         await self.gh.merge_pr(job["pr"], self.config["merge_method"], head)
                         await self._mark_merged(job, f"merged PR #{job['pr']}")
@@ -1905,6 +1907,23 @@ class Factory:
                                        from_pr=[i["key"] for i in items], since=items[-1]["at"])
         self.note(job, f"pending feedback on PR #{n} before merging: feedback-{k}.md; round {job['round']}")
         return True
+
+    async def _approval_holds(self, job: dict, head: str) -> bool:
+        """Whether `head` still contains the commit a person approved; if not, the job goes back to them."""
+        approval = job.get("approval")
+        if not approval:
+            return True
+        approved = approval.get("head")
+        recorded = isinstance(approved, str) and bool(approved)
+        if recorded and await gitops.is_ancestor(Path(job["worktree"]), approved, head):
+            return True
+        self._escalate(job, (
+            f"The branch no longer contains the commit @{approval.get('login')} approved "
+            f"({approved[:7] if recorded else '(not recorded)'}): PR #{job['pr']}'s head is now {head[:7]}, so the "
+            "factory didn't merge.\n\nThe branch was rewritten or replaced after the approval. Look at the PR, then "
+            "give feedback to run another round, or merge the PR yourself."))
+        await self._to_needs_human(job, "approved-commit-gone")
+        return False
 
     def _merge_problem(self, job: dict, problem: dict) -> str:
         """What stands between an approved PR and its merge, as Markdown whose first line says it all."""
