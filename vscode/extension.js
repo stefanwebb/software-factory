@@ -13,6 +13,9 @@
 // Line comments written in that diff stay unsent, per job, in globalState. A page that shows a job asks for its
 // comments (showComments) and gets them again whenever they change; it sends them with its feedback and says which
 // went (commentsSent). Nothing goes to the server from here.
+//
+// When the server's copy of the extension is a different build from this one (fingerprint.json, written by
+// `factory vscode`), it offers Update once per server build and window; Update runs `factory vscode`.
 
 const crypto = require("crypto");
 const fs = require("fs");
@@ -25,11 +28,13 @@ const comments = require("./lib/comments");
 const repos = require("./lib/repos");
 const review = require("./lib/review");
 const server = require("./lib/server");
+const update = require("./lib/update");
 const view = require("./lib/view");
 
 const VIEW_TYPE = "softwareFactory.board";
 const JOB_VIEW_TYPE = "softwareFactory.job";
 const POLL_INTERVAL = 3000;
+const UPDATE_TIMEOUT = 120000;
 const INSTALL_URL = "https://github.com/stefanwebb/software-factory#install-into-a-project";
 
 let timer = null;
@@ -45,6 +50,8 @@ function activate(context) {
   let failure = "";
   let polling = false;
   let active = true;
+  const own = update.readFingerprint(__dirname); // this build's fingerprint; null for a hand-built extension
+  let offered = null; // the server's build already offered in this window
 
   const home = () => server.factoryHome(process.env, os.homedir());
   const setting = () => vscode.workspace.getConfiguration("softwareFactory").get("path") || "";
@@ -117,6 +124,34 @@ function activate(context) {
     if (found.running && phase === "failed") phase = "idle";
     showStatus(found.running);
     renderAll(false);
+    if (found.running && update.shouldOffer(own, found.extension, offered)) {
+      offered = found.extension;
+      offerUpdate();
+    }
+  }
+
+  // ---- updating the extension ----
+
+  // Offers the server's build of the extension once per window (`offered`); Update runs `factory vscode`.
+  async function offerUpdate() {
+    try {
+      const choice = await vscode.window.showInformationMessage(
+        "A newer Software Factory extension is available", "Update");
+      if (choice !== "Update" || !active) return;
+      const factory = findFactory();
+      const result = factory.path
+        ? await update.runUpdate(factory.path, { env: cli.cleanEnv(process.env), cwd: "/", timeoutMs: UPDATE_TIMEOUT })
+        : { ok: false, output: "the factory command wasn't found" };
+      if (!result.ok) {
+        vscode.window.showWarningMessage(`Couldn't update the extension: ${update.lastLine(result.output)}`);
+        return;
+      }
+      const reload = await vscode.window.showInformationMessage(
+        "The Software Factory extension was updated. Reload the window to use it.", "Reload Window");
+      if (reload === "Reload Window") await vscode.commands.executeCommand("workbench.action.reloadWindow");
+    } catch (err) {
+      vscode.window.showWarningMessage(`Couldn't update the extension: ${err && err.message}`);
+    }
   }
 
   async function poll() {

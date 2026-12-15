@@ -7,6 +7,8 @@ const http = require("http");
 const https = require("https");
 const path = require("path");
 
+const { validFingerprint } = require("./update");
+
 // The machine folder: $FACTORY_HOME, or ~/.software-factory when that is unset or empty.
 function factoryHome(env, homedir) {
   return env.FACTORY_HOME ? env.FACTORY_HOME : path.join(homedir, ".software-factory");
@@ -89,17 +91,23 @@ function fetchJson(url, timeoutMs, maxBytes) {
   });
 }
 
-// Whether a factory server answers GET <url>api/ping within timeoutMs. Never rejects.
-async function ping(url, timeoutMs) {
+// The answer to GET <url>api/ping within timeoutMs when a factory server gives it, else null. Never rejects.
+async function pingData(url, timeoutMs) {
   let target;
   try {
     target = new URL("api/ping", url).href;
   } catch {
-    return false;
+    return null;
   }
   const answer = await fetchJson(target, timeoutMs, 65536);
-  return answer.ok && answer.data.app === "software-factory";
+  return answer.ok && answer.data.app === "software-factory" ? answer.data : null;
 }
+
+// Whether a factory server answers GET <url>api/ping within timeoutMs. Never rejects.
+async function ping(url, timeoutMs) {
+  return (await pingData(url, timeoutMs)) !== null;
+}
+
 
 const GET_JSON_TIMEOUT = 5000;
 const GET_JSON_MAX_BYTES = 4 * 1024 * 1024;
@@ -112,11 +120,14 @@ function getJson(url, timeoutMs = GET_JSON_TIMEOUT) {
 
 const PING_TIMEOUT = 2000;
 
-// { running: true, url, origin } when the lock names a server that answers as a factory, else { running: false }.
+// { running: true, url, origin, extension } when the lock names a server that answers as a factory, else
+// { running: false }. `extension` is the fingerprint of the server's copy of this extension, or null.
 async function findServer(home) {
   const lock = readLock(home);
-  if (lock && (await ping(lock.url, PING_TIMEOUT))) return { running: true, url: lock.url, origin: lock.origin };
-  return { running: false };
+  const data = lock ? await pingData(lock.url, PING_TIMEOUT) : null;
+  if (!data) return { running: false };
+  const extension = validFingerprint(data.vscode_extension) ? data.vscode_extension : null;
+  return { running: true, url: lock.url, origin: lock.origin, extension };
 }
 
 module.exports = { factoryHome, readLock, ping, getJson, findServer, PING_TIMEOUT };
