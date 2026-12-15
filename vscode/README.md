@@ -28,6 +28,10 @@ It works in desktop VS Code on macOS and Linux, in windows on local folders. It 
 Empty by default: the extension then looks on `PATH` and in `~/.local/bin`. It is a machine setting, so a
 workspace's settings can't change it.
 
+`softwareFactory.zoom`: the Factory tabs' own zoom, as a percentage from 50 to 200 (100 by default), set with
+Ctrl/Cmd `+`, `-` and `0` while a Factory tab has focus, or with **Factory: Zoom In**, **Zoom Out** and **Reset Zoom**.
+It is compensated for `window.zoomLevel`, so at 100 a Factory tab looks as it does at the window's normal zoom.
+
 ## Build and install
 
 Plain JavaScript, no dependencies and no build step. From this folder:
