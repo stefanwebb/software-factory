@@ -598,7 +598,19 @@ def test_the_lock_file_says_where_the_server_is(sandbox, fakes, monkeypatch):
     monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: seen.append(machine.read_server()))
     port = free_port()
     assert cli.main(["serve", "--port", str(port)]) == 0
-    assert seen == [{"pid": os.getpid(), "host": "127.0.0.1", "port": port, "url": f"http://localhost:{port}/"}]
+    assert seen == [{"pid": os.getpid(), "host": "127.0.0.1", "port": port, "url": f"http://localhost:{port}/",
+                     "flags": {"host": None, "port": port, "tailnet": False, "watch": None}}]
+
+
+def test_the_lock_file_records_the_flags_as_given(sandbox, fakes, machine_home, monkeypatch):
+    seen = []
+    monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: seen.append(machine.read_server()))
+    port = free_port()
+    (machine_home / "config.toml").write_text(f"[server]\nport = {port}\n")
+    assert cli.main(["serve", "--host", "0.0.0.0", "--watch"]) == 0
+    [info] = seen
+    assert info["host"] == "0.0.0.0" and info["port"] == port  # resolved from config.toml; the flags aren't
+    assert info["flags"] == {"host": "0.0.0.0", "port": None, "tailnet": False, "watch": ""}
 
 
 def test_children_dont_keep_the_servers_lock():
@@ -690,6 +702,27 @@ def test_background_serve_detaches_and_logs(spawned):
         os.killpg(proc.pid, signal.SIGKILL)  # whatever is left of the starter's group
     assert cli.running_server(port) and not lock_free()
     assert "Software factory" in log.read_text()
+
+
+def test_background_serve_records_the_same_flags_in_starter_and_child(spawned, monkeypatch):
+    port = free_port()
+    flags = {"host": "127.0.0.1", "port": port, "tailnet": False, "watch": "30"}
+    starter = []
+
+    def spawn(args, fd):
+        starter.append(machine.read_server())
+        return cli._child_argv(args, fd)
+    monkeypatch.setattr(cli, "_spawn_background", spawn)
+    monkeypatch.setattr(cli, "_await_background", lambda argv, args, port, url: starter.append(argv) or 0)
+    assert cli.main(["serve", "--background", "--host", "127.0.0.1", "--port", str(port), "--watch=30"]) == 0
+    record, argv = starter
+    assert "pid" not in record and record["flags"] == flags
+    assert argv[argv.index("serve") + 1:-2] == ["--host", "127.0.0.1", "--port", str(port), "--watch=30"]
+
+    proc = start_background(spawned, port, "--host", "127.0.0.1", "--watch=30")
+    assert proc.communicate(timeout=60) and proc.returncode == 0
+    server_pid(spawned)
+    assert machine.read_server()["flags"] == flags
 
 
 def test_background_serve_failure_prints_log_tail_and_leaves_nothing(spawned):
