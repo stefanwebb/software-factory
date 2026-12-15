@@ -1072,7 +1072,7 @@ def test_stop_warns_when_the_icon_wont_quit(spawned, monkeypatch, capsys):
     captured = capsys.readouterr()
     assert captured.out.splitlines()[-1] == "The factory server has stopped."
     assert captured.err.splitlines() == [
-        f"factory: warning: the menu bar icon (pid {pid}) hasn't quit; quit it from its menu"]
+        f"factory: warning: the menu bar icon (pid {pid}) hasn't quit; choose Quit Factory in its menu"]
     assert alive(pid) and not icon_lock_free()
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
@@ -1086,7 +1086,7 @@ def test_stop_warns_when_the_icon_wont_quit(spawned, monkeypatch, capsys):
     finally:
         os.close(fd)
     assert capsys.readouterr().err.splitlines() == [
-        "factory: warning: couldn't end the menu bar icon (it is still starting); quit it from its menu"]
+        "factory: warning: couldn't end the menu bar icon (it is still starting); choose Quit Factory in its menu"]
 
 
 # ---- the hub ------------------------------------------------------------------------

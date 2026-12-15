@@ -483,8 +483,8 @@ def _end_menubar() -> None:
         return
     pid = (machine.read_menubar() or {}).get("pid")
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1 or pid == os.getpid():
-        print("factory: warning: couldn't end the menu bar icon (it is still starting); quit it from its menu",
-              file=sys.stderr)
+        print("factory: warning: couldn't end the menu bar icon (it is still starting); "
+              "choose Quit Factory in its menu", file=sys.stderr)
         return
     with contextlib.suppress(ProcessLookupError):
         os.kill(pid, signal.SIGTERM)
@@ -497,7 +497,8 @@ def _end_menubar() -> None:
         if time.monotonic() >= deadline:
             break
         time.sleep(SERVE_POLL)
-    print(f"factory: warning: the menu bar icon (pid {pid}) hasn't quit; quit it from its menu", file=sys.stderr)
+    print(f"factory: warning: the menu bar icon (pid {pid}) hasn't quit; choose Quit Factory in its menu",
+          file=sys.stderr)
 
 
 def _already_running(port: int, url: str, args: argparse.Namespace, icon: bool) -> int:
@@ -1075,8 +1076,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("menubar", help="show the factory's state in the macOS menu bar",
                        description="Puts an icon in the macOS menu bar that shows whether this machine's factory "
                                    "server is up, how many jobs are running, and whether a job needs you or "
-                                   "something is broken. It runs detached until you quit it from its menu. Needs "
-                                   "the menubar extra.")
+                                   "something is broken. It runs detached until you "
+                                   "choose Quit Factory in its menu, which stops the server too. Needs the menubar "
+                                   "extra.")
     p.set_defaults(func=cmd_menubar)
 
     p = sub.add_parser("add", help="put a repository on the list this machine's server serves")
