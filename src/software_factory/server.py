@@ -24,7 +24,7 @@ Everything about one repository is under /api/repos/{repo}:
     POST …/queue/refresh | …/issues/{n}/run
     POST …/queue/auto                         {"on": true | false}: turn the repository's auto-refresh on or off
     POST …/queue/order                        {"order": [n, …]}: save the Queue column's order; [] resets it
-    POST …/jobs/{id}/{feedback|answer|reject|merge|cancel|resume}
+    POST …/jobs/{id}/{feedback|answer|reject|merge|cancel|pause|unpause|resume}
     POST …/jobs/{id}/follow-ups/{fid}         {"status": "open" | "dismissed"}: restore or dismiss a suggested follow-up
     POST …/jobs/{id}/follow-ups/{fid}/file    file a suggested follow-up as a queued GitHub issue
 
@@ -43,7 +43,8 @@ everything, because Tailscale's proxy makes every request look local.
 
 While the page is shared, the `Tailscale-User-Login` header that `tailscale serve` adds says who is acting
 (`actor`): if config.toml's `[server] tailnet_users` lists logins, any other login is refused on every path,
-and each job records which login ran, answered, sent feedback on, rejected, merged, cancelled or resumed it.
+and each job records which login ran, answered, sent feedback on, rejected, merged, cancelled, paused,
+unpaused or resumed it.
 A request without the header (this computer, or a tagged device) is let through and recorded as no one.
 """
 
@@ -440,6 +441,14 @@ def create_app(target: Hub | Factory) -> FastAPI:
     @one.post("/jobs/{job_id}/cancel")
     async def cancel(request: Request, job_id: str, factory: Factory = Depends(repository)):
         return factory.public(await factory.cancel(job_id, by=actor(request)))
+
+    @one.post("/jobs/{job_id}/pause")
+    async def pause(request: Request, job_id: str, factory: Factory = Depends(repository)):
+        return factory.public(factory.pause(job_id, by=actor(request)))
+
+    @one.post("/jobs/{job_id}/unpause")
+    async def unpause(request: Request, job_id: str, factory: Factory = Depends(repository)):
+        return factory.public(factory.unpause(job_id, by=actor(request)))
 
     @one.post("/jobs/{job_id}/resume")
     async def resume(request: Request, job_id: str, factory: Factory = Depends(repository)):

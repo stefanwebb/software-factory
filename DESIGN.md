@@ -18,7 +18,7 @@
 
 Stages: `intake → spec → build → review → approve → merging → merged`,
 plus the waiting stages `needs-info`, `on-hold`, `needs-human`, `approved`,
-`cancelled` and the terminal `rejected`. `on-hold` is the one waiting stage
+`cancelled`, `paused` and the terminal `rejected`. `on-hold` is the one waiting stage
 that waits for another job and not for a person. There is no gate stage: a job saved at `gate` by
 an older version loads as `review`. `merging` goes back to `build` only when
 the operator wrote feedback on the PR that no round has seen; a conflict or a
@@ -426,7 +426,13 @@ marked interrupted. A step that fails (agent error, budget cap, git refusal)
 leaves the job in its stage with `error` set, and **Resume** reruns that
 step. Review resumes only the reviewers whose file is missing. Cancel kills
 the job's process group and parks it as `cancelled`, remembering where to
-resume.
+resume. Pause doesn't kill anything: it sets `pause_requested`, and when the
+running step moves the job on, `_drive` parks it as `paused` with
+`resume_stage` set to the stage it would have started next, so no work or
+tokens are lost and the slot is freed. A step that ends in a waiting stage or
+with an error drops the request; a shutdown keeps it. `merging` can't be
+paused, but `store.pause` checks the move from the step that ran, so a pause
+during approve holds the job before merging.
 
 **Queued issues can depend on each other.** A line in a queued issue's body
 that starts with `Depends on #N` or `Blocked by #N` (after an optional list
