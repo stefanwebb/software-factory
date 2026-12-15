@@ -6,9 +6,10 @@ import asyncio
 import fcntl
 import json
 import os
+import signal
 import subprocess
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from software_factory import config as config_mod
+from software_factory import reap
 from software_factory.factory import Factory
 from software_factory.github import GitHub
 
@@ -249,6 +251,8 @@ class Sandbox:
         f = Factory(cfg, GitHub(self.repo, str(FAKE_BIN / "gh")))
         f.claude_bin = str(FAKE_BIN / "claude")
         f.sandbox.binary = str(FAKE_BIN / "srt")
+        f.sandbox.pid_namespace = False  # the fake srt has no PID namespace: the factory ends what runs leave
+        f.reap_grace = 0.5
         f.startup()
         return f
 
@@ -344,8 +348,19 @@ def build_sandbox(tmp_path: Path, setenv) -> Sandbox:
 
 
 @pytest.fixture
-def sandbox(tmp_path: Path, monkeypatch) -> Sandbox:
-    return build_sandbox(tmp_path, monkeypatch.setenv)
+def sandbox(tmp_path: Path, monkeypatch) -> Iterator[Sandbox]:
+    box = build_sandbox(tmp_path, monkeypatch.setenv)
+    yield box
+    kill_left(box.claude_dir)
+
+
+def kill_left(claude_dir: Path) -> None:
+    """Kill what the fake claude's `_leave` started and the factory didn't end (each writes left-<name>.pid)."""
+    for pid_file in claude_dir.glob("left-*.pid"):
+        with suppress(ValueError, OSError):
+            pid = int(pid_file.read_text())
+            if str(pid_file) in reap.command(pid):  # still that process, not a reused pid
+                os.kill(pid, signal.SIGKILL)
 
 
 async def settle(factory: Factory, timeout: float = 60) -> None:

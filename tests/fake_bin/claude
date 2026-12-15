@@ -21,6 +21,11 @@ Builder, reviewer and approver outputs default to `"follow_ups": []`; set `follo
 _denials is a list of permission_denials entries ({tool_name, tool_use_id, tool_input}) for the
 result event; `{token}` anywhere in them becomes $CLAUDE_CODE_OAUTH_TOKEN. So does `{token}` in any
 string of the structured output, as an agent that read its own login might write it.
+_leave ({name, ignore_term} or a list of them) leaves processes running, as an agent's forgotten dev server: before
+_sleep, each is started through an intermediate that exits, in its own session, with the text of
+$FAKE_CLAUDE_DIR/left-secret as LEFT_SECRET in its environment. It writes its pid to
+$FAKE_CLAUDE_DIR/left-<name>.pid and sleeps; with ignore_term it ignores SIGTERM, writing left-<name>.term when
+it gets one.
 A successful run sends its output as a StructuredOutput tool_use before the result, as the real CLI does.
 Every call is logged to $FAKE_CLAUDE_DIR/calls.jsonl.
 """
@@ -123,6 +128,35 @@ emit({"type": "assistant", "session_id": session, "message": {"id": f"msg-{uuid.
       "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "git status"}}]}})
 emit({"type": "user", "session_id": session, "message": {"content": [
       {"type": "tool_result", "tool_use_id": "t1", "content": "clean", "is_error": False}]}})
+
+LEFT = """
+import os, signal, sys, time
+from pathlib import Path
+pid_file, ignore_term = Path(sys.argv[1]), sys.argv[2] == "1"
+if ignore_term:
+    signal.signal(signal.SIGTERM, lambda *_: pid_file.with_suffix(".term").write_text("term"))
+pid_file.write_text(str(os.getpid()))
+while True:
+    time.sleep(60)
+"""
+# The intermediate starts the left process in its own session and exits, so it is orphaned at once.
+SPAWN = """
+import subprocess, sys
+subprocess.Popen(sys.argv[1:], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                 stderr=subprocess.DEVNULL)
+"""
+leave = out.pop("_leave", [])
+for left in [leave] if isinstance(leave, dict) else leave:
+    pid_file = root / f"left-{left['name']}.pid"
+    pid_file.unlink(missing_ok=True)
+    secret = root / "left-secret"
+    env = {**os.environ, "LEFT_SECRET": secret.read_text() if secret.exists() else ""}
+    subprocess.run([sys.executable, "-c", SPAWN, sys.executable, "-c", LEFT, str(pid_file),
+                    "1" if left.get("ignore_term") else "0"], env=env, check=True)
+    for _ in range(200):
+        if pid_file.exists() and pid_file.read_text():
+            break
+        time.sleep(0.02)
 
 time.sleep(float(out.pop("_sleep", 0)))
 
