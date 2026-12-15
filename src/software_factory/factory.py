@@ -276,6 +276,31 @@ class Factory:
         """What the job's branch is compared with: commits ahead, changed files, the leak scan."""
         return f"origin/{job['base']}"
 
+    async def changes(self, job: dict) -> dict:
+        """The files the job's branch changes since its merge-base with the base, from local git only."""
+        repo, base_ref, branch = self.paths.repo, self.base_ref(job), job["branch"]
+        answer: dict[str, Any] = {"available": False, "reason": None, "message": None, "base": None, "head": None,
+                                  "files": [], "totals": {"files": 0, "additions": 0, "deletions": 0}}
+        head = await gitops.commit_of(repo, f"refs/heads/{branch}")
+        if head is None:
+            if job.get("base_sha") or job.get("pr") or job["stage"] in ("merged", "rejected"):
+                on_pr = f" Its changes are on {job['pr_url']}." if job.get("pr_url") else ""
+                return {**answer, "reason": "branch-gone", "message": "The job's branch is gone: it is deleted once "
+                        f"the job is merged or rejected.{on_pr}"}
+            return {**answer, "reason": "not-started",
+                    "message": "The job has no branch yet: it is made once intake accepts the issue."}
+        base_head = await gitops.commit_of(repo, base_ref)
+        base = await gitops.merge_base(repo, base_head, head) if base_head else None
+        if base is None:
+            return {**answer, "reason": "base-missing",
+                    "message": f"The base {base_ref} isn't known here, or shares no history with the branch."}
+        files = await gitops.diff_stats(repo, base, head)
+        text = [f for f in files if not f["binary"]]
+        return {**answer, "available": True, "base": {"ref": base_ref, "sha": base},
+                "head": {"ref": branch, "sha": head}, "files": files,
+                "totals": {"files": len(files), "additions": sum(f["additions"] for f in text),
+                           "deletions": sum(f["deletions"] for f in text)}}
+
     def base_line(self, job: dict) -> str:
         return f"Base branch: origin/{job['base']}"
 

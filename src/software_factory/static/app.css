@@ -655,6 +655,19 @@ button.pill { margin: 0; border: none; text-align: inherit; }
 /* questions and decisions run to paragraphs: plain text with a coloured edge reads better than tinted text */
 .banner.info { background: var(--panel-2); color: var(--text); border-left: 3px solid var(--warn); border-radius: 4px 8px 8px 4px; }
 .banner a { color: inherit; text-decoration: underline; }
+.changes { margin-top: 12px; font-size: 13px; min-width: 0; }
+.changes summary { cursor: pointer; font-weight: 600; }
+.changes-totals { font-weight: normal; color: var(--muted); margin-left: 8px; font-variant-numeric: tabular-nums; }
+.changes .fine { margin: 6px 0 0; }
+.changes-list { list-style: none; margin: 6px 0 0; padding: 0; display: grid; grid-template-columns: 1.5em minmax(0, max-content) auto; justify-content: start; gap: 2px 12px; align-items: baseline; }
+.changes-list li { display: contents; }
+.change-status { font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--muted); }
+.change-status.added { color: var(--ok); }
+.change-status.deleted { color: var(--bad); }
+.change-path { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.change-counts { font-family: var(--mono); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--muted); }
+.changes .add { color: var(--ok); }
+.changes .del { color: var(--bad); }
 
 .tabs { display: flex; gap: 2px; padding: 0 22px; background: var(--panel); border-bottom: 1px solid var(--border); }
 .tab { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 9px 12px; color: var(--muted); }
