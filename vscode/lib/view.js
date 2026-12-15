@@ -80,13 +80,24 @@ const BOARD_STYLE = "html, body { margin: 0; padding: 0; width: 100%; height: 10
 // { type: "comments", repo, job, comments } goes to it on receipt, rebuilt the same way. Those two are taken only
 // from the webview's parent (the extension); a message from any sender but the parent and the frame is dropped.
 // A job tab passes `state` ({ repo, job, issue, title }), kept for VS Code to restore it with.
-function frameScript(origin, state) {
+//
+// Zoom: the frame is laid out at 1/factor of the tab's size and scaled by `factor`, starting at the one given here
+// and then at each { type: "zoom", factor } from the parent (a finite number in 0.05–20; never sent on to the frame).
+// The page's { type: "zoomKey", action } (a zoom key pressed inside it) goes to the extension as a new object, for
+// action "in", "out" or "reset" only.
+function frameScript(origin, state, factor) {
   return `(function () {
   const vscode = acquireVsCodeApi();
   const ORIGIN = ${scriptLiteral(origin)};
   const IDS = ${scriptLiteral(THEME_COLOR_IDS)};
   const JOB_ID = ${JOB_ID};
-  const frame = document.getElementById("board");${state ? `
+  const frame = document.getElementById("board");
+  function applyZoom(f) {
+    frame.style.width = frame.style.height = (100 / f) + "%";
+    frame.style.transform = "scale(" + f + ")";
+    frame.style.transformOrigin = "0 0";
+  }
+  applyZoom(${scriptLiteral(factor)});${state ? `
   vscode.setState(${scriptLiteral(state)});` : ""}
   let jobTab = null;
   function kind() {
@@ -153,6 +164,11 @@ function frameScript(origin, state) {
     const data = event.data;
     if (!data || typeof data !== "object") return;
     if (event.source === window.parent) {  // from the extension
+      if (data.type === "zoom") {
+        const f = data.factor;
+        if (typeof f === "number" && Number.isFinite(f) && f >= 0.05 && f <= 20) applyZoom(f);
+        return;
+      }
       if (data.type === "comments") {
         const list = cleanComments(data);
         if (list && frame.contentWindow) frame.contentWindow.postMessage(list, ORIGIN);
@@ -184,30 +200,33 @@ function frameScript(origin, state) {
       const out = cleanPageComments(data);
       if (out) vscode.postMessage(out);
     }
+    if (data.type === "zoomKey" && ["in", "out", "reset"].includes(data.action)) {
+      vscode.postMessage({ type: "zoomKey", action: data.action });
+    }
   });
 })();`;
 }
 
-function frameHtml(src, origin, nonce, title, state) {
+function frameHtml(src, origin, nonce, title, state, factor) {
   return `${head(csp(origin, nonce), nonce, BOARD_STYLE)}
 <body>
 <iframe id="board" title="${escapeHtml(title)}" src="${escapeHtml(src)}"></iframe>
-<script nonce="${escapeHtml(nonce)}">${frameScript(origin, state)}</script>
+<script nonce="${escapeHtml(nonce)}">${frameScript(origin, state, factor)}</script>
 </body>
 </html>
 `;
 }
 
-// The board: one full-size frame pointed straight at the server.
-function boardHtml(src, origin, nonce) {
-  return frameHtml(src, origin, nonce, "Factory board", null);
+// The board: one full-size frame pointed straight at the server, zoomed by `factor` (see frameScript).
+function boardHtml(src, origin, nonce, factor = 1) {
+  return frameHtml(src, origin, nonce, "Factory board", null, factor);
 }
 
 // The job tab beside the board: the same frame on one job's address. `target` is the checked
 // { repo, job, issue, title }, kept as the webview's state so that VS Code can restore the tab after a reload.
-function jobHtml(src, origin, nonce, target) {
+function jobHtml(src, origin, nonce, target, factor = 1) {
   const { repo, job, issue, title } = target;
-  return frameHtml(src, origin, nonce, "Factory job", { repo, job, issue, title });
+  return frameHtml(src, origin, nonce, "Factory job", { repo, job, issue, title }, factor);
 }
 
 const SCREEN_STYLE = `

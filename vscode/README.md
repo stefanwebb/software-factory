@@ -3,8 +3,11 @@
 The software factory's board in a VS Code editor tab. It frames the factory server's own page in its embedded
 mode (`?embed=vscode`), so the board takes the editor's theme and outside links open in your browser.
 
-- **Factory: Open Board** (or click **Factory** in the status bar) opens the board in one tab per window, on the
-  repository the window's folder belongs to when it is on the machine's list.
+- **Factory: Open Board** (or click **Factory** in the status bar, or the **Software Factory** icon in the activity
+  bar) opens the board in one tab per window, on the repository the window's folder belongs to when it is on the
+  machine's list.
+- The activity bar icon's **Factory** view says whether the server is running and has buttons for **Open Board**,
+  **Open Board in Browser** and, while the server is off, **Start server** (also **Factory: Start Server**).
 - The status bar shows **Factory** while the server runs and **Factory off** while it doesn't.
 - With no server running, the tab offers **Start server** (`factory serve --background`, which keeps running after
   VS Code closes, and on a Mac also brings up the menu bar icon) and **Start in a terminal**
@@ -29,18 +32,39 @@ It works in desktop VS Code on macOS and Linux, in windows on local folders. It 
 Empty by default: the extension then looks on `PATH` and in `~/.local/bin`. It is a machine setting, so a
 workspace's settings can't change it.
 
-## Build and install
+`softwareFactory.zoom`: the Factory tabs' own zoom, as a percentage from 50 to 200 (100 by default), set with
+Ctrl/Cmd `+`, `-` and `0` while a Factory tab has focus, or with **Factory: Zoom In**, **Zoom Out** and **Reset Zoom**.
+It is compensated for `window.zoomLevel`, so at 100 a Factory tab looks as it does at the window's normal zoom.
 
-Plain JavaScript, no dependencies and no build step. From this folder:
+## Install and update
+
+With the factory installed, run:
+
+```bash
+factory vscode
+```
+
+It builds the extension from the factory's own copy of these files and installs it with VS Code's `code` command
+(`code --install-extension --force`). It needs no Node and no network. It looks for `code` on `PATH`, then in VS
+Code's usual places; for another editor, such as VS Code Insiders or VSCodium, pass `--code /path/to/code`. Run
+**Developer: Reload Window** in open windows to start using it.
+
+Run the same command again after updating the factory. Each build carries a fingerprint of its files: when the
+running server's copy of the extension differs from the installed one, the extension shows "A newer Software Factory
+extension is available" with an **Update** button, which runs `factory vscode` and then offers **Reload Window**.
+`factory doctor` also says whether the installed extension is up to date.
+
+## Development
+
+`extension.js` is the only module that uses the `vscode` API; the logic is in `lib/`. `tests/test_vscode.py` in the
+repository runs it under node with a stand-in `vscode` module (`uv run pytest -q tests/test_vscode.py`).
+
+To build the extension by hand instead, with Node, from this folder:
 
 ```bash
 npx @vscode/vsce package
 code --install-extension software-factory-*.vsix
 ```
 
-Or run **Extensions: Install from VSIX…** in VS Code and pick the `.vsix` file.
-
-## Development
-
-`extension.js` is the only module that uses the `vscode` API; the logic is in `lib/`. `tests/test_vscode.py` in the
-repository runs it under node with a stand-in `vscode` module (`uv run pytest -q tests/test_vscode.py`).
+Or run **Extensions: Install from VSIX…** in VS Code and pick the `.vsix` file. A hand-built extension has no
+fingerprint (`fingerprint.json`), so it never shows the update notification.

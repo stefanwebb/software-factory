@@ -8,6 +8,7 @@ worker threads and hand their results back with AppHelper.callAfter.
 from __future__ import annotations
 
 import os
+import sys
 import threading
 from collections.abc import Callable
 
@@ -247,9 +248,21 @@ class Controller(NSObject):
         elif self._confirm(dialog.title, dialog.text, "Update"):
             def update() -> None:
                 outcome = self.client.update()
-                if outcome is not None:
+                if outcome is None:
+                    return
+                if outcome.relaunched:  # the new icon is up and shows the dialog
+                    AppHelper.callAfter(self._hand_over)
+                else:
                     AppHelper.callAfter(self._inform, selfupdate.outcome_dialog(outcome, self.revision.commit))
             threading.Thread(target=update, daemon=True, name="menubar-update").start()
+
+    @objc.python_method
+    def _hand_over(self) -> None:
+        """Exit at once now that a new icon holds the lock: not through Quit or terminate_, so nothing a quit does
+        (the server included) runs, and menubar.lock is never written again."""
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
 
     @objc.python_method
     def _about(self) -> None:
@@ -326,18 +339,21 @@ class Controller(NSObject):
         alert.runModal()
 
 
-def run(fd: int) -> None:
-    """Put the icon in the menu bar, say so in menubar.lock (held on `fd`) and run until quit."""
+def run(fd: int, notice: updates.Dialog | None = None) -> None:
+    """Put the icon in the menu bar, say so in menubar.lock (held on `fd`), show `notice` (from the icon this one
+    replaced after an update) and run until quit."""
     app = NSApplication.sharedApplication()
     app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)  # no Dock icon, no app menu
     controller = Controller.alloc().init()
     controller.revision = revision.running()  # at start: a checkout that moves on later doesn't change it
     client = menubar.Client(lambda status: AppHelper.callAfter(controller.show, status),
                             own=controller.revision.commit, check=updates.check, kind=selfupdate.detect(),
-                            checkout=controller.revision.checkout)
+                            checkout=controller.revision.checkout, lock_fd=fd)
     controller.client = client
     controller.show(client.status)
     machine.write_menubar(fd, {"pid": os.getpid()})
+    if notice is not None:
+        AppHelper.callAfter(controller._inform, notice)
     client.request_check()
     threading.Thread(target=client.run, args=(threading.Event(),), daemon=True, name="menubar-events").start()
     AppHelper.runEventLoop()

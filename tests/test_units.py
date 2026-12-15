@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import os
 import re
+import shutil
 import subprocess
+import tempfile
 import threading
+import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -12,7 +17,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import FAKE_BIN, settle, sh
-from software_factory import cli, costs, denials, github, roles, tailnet
+from software_factory import cli, costs, denials, github, roles, tailnet, vsix
 from software_factory.claude import AgentSpec, build_command, view
 from software_factory import config as config_mod
 from software_factory.config import ConfigError, check_claude_extra_args, check_fallback_models, strip_fallback_model
@@ -1084,6 +1089,25 @@ def test_embed_mode():
     assert out == [True, True, False, False, False, False, False]
 
 
+def test_zoom_key():
+    def key(k, ctrl=False, meta=False, alt=False, shift=False):
+        return {"key": k, "ctrlKey": ctrl, "metaKey": meta, "altKey": alt, "shiftKey": shift}
+
+    cases = [
+        (key("="), False), (key("=", ctrl=True), False), (key("+", ctrl=True, shift=True), False),
+        (key("-", ctrl=True), False), (key("0", ctrl=True), False),
+        (key("=", meta=True), True), (key("+", meta=True), True), (key("-", meta=True), True),
+        (key("0", meta=True), True),
+        (key("=", meta=True), False), (key("-", ctrl=True), True),  # the other platform's modifier
+        (key("=", ctrl=True, meta=True), False), (key("-", ctrl=True, meta=True), True),
+        (key("=", ctrl=True, alt=True), False), (key("0", meta=True, alt=True), True),
+        (key("a", ctrl=True), False), (key("1", meta=True), True),
+    ]
+    out = _run_app_js(("zoomKey",), f"{json.dumps(cases)}.map(([e, mac]) => zoomKey(e, mac))")
+    assert out == [None, "in", "in", "out", "reset", "in", "in", "out", "reset",
+                   None, None, None, None, None, None, None, None]
+
+
 def test_app_js_review_message():
     out = _run_app_js(("reviewMessage",), "[reviewMessage('r', '1-x'), reviewMessage('r', '1-x', 'a/b.py'),"
                       " reviewMessage('r', '1-x', null)]")
@@ -1360,6 +1384,36 @@ def test_app_js_auto_stat():
     assert out[3].startswith("GitHub limit used up | checks resume ")
 
 
+def test_app_js_render_stats_order():
+    import shutil
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    base = {"on": True, "interval": 60, "issues_interval": 0, "checked_at": None, "slow": False, "paused_until": None}
+    autos = [base, {**base, "issues_interval": 7, "checked_at": "2026-01-01T00:00:00Z"},
+             {**base, "interval": 300, "slow": True}, {**base, "paused_until": 4102444800}, {**base, "on": False}]
+    states = [{"auto": a} for a in autos] + [{}, None]
+    script = ("const h = (tag, attrs, ...children) => ({tag, cls: attrs.class,"
+              " text: children.map((c) => typeof c === 'object' ? c.text : c).join(' | ')});"
+              "let kids = null; const fill = (el, ...k) => { kids = k.filter((c) => c != null); };"
+              "const $ = (id) => id; const renderAuto = () => {}; const renderBaseChecks = () => {};"
+              "const tokens = (t) => t.tokens; const fmtN = (n) => String(n); const fmtUSD = (n) => `$${n}`;"
+              "let S = {jobs: {a: {totals: {cost_usd: 1.5, tokens: 1200}}}, state: null};"
+              + _app_js_declarations("autoStat", "renderStats")
+              + f"console.log(JSON.stringify({json.dumps(states)}.map((st) => {{ S.state = st; renderStats(); return kids; }})));")
+    out = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    expected = ["every 60s | waiting for first check", "issues every 7s · full check every 60s | checked ",
+                "every 300s | GitHub limit low · waiting for first check", "GitHub limit used up | checks resume "]
+    for kids, text in zip(out[:4], expected):
+        assert len(kids) == 3
+        assert kids[0]["cls"] == "stat" and kids[0]["text"].startswith(text)
+        assert kids[1] == {"tag": "div", "cls": "stat tokens", "text": "1200 | tokens"}
+        assert kids[2] == {"tag": "div", "cls": "stat", "text": "$1.5 | API-equivalent"}
+    for kids in out[4:6]:  # Auto-refresh off or missing: nothing takes its place
+        assert [k["cls"] for k in kids] == ["stat tokens", "stat"] and kids[1]["text"].endswith("API-equivalent")
+    assert out[6] == []
+
+
 def test_app_js_base_pill():
     import shutil
     node = shutil.which("node")
@@ -1554,7 +1608,7 @@ def test_top_bar_has_no_slots_or_waiting_stats():
     for gone in ("in use", "on you", "holdsSlot", '"waiting"'):
         assert gone not in stats
     assert '"tokens"' in stats and '"API-equivalent"' in stats and "st.auto && st.auto.on" in stats
-    assert stats.index('"tokens"') < stats.index('"API-equivalent"')
+    assert stats.index("autoStat(st.auto)") < stats.index('"tokens"') < stats.index('"API-equivalent"')
     css = static.joinpath("app.css").read_text()
     assert ".stat.attention" not in css and ".stat .long" not in css
     assert not re.search(r"\.stats? [^{]*:(nth-|first-child|last-child)", css)
@@ -1665,6 +1719,24 @@ def test_app_js_board_collapses_done_column():
     assert "background: var(--tray)" in column[:column.index("}")]
     assert ".column.done.collapsed { background: transparent; }" in css  # collapsed, the strip draws no panel
     assert css.count(".column.done.collapsed { scroll-snap-align: none; }") == 2
+    # collapsed, the count is hidden at every width: the button's aria-label and title give the number
+    assert ".column.done.collapsed .column-head :is(.dot, h2, .caption, .count) { display: none; }" in css
+    desktop = css[css.index("@media (min-width: 1101px) {"):]
+    desktop = desktop[:desktop.index("\n}\n")]
+    assert ".kanban.no-done { padding-right: calc(8px + var(--safe-r)); }" in desktop
+    assert ".column.done.collapsed { margin-left: -6px; }" in desktop
+    assert ".column.done.collapsed .column-head { padding: 9px 0; }" in desktop
+    rules = desktop[desktop.index("{") + 1:]
+    assert "done-toggle" not in rules and "width" not in rules and "gap:" not in rules
+    tablet = css[css.index("@media (max-width: 1100px) {"):]
+    tablet = tablet[:tablet.index("\n}\n")]
+    for block in (phone, tablet):  # the narrower strip is for desktop only
+        for line in block.splitlines():
+            if ".column.done.collapsed" in line or ".kanban" in line:
+                assert "margin-left" not in line and "padding-right" not in line
+    kanban = css[css.index("\n.kanban {"):]
+    kanban = kanban[:kanban.index("}")]
+    assert "gap: 14px" in kanban and "padding: 16px calc(20px + var(--safe-r))" in kanban
 
 
 def test_page_has_a_feedback_view():
@@ -2128,6 +2200,38 @@ def _pipeline_js(node, script: str):
     with resources.as_file(resources.files("software_factory").joinpath("static/pipeline.js")) as path:
         script = f"const P = require({json.dumps(str(path))});" + script
         return json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+
+
+def test_pipeline_zoom():
+    import shutil
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    scroll_cases = [[1, 2, 300, 200, 0, 0, 20, 40], [1, 0.5, 100, 50, 400, 120, 20, 40],
+                    [2.5, 3, 640, 380, 1200, 900, 20, 40], [0.25, 1.7, 0, 0, 0, 0, 16, 30], [1.3, 1.3, 10, 20, 30, 40, 5, 6]]
+    out = _pipeline_js(node, f"""
+        const W = P.pipelineWheelScale;
+        console.log(JSON.stringify({{
+          clamp: [0.1, 5, 1].map(P.pipelineZoomClamp),
+          up: W(1, -100, 0, false), down: W(1, 100, 0, false),
+          pinch: W(1, -10, 0, true), plain: W(1, -10, 0, false),
+          lines: W(1, -3, 1, false), px: W(1, -48, 0, false),
+          huge: [W(1, 1e6, 0, false), W(1, -1e6, 0, false), W(1, 1e6, 2, true), W(1, -1e6, 1, true)],
+          scroll: {json.dumps(scroll_cases)}.map((a) => P.pipelineZoomScroll(...a)),
+        }}));""")
+    assert out["clamp"] == [0.25, 3, 1]
+    assert out["up"] > 1 > out["down"]
+    assert abs(out["up"] * out["down"] - 1) < 1e-9
+    assert 1.15 < out["up"] < 1.25  # about 20% a mouse notch
+    assert out["pinch"] > out["plain"] > 1
+    assert abs(out["lines"] - out["px"]) < 1e-12
+    assert out["huge"] == [0.25, 3, 0.25, 3]
+    for (scale, nxt, x, y, left, top, ox, oy), got in zip(scroll_cases, out["scroll"]):
+        if nxt == scale:
+            assert got == {"left": left, "top": top}
+            continue
+        assert abs((left + x - ox) / scale - (got["left"] + x - ox) / nxt) < 1e-6
+        assert abs((top + y - oy) / scale - (got["top"] + y - oy) / nxt) < 1e-6
 
 
 def test_pipeline_wrap():
@@ -2628,6 +2732,206 @@ def test_init_scaffolds_a_python_repo(tmp_path, monkeypatch):
     assert (repo / ".gitignore").read_text().count("/factory/replays/") == 1
     assert (repo / ".gitignore").read_text().count("/factory/queue-order.json") == 1
     assert (repo / ".gitignore").read_text().count("/factory/auto-refresh.json") == 1
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def fake_code(tmp_path: Path, monkeypatch) -> Path:
+    """Puts the fake `code` first on PATH and returns its log; `factory vscode` writes its temporary files to
+    tmp_path/tmp, which a test can check is left empty."""
+    bin_dir = tmp_path / "codebin"
+    bin_dir.mkdir()
+    (bin_dir / "code").symlink_to(FAKE_BIN / "code")
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_CODE_LOG", str(tmp_path / "code.jsonl"))
+    (tmp_path / "tmp").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    return tmp_path / "code.jsonl"
+
+
+def code_calls(log: Path) -> list[dict]:
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+def test_vscode_builds_and_installs(tmp_path, monkeypatch, capsys):
+    log = fake_code(tmp_path, monkeypatch)
+    assert cli.main(["vscode"]) == 0
+    [call] = code_calls(log)
+    assert call["argv"][0] == "--install-extension" and call["argv"][1].endswith(".vsix") and call["argv"][2:] == [
+        "--force"]
+    assert len(call["argv"]) == 3 and not Path(call["argv"][1]).exists() and not list((tmp_path / "tmp").iterdir())
+    assert {"extension.vsixmanifest", "[Content_Types].xml", "extension/package.json", "extension/extension.js",
+            "extension/lib/cli.js", "extension/lib/update.js", "extension/fingerprint.json"} <= set(call["files"])
+    fp = vsix.fingerprint(ROOT / "vscode")
+    assert json.loads(call["fingerprint"]) == {"fingerprint": fp}
+    assert Path(call["argv"][1]).name == f"software-factory-{fp}.vsix"
+    out = capsys.readouterr().out
+    assert out == (f"Installed the Software Factory extension (build {fp}) with {tmp_path / 'codebin' / 'code'}.\n"
+                   "Open VS Code windows pick it up after Developer: Reload Window.\n")
+
+
+def test_vsix_manifest_and_content_types(tmp_path):
+    package = vsix.build(ROOT / "vscode", tmp_path)
+    with zipfile.ZipFile(package) as z:
+        names = z.namelist()
+        manifest = z.read("extension.vsixmanifest").decode()
+        types = z.read("[Content_Types].xml").decode()
+        assert z.read("extension/package.json") == (ROOT / "vscode" / "package.json").read_bytes()
+    pkg = json.loads((ROOT / "vscode" / "package.json").read_text())
+    assert f'Id="{pkg["name"]}" Version="{pkg["version"]}" Publisher="{pkg["publisher"]}"' in manifest
+    assert f'Value="{pkg["engines"]["vscode"]}"' in manifest and "<License>extension/LICENSE</License>" in manifest
+    assert 'Path="extension/README.md"' in manifest
+    for ext, kind in (("json", "application/json"), ("js", "application/javascript"), ("md", "text/markdown"),
+                      ("vsixmanifest", "text/xml")):
+        assert f'<Default Extension="{ext}" ContentType="{kind}" />' in types
+    assert '<Override PartName="/extension/LICENSE" ContentType="text/plain" />' in types
+    assert [n for n in names if n.startswith("extension/")] == [f"extension/{rel}" for rel, _ in
+                                                                 vsix.shipped_files(ROOT / "vscode")] + [
+        "extension/fingerprint.json"]
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    (bare / "package.json").write_text(json.dumps({"name": "a&b", "description": "<x>"}))
+    manifest = zipfile.ZipFile(vsix.build(bare, tmp_path)).read("extension.vsixmanifest").decode()
+    assert 'Id="a&amp;b"' in manifest and "&lt;x&gt;" in manifest
+    assert "LICENSE" not in manifest and "README" not in manifest
+
+
+def test_vscode_without_code_says_where_it_looked(tmp_path, monkeypatch, capsys):
+    log = fake_code(tmp_path, monkeypatch)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    places = (str(tmp_path / "a" / "code"), str(tmp_path / "b" / "code"))
+    monkeypatch.setattr(vsix, "CODE_LOCATIONS", places)
+    assert cli.main(["vscode"]) == 1
+    err = capsys.readouterr().err
+    assert "couldn't find VS Code's `code` command" in err and "PATH" in err and "--code /path/to/code" in err
+    assert all(p in err for p in places)
+    assert code_calls(log) == [] and not list((tmp_path / "tmp").iterdir())
+
+
+def test_vscode_code_option(tmp_path, monkeypatch, capsys):
+    log = fake_code(tmp_path, monkeypatch)
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "code").write_text(f"#!/bin/sh\ntouch {tmp_path / 'wrong'}\nexit 1\n")
+    (other / "code").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{other}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert cli.main(["vscode", "--code", "~/codebin/code"]) == 0
+    assert len(code_calls(log)) == 1 and not (tmp_path / "wrong").exists()
+    assert f"with {tmp_path / 'codebin' / 'code'}." in capsys.readouterr().out
+    assert cli.main(["vscode", "--code", str(tmp_path / "missing")]) == 1
+    assert capsys.readouterr().err == f"factory: --code {tmp_path / 'missing'} isn't an executable file\n"
+    assert len(code_calls(log)) == 1 and not (tmp_path / "wrong").exists()
+
+
+def test_vscode_install_failure_removes_the_file(tmp_path, monkeypatch, capsys):
+    log = fake_code(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CODE_FAIL", "Failed Installing Extensions: it broke")
+    assert cli.main(["vscode"]) == 1
+    [call] = code_calls(log)
+    assert not Path(call["argv"][1]).exists() and not list((tmp_path / "tmp").iterdir())
+    code = tmp_path / "codebin" / "code"
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        f"factory: {code} --install-extension failed: Failed Installing Extensions: it broke")
+    broken = tmp_path / "broken"
+    broken.write_text("#!/nonexistent/interpreter\n")
+    broken.chmod(0o755)
+    assert cli.main(["vscode", "--code", str(broken)]) == 1  # can't be started
+    assert capsys.readouterr().err.startswith(f"factory: {broken} --install-extension failed: ")
+    assert not list((tmp_path / "tmp").iterdir())
+
+
+def test_vscode_twice(tmp_path, monkeypatch, capsys):
+    log = fake_code(tmp_path, monkeypatch)
+    assert cli.main(["vscode"]) == 0
+    assert cli.main(["vscode"]) == 0
+    assert [c["argv"][2] for c in code_calls(log)] == ["--force", "--force"]
+    assert capsys.readouterr().out.count("Installed the Software Factory extension") == 2
+
+
+def test_fingerprint_changes_with_the_files(tmp_path):
+    small = tmp_path / "small"
+    small.mkdir()
+    (small / "b.js").write_bytes(b"bb")
+    (small / "a.json").write_bytes(b"{}")
+    digest = hashlib.sha256(b"a.json\x002\x00{}" + b"b.js\x002\x00bb").hexdigest()[:16]
+    assert vsix.fingerprint(small) == digest
+
+    src = tmp_path / "ext"
+    shutil.copytree(ROOT / "vscode", src, ignore=shutil.ignore_patterns("node_modules", ".*", "*.vsix",
+                                                                        "fingerprint.json"))
+    first = vsix.fingerprint(src)
+    assert first == vsix.fingerprint(ROOT / "vscode") and re.fullmatch(r"[0-9a-f]{16}", first)
+    (src / "fingerprint.json").write_text('{"fingerprint": "x"}')
+    (src / ".DS_Store").write_text("x")
+    (src / ".git").mkdir()
+    (src / ".git" / "HEAD").write_text("x")
+    (src / "node_modules" / "m").mkdir(parents=True)
+    (src / "node_modules" / "m" / "index.js").write_text("x")
+    (src / "old.vsix").write_text("x")
+    (src / "lib" / "fingerprint.json").write_text("x")  # only the top-level one is left out
+    assert vsix.fingerprint(src) != first
+    (src / "lib" / "fingerprint.json").unlink()
+    assert vsix.fingerprint(src) == first
+    assert "fingerprint.json" not in [rel for rel, _ in vsix.shipped_files(src)]
+    js = src / "lib" / "cli.js"
+    original = js.read_bytes()
+    js.write_bytes(original[:-1] + b"X")
+    assert vsix.fingerprint(src) != first
+    js.write_bytes(original)
+    assert vsix.fingerprint(src) == first
+    (src / "lib" / "new.js").write_text("")
+    assert vsix.fingerprint(src) != first
+    (src / "lib" / "new.js").unlink()
+    js.rename(src / "lib" / "cli2.js")
+    assert vsix.fingerprint(src) != first
+
+
+def test_doctor_reports_the_extension(sandbox, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("FACTORY_SRT", "/nonexistent/srt")  # keep the sandbox self-test out of this
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    fp = vsix.fingerprint(ROOT / "vscode")
+
+    def doctor() -> tuple[int, str]:
+        code = cli.main(["doctor", "--repo", str(sandbox.repo)])
+        lines = capsys.readouterr().out.splitlines()
+        at = next(i for i, line in enumerate(lines) if "runtime state gitignored" in line)
+        return code, lines[at + 1]
+
+    code, line = doctor()
+    assert line == "note  VS Code extension: not installed; `factory vscode` installs it"
+    fake_code(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_CODE_EXTENSIONS", str(home / ".vscode" / "extensions"))
+    assert cli.main(["vscode"]) == 0
+    assert doctor() == (code, f"ok    VS Code extension: up to date (build {fp})")
+    [installed] = (home / ".vscode" / "extensions").iterdir()
+    (installed / "fingerprint.json").write_text('{"fingerprint": "0000000000000000"}')
+    assert doctor() == (code, "note  VS Code extension: out of date; run `factory vscode` to update it")
+    (installed / "fingerprint.json").unlink()
+    assert doctor() == (code, "note  VS Code extension: out of date; run `factory vscode` to update it")
+    monkeypatch.setattr(vsix, "source_dir", lambda package_dir=None: None)
+    assert doctor() == (code, "note  VS Code extension: the factory's copy of its files wasn't found")
+
+
+def test_wheel_contains_the_extension(tmp_path):
+    if shutil.which("uv") is None:
+        pytest.skip("uv isn't installed")
+    subprocess.run(["uv", "build", "--wheel", "--out-dir", str(tmp_path / "dist")], cwd=ROOT, check=True,
+                   capture_output=True)
+    [wheel] = (tmp_path / "dist").glob("*.whl")
+    with zipfile.ZipFile(wheel) as z:
+        z.extractall(tmp_path / "unpacked")
+    package = tmp_path / "unpacked" / "software_factory"
+    shipped = [rel for rel, _ in vsix.shipped_files(ROOT / "vscode")]
+    assert "package.json" in shipped and "lib/update.js" in shipped
+    assert [rel for rel, _ in vsix.shipped_files(package / "vscode_extension")] == shipped
+    assert vsix.source_dir(package) == package / "vscode_extension"
+    assert vsix.fingerprint(package / "vscode_extension") == vsix.fingerprint(ROOT / "vscode")
+    assert vsix.source_dir(ROOT / "src" / "software_factory") == ROOT / "vscode"
+    assert vsix.source_dir(tmp_path / "nowhere" / "a" / "software_factory") is None
 
 
 def test_permission_mode_is_configurable(sandbox):

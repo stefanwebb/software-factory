@@ -6,6 +6,7 @@
 // `factory serve --foreground` in a terminal), and never stops one: closing the tab or VS Code leaves the server
 // running.
 // A job chosen on the board opens in one job tab beside it (?embed=vscode&tab=job), reused for the next job.
+// The Software Factory icon in the activity bar shows a view of welcome buttons only; showing it opens the board.
 //
 // The page's Review changes asks for a job's changes by name only. The extension fetches the job's /changes itself,
 // checks the commits are in the local repository and opens them in the diff editor; its content provider reads only
@@ -14,6 +15,9 @@
 // Line comments written in that diff stay unsent, per job, in globalState. A page that shows a job asks for its
 // comments (showComments) and gets them again whenever they change; it sends them with its feedback and says which
 // went (commentsSent). Nothing goes to the server from here.
+//
+// When the server's copy of the extension is a different build from this one (fingerprint.json, written by
+// `factory vscode`), it offers Update once per server build and window; Update runs `factory vscode`.
 
 const crypto = require("crypto");
 const fs = require("fs");
@@ -26,11 +30,16 @@ const comments = require("./lib/comments");
 const repos = require("./lib/repos");
 const review = require("./lib/review");
 const server = require("./lib/server");
+const update = require("./lib/update");
 const view = require("./lib/view");
+const zoom = require("./lib/zoom");
 
 const VIEW_TYPE = "softwareFactory.board";
 const JOB_VIEW_TYPE = "softwareFactory.job";
+const TREE_VIEW = "softwareFactory.factory";
+const RUNNING_KEY = "softwareFactory.serverRunning";
 const POLL_INTERVAL = 3000;
+const UPDATE_TIMEOUT = 120000;
 const INSTALL_URL = "https://github.com/stefanwebb/software-factory#install-into-a-project";
 
 let timer = null;
@@ -46,6 +55,8 @@ function activate(context) {
   let failure = "";
   let polling = false;
   let active = true;
+  const own = update.readFingerprint(__dirname); // this build's fingerprint; null for a hand-built extension
+  let offered = null; // the server's build already offered in this window
 
   const home = () => server.factoryHome(process.env, os.homedir());
   const setting = () => vscode.workspace.getConfiguration("softwareFactory").get("path") || "";
@@ -64,6 +75,7 @@ function activate(context) {
   function showStatus(running) {
     status.text = view.statusText(running);
     status.tooltip = running ? "Open the factory board" : "The factory server isn't running";
+    vscode.commands.executeCommand("setContext", RUNNING_KEY, running);
   }
 
   // What a tab shows now (the board, or the job tab's `target`), and the factory command's lookup when that is
@@ -89,8 +101,8 @@ function activate(context) {
     tab.watching = null;  // a new page asks again
     const nonce = crypto.randomBytes(18).toString("base64");
     let html;
-    if (state.name === "board") html = view.boardHtml(state.src, found.origin, nonce);
-    else if (state.name === "job") html = view.jobHtml(state.src, found.origin, nonce, tab.target);
+    if (state.name === "board") html = view.boardHtml(state.src, found.origin, nonce, zoomFactor());
+    else if (state.name === "job") html = view.jobHtml(state.src, found.origin, nonce, tab.target, zoomFactor());
     else if (state.name === "starting") html = view.startingHtml(nonce);
     else if (state.name === "failed") html = view.failedHtml(failure, nonce);
     else if (state.name === "notFound") html = view.notFoundHtml(state.looked, nonce);
@@ -111,6 +123,29 @@ function activate(context) {
     board.panel.webview.postMessage({ type: "jobTab", repo: target ? target.repo : null, job: target ? target.job : null });
   }
 
+  // ---- the Factory tabs' own zoom ----
+
+  const zoomSetting = () => vscode.workspace.getConfiguration("softwareFactory").get("zoom");
+  const zoomFactor = () => zoom.factor(zoomSetting(), vscode.workspace.getConfiguration("window").get("zoomLevel"));
+
+  async function setZoom(value) {
+    await vscode.workspace.getConfiguration("softwareFactory").update("zoom", value, vscode.ConfigurationTarget.Global);
+    vscode.window.setStatusBarMessage(zoom.statusMessage(value), 3000);
+  }
+
+  const zoomIn = () => setZoom(zoom.stepped(zoomSetting(), zoom.STEP));
+  const zoomOut = () => setZoom(zoom.stepped(zoomSetting(), -zoom.STEP));
+  const zoomReset = () => setZoom(zoom.DEFAULT);
+
+  // A new zoom reaches the open tabs as a message: their HTML isn't replaced, so the page doesn't reload.
+  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
+    if (!e.affectsConfiguration("softwareFactory.zoom") && !e.affectsConfiguration("window.zoomLevel")) return;
+    const message = { type: "zoom", factor: zoomFactor() };
+    for (const tab of [board, jobTab]) {
+      if (tab) tab.panel.webview.postMessage(message);
+    }
+  }));
+
   async function check() {
     const answer = await server.findServer(home());
     if (!active) return;
@@ -118,6 +153,34 @@ function activate(context) {
     if (found.running && phase === "failed") phase = "idle";
     showStatus(found.running);
     renderAll(false);
+    if (found.running && update.shouldOffer(own, found.extension, offered)) {
+      offered = found.extension;
+      offerUpdate();
+    }
+  }
+
+  // ---- updating the extension ----
+
+  // Offers the server's build of the extension once per window (`offered`); Update runs `factory vscode`.
+  async function offerUpdate() {
+    try {
+      const choice = await vscode.window.showInformationMessage(
+        "A newer Software Factory extension is available", "Update");
+      if (choice !== "Update" || !active) return;
+      const factory = findFactory();
+      const result = factory.path
+        ? await update.runUpdate(factory.path, { env: cli.cleanEnv(process.env), cwd: "/", timeoutMs: UPDATE_TIMEOUT })
+        : { ok: false, output: "the factory command wasn't found" };
+      if (!result.ok) {
+        vscode.window.showWarningMessage(`Couldn't update the extension: ${update.lastLine(result.output)}`);
+        return;
+      }
+      const reload = await vscode.window.showInformationMessage(
+        "The Software Factory extension was updated. Reload the window to use it.", "Reload Window");
+      if (reload === "Reload Window") await vscode.commands.executeCommand("workbench.action.reloadWindow");
+    } catch (err) {
+      vscode.window.showWarningMessage(`Couldn't update the extension: ${err && err.message}`);
+    }
   }
 
   async function poll() {
@@ -463,6 +526,12 @@ function activate(context) {
       openJob(message);
       return;
     }
+    if (message.type === "zoomKey") {  // a zoom key pressed inside the framed page, which VS Code doesn't see
+      if (message.action === "in") zoomIn();
+      else if (message.action === "out") zoomOut();
+      else if (message.action === "reset") zoomReset();
+      return;
+    }
     if (message.type === "review") {
       const asked = review.parseMessage(message);
       if (asked) {
@@ -554,9 +623,25 @@ function activate(context) {
     vscode.env.openExternal(vscode.Uri.parse(repos.boardUrl(found.url, repoName(), false), true));
   }
 
+  // The activity bar's view has no items, so it shows its welcome buttons; showing it opens the board.
+  const treeView = vscode.window.createTreeView(TREE_VIEW, {
+    treeDataProvider: { getChildren: () => [], getTreeItem: (item) => item },
+  });
+
   context.subscriptions.push(
     vscode.commands.registerCommand("softwareFactory.openBoard", openBoard),
     vscode.commands.registerCommand("softwareFactory.openInBrowser", openInBrowser),
+    vscode.commands.registerCommand("softwareFactory.zoomIn", zoomIn),
+    vscode.commands.registerCommand("softwareFactory.zoomOut", zoomOut),
+    vscode.commands.registerCommand("softwareFactory.zoomReset", zoomReset),
+    vscode.commands.registerCommand("softwareFactory.startServer", () => {
+      openBoard();
+      start();
+    }),
+    treeView,
+    treeView.onDidChangeVisibility((e) => {
+      if (e.visible) openBoard();
+    }),
     vscode.window.registerWebviewPanelSerializer(VIEW_TYPE, {
       async deserializeWebviewPanel(p) {
         adoptBoard(p);

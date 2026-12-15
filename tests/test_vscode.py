@@ -16,6 +16,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -42,9 +43,10 @@ def lib(name: str) -> str:
 
 
 def node_value(expr: str, env: dict | None = None, setup: str = ""):
-    """The JSON of an (awaited) expression over the lib modules: server, cli, repos, view and review."""
+    """The JSON of an (awaited) expression over the lib modules: server, cli, repos, view, review, update and zoom."""
     script = (f"const server = {lib('server.js')}, cli = {lib('cli.js')}, repos = {lib('repos.js')}, "
-              f"view = {lib('view.js')}, review = {lib('review.js')};\n{setup}\n"
+              f"view = {lib('view.js')}, review = {lib('review.js')}, update = {lib('update.js')}, "
+              f"zoom = {lib('zoom.js')};\n{setup}\n"
               f"(async () => console.log(JSON.stringify(await ({expr}))))()"
               ".catch((e) => { console.error(e && e.stack || e); process.exit(1); });")
     return run_node(script, env)
@@ -56,7 +58,7 @@ STAND_IN = r"""
 const Module = require("module");
 const rec = { commands: {}, serializers: {}, panels: [], statusItems: [], opened: [], terminals: [], info: [],
               dialogs: 0, updates: [], documents: [], executed: [], providers: [], warnings: [], controllers: [],
-              threads: [] };
+              threads: [], infoItems: [], treeViews: [], contexts: [], statusMessages: [] };
 const settings = Object.assign({}, CONFIG.settings || {});
 function event() {
   const listeners = [];
@@ -64,6 +66,7 @@ function event() {
   on.fire = (value) => listeners.forEach((l) => l(value));
   return on;
 }
+const configChanged = event();
 const Uri = {
   file: (p) => ({ scheme: "file", fsPath: p, toString: () => "file://" + p }),
   parse: (s) => ({ value: s, toString: () => s }),
@@ -129,7 +132,8 @@ const vscode = {
   commands: {
     registerCommand(id, fn) { rec.commands[id] = fn; return { dispose() {} }; },
     executeCommand(id, ...args) {
-      if (id === "vscode.changes" || id === "vscode.diff") { rec.executed.push([id, ...args]); return Promise.resolve(); }
+      if (id === "setContext") { rec.contexts.push([id, ...args]); return Promise.resolve(); }
+      if (!rec.commands[id]) { rec.executed.push([id, ...args]); return Promise.resolve(); }
       return rec.commands[id](...args);
     },
     async getCommands() {
@@ -144,11 +148,22 @@ const vscode = {
       return item;
     },
     createWebviewPanel,
+    createTreeView(id, options) {
+      const view = { id, options, visible: false, onDidChangeVisibility: event(), dispose() {} };
+      rec.treeViews.push(view);
+      return view;
+    },
     registerWebviewPanelSerializer(viewType, serializer) { rec.serializers[viewType] = serializer; return { dispose() {} }; },
     createTerminal(options) { const t = { options, shown: false, show() { t.shown = true; } }; rec.terminals.push(t); return t; },
     async showOpenDialog() { rec.dialogs++; return CONFIG.pick ? [Uri.file(CONFIG.pick)] : undefined; },
-    showInformationMessage(message) { rec.info.push(message); return Promise.resolve(); },
+    // resolves to the first of its buttons that CONFIG.chooseInfo (a list of labels) presses, else undefined
+    showInformationMessage(message, ...items) {
+      rec.info.push(message);
+      rec.infoItems.push({ message, items });
+      return Promise.resolve(items.find((item) => (CONFIG.chooseInfo || []).includes(item)));
+    },
     showWarningMessage(message, ...items) { rec.warnings.push({ message, items }); return Promise.resolve(CONFIG.choose); },
+    setStatusBarMessage(text, ms) { rec.statusMessages.push([text, ms]); return { dispose() {} }; },
     async showTextDocument(doc) { rec.documents.push(doc.uri.fsPath); },
   },
   workspace: {
@@ -156,9 +171,14 @@ const vscode = {
     getConfiguration(section) {
       return {
         get: (key) => settings[section + "." + key],
-        update: async (key, value, target) => { settings[section + "." + key] = value; rec.updates.push([section + "." + key, value, target]); },
+        update: async (key, value, target) => {
+          settings[section + "." + key] = value;
+          rec.updates.push([section + "." + key, value, target]);
+          configChanged.fire({ affectsConfiguration: (k) => k === section + "." + key });
+        },
       };
     },
+    onDidChangeConfiguration: configChanged,
     async openTextDocument(uri) { return { uri }; },
     registerTextDocumentContentProvider(scheme, provider) { rec.providers.push({ scheme, provider }); return { dispose() {} }; },
   },
@@ -182,6 +202,7 @@ async function until(check, ms = 15000) {
 }
 const panel = () => rec.panels[rec.panels.length - 1];
 const status = () => rec.statusItems[0];
+const treeView = () => rec.treeViews[0];
 const provider = () => rec.providers[0].provider;
 // The provider's text for a URI, or { refused: <its error's message> }.
 const content = (uri) => provider().provideTextDocumentContent(uri).then((text) => text, (e) => ({ refused: e.message }));
@@ -194,9 +215,10 @@ function done(value) {
 """
 
 
-def in_vscode(body: str, config: dict | None = None, env: dict | None = None):
-    """Activate the extension with the stand-in, run `body` (which ends with done(value)) and return the value."""
-    script = (f"const CONFIG = {json.dumps(config or {})};\nconst EXTENSION = {json.dumps(str(EXT / 'extension.js'))};\n"
+def in_vscode(body: str, config: dict | None = None, env: dict | None = None, ext: Path = EXT):
+    """Activate the extension (in `ext`, vscode/ by default) with the stand-in, run `body` (which ends with
+    done(value)) and return the value."""
+    script = (f"const CONFIG = {json.dumps(config or {})};\nconst EXTENSION = {json.dumps(str(ext / 'extension.js'))};\n"
               f"{STAND_IN}\n(async () => {{\next.activate(context);\n{body}\n}})()"
               ".catch((e) => { console.error(e && e.stack || e); process.exit(1); });")
     return run_node(script, env)
@@ -287,15 +309,32 @@ def test_package_json_and_activation():
     assert pkg["activationEvents"] == ["onStartupFinished", "onWebviewPanel:softwareFactory.board",
                                        "onWebviewPanel:softwareFactory.job"]
     contributes = pkg["contributes"]
-    assert not {"keybindings", "viewsContainers", "views"} & set(contributes)
     setting = contributes["configuration"]["properties"]["softwareFactory.path"]
     assert setting["type"] == "string" and setting["default"] == "" and setting["scope"] == "machine"
+    zoom = contributes["configuration"]["properties"]["softwareFactory.zoom"]
+    assert (zoom["type"], zoom["default"], zoom["minimum"], zoom["maximum"]) == ("number", 100, 50, 200)
+    assert "window.zoomLevel" in zoom["description"]
     assert (EXT / "LICENSE").read_text() == (ROOT / "LICENSE").read_text()
+
+    # the zoom commands, in the palette, and their keys only while a Factory tab is the focused editor
+    zoom_titles = {"softwareFactory.zoomIn": "Zoom In", "softwareFactory.zoomOut": "Zoom Out",
+                   "softwareFactory.zoomReset": "Reset Zoom"}
+    assert {c["command"]: c["title"] for c in contributes["commands"] if c["command"] in zoom_titles} == zoom_titles
+    assert all(c["category"] == "Factory" for c in contributes["commands"])
+    assert not zoom_titles.keys() & {m["command"] for m in contributes["menus"]["commandPalette"]}
+    when = ("activeWebviewPanelId =~ /^softwareFactory\\.(board|job)$/ && !terminalFocus && !sideBarFocus"
+            " && !panelFocus && !auxiliaryBarFocus")
+    keys = [("zoomIn", "="), ("zoomIn", "shift+="), ("zoomIn", "numpad_add"), ("zoomOut", "-"),
+            ("zoomOut", "numpad_subtract"), ("zoomReset", "0"), ("zoomReset", "numpad0")]
+    assert contributes["keybindings"] == [
+        {"command": f"softwareFactory.{c}", "key": f"ctrl+{k}", "mac": f"cmd+{k}", "when": when} for c, k in keys]
+    assert {b["command"] for b in contributes["keybindings"]} == set(zoom_titles)
 
     commands = {c["command"] for c in contributes["commands"]}
     commands |= {m["command"] for menu in contributes["menus"].values() for m in menu}
     comment_commands = {f"softwareFactory.comments.{c}" for c in ("create", "reply", "edit", "save", "cancel", "delete")}
-    assert commands == {"softwareFactory.openBoard", "softwareFactory.openInBrowser"} | comment_commands
+    assert commands == {"softwareFactory.openBoard", "softwareFactory.openInBrowser",
+                        "softwareFactory.startServer"} | comment_commands | set(zoom_titles)
     menus = contributes["menus"]
     assert {m["command"] for m in menus["comments/commentThread/context"]} == {
         "softwareFactory.comments.create", "softwareFactory.comments.reply"}
@@ -307,9 +346,25 @@ def test_package_json_and_activation():
         assert all("commentController == softwareFactory.comments" in m["when"] for m in menus[key])
     assert all("comment == unsent" in m["when"] for m in menus["comments/comment/title"] + menus["comments/comment/context"])
     assert {m["command"] for m in menus["commandPalette"] if m["when"] == "false"} == comment_commands
+
+    assert contributes["viewsContainers"] == {"activitybar": [
+        {"id": "softwareFactory", "title": "Software Factory", "icon": "media/factory.svg"}]}
+    assert (EXT / "media" / "factory.svg").is_file()
+    assert contributes["views"] == {"softwareFactory": [{"id": "softwareFactory.factory", "name": "Factory"}]}
+    welcome = {w["when"]: w["contents"] for w in contributes["viewsWelcome"]}
+    assert len(contributes["viewsWelcome"]) == 2
+    assert all(w["view"] == "softwareFactory.factory" for w in contributes["viewsWelcome"])
+    assert set(welcome) == {"softwareFactory.serverRunning", "!softwareFactory.serverRunning"}
+    for text in welcome.values():
+        assert "(command:softwareFactory.openBoard)" in text and "(command:softwareFactory.openInBrowser)" in text
+    assert "command:softwareFactory.startServer" in welcome["!softwareFactory.serverRunning"]
+    assert "command:softwareFactory.startServer" not in welcome["softwareFactory.serverRunning"]
+
     out = in_vscode("done({ commands: Object.keys(rec.commands), serializers: Object.keys(rec.serializers),"
-                    " controllers: rec.controllers.map((c) => [c.id, c.label]) });")
+                    " controllers: rec.controllers.map((c) => [c.id, c.label]),"
+                    " trees: rec.treeViews.map((t) => [t.id, t.options.treeDataProvider.getChildren()]) });")
     assert set(out["commands"]) >= commands
+    assert out["trees"] == [["softwareFactory.factory", []]]
     assert out["serializers"] == ["softwareFactory.board", "softwareFactory.job"]
     assert out["controllers"] == [["softwareFactory.comments", "Factory"]]
 
@@ -339,7 +394,14 @@ def test_find_server(machine_home):
             assert node_value(find) == {"running": False}, body
     with http_server(200, FACTORY_PING) as url:
         write_lock(machine_home, url)
-        assert node_value(find) == {"running": True, "url": url, "origin": url.rstrip("/")}
+        assert node_value(find) == {"running": True, "url": url, "origin": url.rstrip("/"), "extension": None}
+    for given, extension in (("0123456789abcdef", "0123456789abcdef"), ("0123456789ABCDEF", None), ("abc", None),
+                             (12, None), (None, None)):
+        ping = json.dumps({"app": "software-factory", "version": "0", "vscode_extension": given})
+        with http_server(200, ping) as url:
+            write_lock(machine_home, url)
+            assert node_value(find)["extension"] == extension, given
+            assert node_value(f"server.ping({json.dumps(url)}, 2000)") is True
 
 
 def test_ping_times_out():
@@ -691,6 +753,217 @@ def test_restored_panel_is_adopted(machine_home):
         done({ panels: rec.panels.length, reveals: restored.reveals, options: restored.webview.options });
     """)
     assert out == {"panels": 1, "reveals": 1, "options": {"enableScripts": True, "localResourceRoots": []}}
+
+
+# ---- the activity bar view ------------------------------------------------------------------------------------
+
+
+def test_activity_bar_view_opens_the_board_once(machine_home):
+    out = in_vscode("""
+        await sleep(100);
+        const atActivation = rec.panels.length;
+        treeView().onDidChangeVisibility.fire({ visible: true });
+        const first = { panels: rec.panels.length, viewType: panel().viewType, reveals: panel().reveals };
+        treeView().onDidChangeVisibility.fire({ visible: false });
+        const hidden = { panels: rec.panels.length, reveals: panel().reveals, disposed: panel().disposed };
+        treeView().onDidChangeVisibility.fire({ visible: true });
+        done({ atActivation, first, hidden, panels: rec.panels.length, reveals: panel().reveals });
+    """)
+    assert out["atActivation"] == 0
+    assert out["first"]["panels"] == 1 and out["first"]["viewType"] == "softwareFactory.board"
+    assert out["hidden"] == {"panels": 1, "reveals": out["first"]["reveals"], "disposed": False}
+    assert out["panels"] == 1 and out["reveals"] == out["first"]["reveals"] + 1
+
+
+def test_server_running_context_key(machine_home):
+    with http_server(200, FACTORY_PING) as url:
+        out = in_vscode(f"""
+            const first = rec.contexts[0];
+            require("fs").writeFileSync(process.env.FACTORY_HOME + "/server.lock", JSON.stringify({{ url: {json.dumps(url)} }}));
+            await until(() => status().text === "Factory");
+            const on = rec.contexts[rec.contexts.length - 1];
+            require("fs").writeFileSync(process.env.FACTORY_HOME + "/server.lock", "garbage");
+            await until(() => status().text === "Factory off");
+            done({{ first, on, off: rec.contexts[rec.contexts.length - 1] }});
+        """)
+    assert out["first"] == ["setContext", "softwareFactory.serverRunning", False]
+    assert out["on"] == ["setContext", "softwareFactory.serverRunning", True]
+    assert out["off"] == ["setContext", "softwareFactory.serverRunning", False]
+
+
+def test_start_server_command(tmp_path):
+    record = tmp_path / "record"
+    factory = executable(tmp_path / "factory", f'#!/bin/sh\necho "$@" >> {record}\nexit 0\n')
+    out = in_vscode("""
+        rec.commands["softwareFactory.startServer"]();
+        rec.commands["softwareFactory.startServer"]();  // a second press while it starts only reveals the board
+        await until(() => !panel().webview.html.includes("Starting") && panel().htmls.some((h) => h.includes("Starting")));
+        done({ panels: rec.panels.length, viewType: panel().viewType, reveals: panel().reveals,
+               starting: panel().htmls.filter((h) => h.includes("Starting the factory server…")).length });
+    """, config={"settings": {"softwareFactory.path": str(factory)}})
+    assert out == {"panels": 1, "viewType": "softwareFactory.board", "reveals": 1, "starting": 1}
+    assert record.read_text() == "serve --background\n"
+
+
+def test_activity_bar_icon_svg():
+    path = EXT / "media" / "factory.svg"
+    text = path.read_text()
+    root = ET.fromstring(text)
+    assert root.get("viewBox") == "0 0 24 24"
+    paints = set()
+    elements = list(root.iter())
+    for el in elements:
+        for key in ("fill", "stroke"):
+            if el.get(key) is not None:
+                paints.add(el.get(key).strip().lower())
+        for decl in (el.get("style") or "").split(";"):
+            name, _, value = decl.partition(":")
+            if name.strip() in ("fill", "stroke"):
+                paints.add(value.strip().lower())
+        assert not [k for k in el.attrib if k.endswith("opacity")]
+    assert len(paints - {"none"}) == 1
+    tags = {el.tag.rsplit("}", 1)[-1] for el in elements}
+    assert not tags & {"image", "linearGradient", "radialGradient"}
+    assert "data:" not in text
+
+
+# ---- updating the extension -----------------------------------------------------------------------------------
+
+
+OWN = "0123456789abcdef"
+SERVED = "fedcba9876543210"
+OFFER = "A newer Software Factory extension is available"
+UPDATED = "The Software Factory extension was updated. Reload the window to use it."
+
+
+def extension_copy(tmp_path: Path, fingerprint: str | None = OWN) -> Path:
+    """A copy of vscode/ as `factory vscode` installs it: with a fingerprint.json, unless `fingerprint` is None."""
+    ext = tmp_path / "ext"
+    shutil.copytree(EXT, ext, ignore=shutil.ignore_patterns("node_modules", ".*", "*.vsix", "fingerprint.json"))
+    if fingerprint:
+        (ext / "fingerprint.json").write_text(json.dumps({"fingerprint": fingerprint}))
+    return ext
+
+
+def ping_with(extension: str | None) -> str:
+    """A factory's ping, carrying `extension` as its vscode_extension unless that is None."""
+    return json.dumps({"app": "software-factory", "version": "0",
+                       **({"vscode_extension": extension} if extension else {})})
+
+
+def test_update_helpers(tmp_path):
+    assert node_value("[OWN, 'abc', OWN.toUpperCase(), 3, null, OWN + '0'].map(update.validFingerprint)",
+                      setup=f"const OWN = {json.dumps(OWN)};") == [True, False, False, False, False, False]
+    (tmp_path / "good").mkdir()
+    (tmp_path / "good" / "fingerprint.json").write_text(json.dumps({"fingerprint": OWN}))
+    (tmp_path / "bad").mkdir()
+    (tmp_path / "bad" / "fingerprint.json").write_text(json.dumps({"fingerprint": "nope"}))
+    (tmp_path / "junk").mkdir()
+    (tmp_path / "junk" / "fingerprint.json").write_text("not json")
+    dirs = [str(tmp_path / d) for d in ("good", "bad", "junk", "missing")]
+    assert node_value(f"{json.dumps(dirs)}.map(update.readFingerprint)") == [OWN, None, None, None]
+    cases = [(OWN, SERVED, None, True), (OWN, SERVED, SERVED, False), (OWN, SERVED, OWN, True), (OWN, OWN, None, False),
+             (None, SERVED, None, False), (OWN, None, None, False), (OWN, "abc", None, False)]
+    got = node_value(f"{json.dumps([c[:3] for c in cases])}.map(([o, s, d]) => update.shouldOffer(o, s, d))")
+    assert got == [c[3] for c in cases]
+    assert node_value("['a\\nlast \\n\\n', '', null, 'one'].map(update.lastLine)") == ["last", "", "", "one"]
+
+
+def run_update(factory: Path | str, timeout_ms: int = 10000):
+    return node_value(f"update.runUpdate({json.dumps(str(factory))}, "
+                      f"{{env: cli.cleanEnv(process.env), cwd: '/', timeoutMs: {timeout_ms}}})")
+
+
+def test_run_update_results(tmp_path):
+    ok = executable(tmp_path / "ok", '#!/bin/sh\necho "$@"\n')
+    assert run_update(ok) == {"ok": True, "output": "vscode\n"}
+    assert run_update(executable(tmp_path / "fail", "#!/bin/sh\necho out\necho boom >&2\nexit 1\n")) == {
+        "ok": False, "output": "out\nboom\n"}
+    assert run_update(executable(tmp_path / "quiet", "#!/bin/sh\nexit 3\n")) == {"ok": False, "output": "exit 3"}
+    started = time.monotonic()
+    slow = run_update(executable(tmp_path / "slow", "#!/bin/sh\nexec sleep 30\n"), timeout_ms=300)
+    assert slow == {"ok": False, "output": "timed out after 0.3 s"} and time.monotonic() - started < 20
+    missing = run_update(tmp_path / "missing")
+    assert missing["ok"] is False and missing["output"]
+
+
+def test_update_notification_when_fingerprints_differ(machine_home, tmp_path):
+    with routed_server({"/api/ping": (200, ping_with(SERVED))}) as (url, requested):
+        write_lock(machine_home, url)
+        out = in_vscode("""
+            await until(() => rec.infoItems.length);
+            await sleep(3500);  // another poll finds the same build: not offered again
+            done({ infoItems: rec.infoItems, warnings: rec.warnings });
+        """, ext=extension_copy(tmp_path))
+    assert out == {"infoItems": [{"message": OFFER, "items": ["Update"]}], "warnings": []}
+    assert requested.count("/api/ping") >= 2
+
+
+@pytest.mark.parametrize("own,served", [(OWN, OWN), (OWN, None), (None, SERVED)])
+def test_no_update_notification_when_unknown_or_equal(machine_home, tmp_path, own, served):
+    with routed_server({"/api/ping": (200, ping_with(served))}) as (url, requested):
+        write_lock(machine_home, url)
+        out = in_vscode("""
+            await until(() => status().text === "Factory");
+            await sleep(300);
+            done(rec.infoItems);
+        """, ext=extension_copy(tmp_path, own))
+    assert out == [] and requested
+
+
+def test_dismissed_update_not_offered_again(machine_home, tmp_path):
+    other = "1111111111111111"
+    with routed_server({"/api/ping": (200, ping_with(SERVED))}) as (first, _), \
+         routed_server({"/api/ping": (200, ping_with(other))}) as (second, _):
+        write_lock(machine_home, first)
+        out = in_vscode(f"""
+            await until(() => rec.infoItems.length);
+            await sleep(3500);
+            const afterDismissal = rec.infoItems.length;
+            require("fs").writeFileSync(process.env.FACTORY_HOME + "/server.lock", JSON.stringify({{ url: {json.dumps(second)} }}));
+            await until(() => rec.infoItems.length > 1);
+            await sleep(3500);
+            done({{ afterDismissal, infoItems: rec.infoItems, warnings: rec.warnings }});
+        """, ext=extension_copy(tmp_path))
+    assert out == {"afterDismissal": 1, "infoItems": [{"message": OFFER, "items": ["Update"]}] * 2, "warnings": []}
+
+
+def test_update_runs_factory_vscode_then_offers_reload(machine_home, tmp_path):
+    record = tmp_path / "record"
+    factory = executable(tmp_path / "factory", RECORDER.format(record=record, say="installed", code=0))
+    with routed_server({"/api/ping": (200, ping_with(SERVED))}) as (url, _):
+        write_lock(machine_home, url)
+        out = in_vscode("""
+            await until(() => rec.executed.length);
+            done({ infoItems: rec.infoItems, executed: rec.executed, warnings: rec.warnings });
+        """, config={"settings": {"softwareFactory.path": str(factory)}, "chooseInfo": ["Update", "Reload Window"]},
+            env={"VSCODE_PID": "1", "KEEP_ME": "yes"}, ext=extension_copy(tmp_path))
+    assert Path(f"{record}.args").read_text().strip() == "vscode"
+    assert Path(f"{record}.cwd").read_text().strip() == "/"
+    env = dict(line.split("=", 1) for line in Path(f"{record}.env").read_text().splitlines() if "=" in line)
+    assert env["KEEP_ME"] == "yes" and not [k for k in env if k.startswith(("ELECTRON_", "VSCODE_"))]
+    assert out == {"infoItems": [{"message": OFFER, "items": ["Update"]}, {"message": UPDATED, "items": ["Reload Window"]}],
+                   "executed": [["workbench.action.reloadWindow"]], "warnings": []}
+
+
+@pytest.mark.parametrize("script,expected", [
+    ("#!/bin/sh\necho working\necho 'factory: code failed: boom' >&2\nexit 1\n", "factory: code failed: boom"),
+    ("#!/bin/sh\nexit 3\n", "exit 3"),
+    (None, "the factory command wasn't found"),
+])
+def test_update_failure_shows_last_line(machine_home, tmp_path, script, expected):
+    factory = executable(tmp_path / "factory", script) if script else tmp_path / "missing"
+    with routed_server({"/api/ping": (200, ping_with(SERVED))}) as (url, _):
+        write_lock(machine_home, url)
+        out = in_vscode("""
+            await until(() => rec.warnings.length);
+            require("fs").writeFileSync(process.env.FACTORY_HOME + "/server.lock", "garbage");
+            await until(() => status().text === "Factory off");  // polling carries on
+            done({ infoItems: rec.infoItems, warnings: rec.warnings, executed: rec.executed });
+        """, config={"settings": {"softwareFactory.path": str(factory)}, "chooseInfo": ["Update"]},
+            env={"PATH": str(tmp_path / "empty"), "HOME": str(tmp_path)}, ext=extension_copy(tmp_path))
+    assert out == {"infoItems": [{"message": OFFER, "items": ["Update"]}],
+                   "warnings": [{"message": f"Couldn't update the extension: {expected}", "items": []}], "executed": []}
 
 
 # ---- reviewing a job's changes --------------------------------------------------------------------------------
@@ -1569,7 +1842,7 @@ FRAME_SCRIPT = r"""
 const sent = [], toFrame = [], listeners = {}, loads = [];
 let state = null;
 const frameWindow = { postMessage: (data, origin) => toFrame.push([data, origin]) };
-const frame = { contentWindow: frameWindow, addEventListener: (type, fn) => loads.push(fn) };
+const frame = { contentWindow: frameWindow, addEventListener: (type, fn) => loads.push(fn), style: {} };
 global.acquireVsCodeApi = () => ({ postMessage: (m) => sent.push(m), setState: (s) => { state = s; } });
 global.document = { getElementById: () => frame, body: { classList: { contains: () => false } }, documentElement: {} };
 global.getComputedStyle = () => ({ getPropertyValue: () => "" });
@@ -1662,3 +1935,107 @@ def test_frame_script_cuts_open_job_title():
     """)
     assert out == ["a" * 200, "b" * 200, "😀" * 200]
     assert len(out[2].encode("utf-16-le")) // 2 == 400 and "…" not in "".join(out)
+
+
+# ---- the Factory tabs' own zoom -------------------------------------------------------------------------------
+
+
+def test_zoom_level_and_factor():
+    assert node_value("[100, 105, 30, 250, 'abc', null, NaN, Infinity].map(zoom.level)") == [
+        100, 105, 50, 200, 100, 100, 100, 100]
+    assert node_value("[zoom.stepped(200, 10), zoom.stepped(50, -10), zoom.stepped('abc', 10), zoom.stepped(250, -10),"
+                      " zoom.stepped(105, 10)]") == [200, 50, 110, 190, 115]
+    assert node_value("[zoom.factor(80, 0), zoom.factor(100, 'x'), zoom.factor(undefined, undefined)]") == [0.8, 1, 1]
+    assert node_value("zoom.factor(100, 1)") == pytest.approx(1 / 1.2)
+    assert node_value("zoom.factor(100, -2)") == pytest.approx(1.44)
+    assert node_value("[zoom.statusMessage(110), zoom.statusMessage(104.6)]") == ["Factory zoom: 110%",
+                                                                                  "Factory zoom: 105%"]
+
+
+def test_zoom_commands_change_and_clamp_the_setting():
+    out = in_vscode("""
+        const before = { text: status().text, tooltip: status().tooltip, command: status().command };
+        const steps = [[100, "zoomIn"], [200, "zoomIn"], [50, "zoomOut"], ["abc", "zoomIn"], [250, "zoomOut"],
+                       [130, "zoomReset"]];
+        for (const [value, command] of steps) {
+            settings["softwareFactory.zoom"] = value;
+            await rec.commands["softwareFactory." + command]();
+        }
+        done({ before, after: { text: status().text, tooltip: status().tooltip, command: status().command },
+               updates: rec.updates, messages: rec.statusMessages });
+    """)
+    assert out["updates"] == [["softwareFactory.zoom", v, 1] for v in (110, 200, 50, 110, 190, 100)]  # 1: Global
+    assert out["messages"] == [[f"Factory zoom: {v}%", 3000] for v in (110, 200, 50, 110, 190, 100)]
+    assert out["after"] == out["before"]
+
+
+def test_zoom_change_reaches_open_tabs_without_new_html(job_server):
+    out = in_vscode(OPEN_BOARD + f"""
+        board.send({json.dumps(FIX_IT)});
+        await until(() => jobPanel() && jobPanel().webview.html.includes("<iframe"));
+        const p = jobPanel();
+        const htmls = [board.htmls.length, p.htmls.length];
+        board.posted.length = 0;
+        await vscode.workspace.getConfiguration("softwareFactory").update("zoom", 80, vscode.ConfigurationTarget.Global);
+        settings["window.zoomLevel"] = 1;
+        configChanged.fire({{ affectsConfiguration: (k) => k === "window.zoomLevel" }});
+        configChanged.fire({{ affectsConfiguration: (k) => k === "editor.fontSize" }});  // not about zoom
+        done({{ htmls, after: [board.htmls.length, p.htmls.length], board: board.posted, job: p.posted }});
+    """)
+    assert out["after"] == out["htmls"]
+    for posted in (out["board"], out["job"]):
+        assert [m["type"] for m in posted] == ["zoom", "zoom"]
+        assert posted[0]["factor"] == 0.8 and posted[1]["factor"] == pytest.approx(0.8 / 1.2)
+
+
+def test_zoom_key_message_runs_the_command(job_server):
+    out = in_vscode(OPEN_BOARD + """
+        settings["softwareFactory.zoom"] = 120;
+        board.send({ type: "zoomKey", action: "in" });
+        await until(() => rec.updates.length === 1);
+        for (const action of ["bigger", "toString", undefined]) board.send({ type: "zoomKey", action });
+        board.send({ type: "zoomKey", action: "out" });
+        await until(() => rec.updates.length === 2);
+        board.send({ type: "zoomKey", action: "reset" });
+        await until(() => rec.updates.length === 3);
+        await sleep(50);
+        done({ updates: rec.updates, messages: rec.statusMessages });
+    """)
+    assert out["updates"] == [["softwareFactory.zoom", v, 1] for v in (130, 120, 100)]
+    assert [m for m, _ in out["messages"]] == ["Factory zoom: 130%", "Factory zoom: 120%", "Factory zoom: 100%"]
+
+
+def test_new_board_starts_at_the_current_zoom(job_server):
+    out = in_vscode(OPEN_BOARD + "done({ html: board.webview.html });", config={"settings": {"softwareFactory.zoom": 80}})
+    assert "applyZoom(0.8);" in out["html"]
+    style = run_frame_script(out["html"], "console.log(JSON.stringify(frame.style))")
+    assert style == {"width": "125%", "height": "125%", "transform": "scale(0.8)", "transformOrigin": "0 0"}
+
+
+def test_frame_script_zoom():
+    board = node_value("view.boardHtml('http://localhost:8765/?embed=vscode', 'http://localhost:8765', 'n', 0.8)")
+    assert 'style="' not in board  # the CSP forbids inline style attributes: the script sets the frame's style
+    out = run_frame_script(board, """
+        const styles = [Object.assign({}, frame.style)];
+        fromExtension({ type: "zoom", factor: 1.25 });
+        styles.push(Object.assign({}, frame.style));
+        for (const factor of [0, -1, "2", 100, NaN, null]) fromExtension({ type: "zoom", factor });
+        fromFrame({ type: "zoom", factor: 2 });
+        fromOther({ type: "zoom", factor: 2 });
+        styles.push(Object.assign({}, frame.style));
+        fromFrame({ type: "zoomKey", action: "in", x: 1 });
+        fromFrame({ type: "zoomKey", action: "reset" });
+        fromFrame({ type: "zoomKey", action: "bigger" });
+        fromFrame({ type: "zoomKey", action: "out" }, "https://evil");
+        fromOther({ type: "zoomKey", action: "out" });
+        console.log(JSON.stringify({ styles, sent, toFrame: toFrame.filter(([d]) => d.type !== "theme") }));
+    """)
+    assert out["styles"][0] == {"width": "125%", "height": "125%", "transform": "scale(0.8)", "transformOrigin": "0 0"}
+    zoomed = {"width": "80%", "height": "80%", "transform": "scale(1.25)", "transformOrigin": "0 0"}
+    assert out["styles"][1] == zoomed and out["styles"][2] == zoomed
+    assert out["sent"] == [{"type": "zoomKey", "action": "in"}, {"type": "zoomKey", "action": "reset"}]
+    assert out["toFrame"] == []
+    # without a factor, the frame isn't zoomed
+    style = run_frame_script(node_value("view.boardHtml('http://localhost:8765/', 'http://localhost:8765', 'n')"),
+                             "console.log(JSON.stringify(frame.style))")
+    assert style == {"width": "100%", "height": "100%", "transform": "scale(1)", "transformOrigin": "0 0"}

@@ -837,7 +837,8 @@ and the icon sends none. When the stream ends, or is silent for 15 seconds
 server that comes back on another port is found. One icon runs per machine,
 held by its own `flock` on `menubar.lock`, passed to the detached child as the
 server's lock is; the child writes its pid there once the icon is up, which is
-what `factory menubar` waits for. PyObjC is an optional extra, imported only by
+what `factory menubar` waits for (and what an icon waits for when it hands the
+same descriptor on to its successor after an update). PyObjC is an optional extra, imported only by
 `menubar_app.py`, the thin AppKit layer; what the icon and menu say is worked
 out in `menubar.py`, which imports no PyObjC and is tested anywhere. Its
 **About Software Factory** item opens the standard macOS About panel (one,
@@ -893,9 +894,17 @@ server was connected, the icon reads `server.lock`, runs `factory stop --yes
 --keep-menubar`, and only if that stopped the server, `factory serve
 --background --no-menubar` with the
 lock's `flags` (or, for a server from before `flags`, its host and port). A stop
-that fails leaves the server running; nothing is ever killed. The icon itself
-keeps running the code it loaded, so the last dialog asks to restart it, and it
-remembers the installed commit so the same update isn't offered again.
+that fails leaves the server running; nothing is ever killed. The icon
+remembers the installed commit so the same update isn't offered again, and, as
+it keeps running the code it loaded, then hands over to a new icon on the
+installed code: it starts the same detached child `factory menubar` starts,
+passing it its own locked descriptor on `menubar.lock` (never released, so no
+`factory menubar` started meanwhile can take it) and the last dialog to show,
+and waits for the child's pid in the lock. Once it is there the old icon exits
+with `os._exit`, not through Quit or `terminate_`, so the handover never touches
+the server. If the child can't start, exits or isn't up in time, the old icon
+ends it, writes its own pid back, keeps the lock and its dialog asks to restart
+it by hand. Start, Stop and Quit stay disabled until the handover ends.
 
 **The running commit is found once, at start.** `__version__` never changes,
 so `revision.py` (no PyObjC; the server and the icon share it) says which

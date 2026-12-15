@@ -290,6 +290,8 @@ function applyTheme({ scheme, tokens: values }) {
 //       this page shows that job: send its comments now and whenever they change
 //       { type: "deleteComment", repo, job, id }  /  { type: "commentsSent", repo, job, ids: [id, …] }
 //       drop that comment / the comments that went with the feedback just accepted
+//       { type: "zoomKey", action: "in" | "out" | "reset" }
+//       a zoom key (Ctrl/Cmd +, -, 0) was pressed in the page, which the editor's keybindings can't see
 // Only a vscode-webview:// parent is listened to, and the page posts only to the origin of the last message it
 // accepted, never to "*" and never before one: it can't read its parent's origin otherwise.
 function acceptMessage(event, parent, self) {
@@ -378,6 +380,18 @@ function editorJob(hash, parentOrigin, repos, shown) {
   const job = r && r.jobs && Object.hasOwn(r.jobs, at.job) ? r.jobs[at.job] : null;
   if (!job) return null;
   return { type: "openJob", repo: at.repo, job: at.job, issue: job.issue, title: job.title };
+}
+
+// The zoom action a key press asks for ("in", "out" or "reset"), or null: Ctrl (Cmd on a Mac) with =, +, - or 0, and
+// no other of Ctrl, Cmd and Alt.
+function zoomKey(e, mac) {
+  const primary = mac ? e.metaKey : e.ctrlKey;
+  const other = mac ? e.ctrlKey : e.metaKey;
+  if (!primary || other || e.altKey) return null;
+  if (e.key === "=" || e.key === "+") return "in";
+  if (e.key === "-") return "out";
+  if (e.key === "0") return "reset";
+  return null;
 }
 
 let parentOrigin = null;  // the origin of the last message accepted from the parent: an accepted parent once set
@@ -744,11 +758,11 @@ function renderStats() {
   const total = jobs.reduce((a, j) => a + j.totals.cost_usd, 0);
   const tok = jobs.reduce((a, j) => a + tokens(j.totals), 0);
   fill($("stats"),
-    h("div", { class: "stat tokens" }, h("b", {}, fmtN(tok)), h("span", {}, "tokens")),
-    h("div", { class: "stat" }, h("b", {}, fmtUSD(total)), h("span", {}, "API-equivalent")),
     st.auto && st.auto.on
       ? autoStat(st.auto)
       : null,
+    h("div", { class: "stat tokens" }, h("b", {}, fmtN(tok)), h("span", {}, "tokens")),
+    h("div", { class: "stat" }, h("b", {}, fmtUSD(total)), h("span", {}, "API-equivalent")),
   );
 }
 
@@ -2227,10 +2241,14 @@ function pipelineBox(step, pos) {
 }
 
 let pipelineFetches = 0;
+let pipelineZoomAbort = new AbortController();  // the last render's zoom and pan listeners on #pipeline
 
 // The repository's pipeline as its config sets it up; fetched each time the view opens.
 async function renderPipeline() {
   const el = $("pipeline");
+  pipelineZoomAbort.abort();
+  pipelineZoomAbort = new AbortController();
+  el.classList.remove("panning");
   const ticket = ++pipelineFetches;
   const current = () => ticket === pipelineFetches && document.body.dataset.view === "pipeline";
   fill(el, h("div", { class: "empty" }, "Loading…"));
@@ -2287,10 +2305,91 @@ async function renderPipeline() {
   });
   const arrow = (kind) => svg("marker", { id: `pipe-arrow-${kind}`, class: kind, viewBox: "0 0 10 10", refX: "9", refY: "5",
     markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" }, svg("path", { d: "M0 0L10 5L0 10z" }));
-  fill(el, tip, h("div", { class: "pipeline-canvas", style: `width:${layout.width}px;height:${layout.height}px` },
+  const canvas = h("div", { class: "pipeline-canvas", style: `width:${layout.width}px;height:${layout.height}px` },
     frames, boxes,
     svg("svg", { width: layout.width, height: layout.height },
-      svg("defs", {}, ["next", "loop", "exit", "hl"].map(arrow)), edges)));
+      svg("defs", {}, ["next", "loop", "exit", "hl"].map(arrow)), edges));
+  const stage = h("div", { class: "pipeline-stage", style: `width:${layout.width}px;height:${layout.height}px` }, canvas);
+
+  // Zoom: the canvas is scaled from its top-left, the stage sized to match so the scroll area follows it.
+  // It starts at 100% on every visit and isn't saved.
+  let scale = 1;
+  const centre = () => [el.clientWidth / 2, el.clientHeight / 2];
+  const at = (clientX, clientY) => {
+    const r = el.getBoundingClientRect();
+    return [clientX - r.left - el.clientLeft, clientY - r.top - el.clientTop];
+  };
+  const apply = (next, x, y) => {
+    next = pipelineZoomClamp(next);
+    if (next === scale) return;
+    stage.style.width = `${layout.width * next}px`;
+    stage.style.height = `${layout.height * next}px`;
+    canvas.style.transform = `scale(${next})`;
+    const pos = pipelineZoomScroll(scale, next, x, y, el.scrollLeft, el.scrollTop, stage.offsetLeft, stage.offsetTop);
+    scale = next;
+    el.scrollLeft = pos.left;
+    el.scrollTop = pos.top;
+    shownZoom();
+  };
+  const step = (next) => () => apply(next(), ...centre());
+  const zoomOut = h("button", { type: "button", "aria-label": "Zoom out", onclick: step(() => scale / PIPE_ZOOM_STEP) }, "−");
+  const reset = h("button", { type: "button", class: "pct", "aria-label": "Reset zoom to 100%", title: "Reset zoom to 100%",
+    onclick: step(() => 1) }, "100%");
+  const zoomIn = h("button", { type: "button", "aria-label": "Zoom in", onclick: step(() => scale * PIPE_ZOOM_STEP) }, "+");
+  const shownZoom = () => {
+    reset.textContent = `${Math.round(scale * 100)}%`;
+    zoomIn.disabled = scale >= PIPE_ZOOM_MAX;
+    zoomOut.disabled = scale <= PIPE_ZOOM_MIN;
+  };
+  const control = h("div", { class: "pipeline-zoom", role: "group", "aria-label": "Zoom" }, zoomOut, reset, zoomIn);
+
+  const on = { signal: pipelineZoomAbort.signal };
+  const active = { passive: false, signal: on.signal };
+  // the wheel, and a touchpad pinch in Chrome, Edge and Firefox (ctrl+wheel); a purely sideways scroll is left alone
+  el.addEventListener("wheel", (e) => {
+    if (!e.deltaY) return;
+    e.preventDefault();
+    apply(pipelineWheelScale(scale, e.deltaY, e.deltaMode, e.ctrlKey), ...at(e.clientX, e.clientY));
+  }, active);
+  // a touchpad pinch in Safari
+  let gestureFrom = 1;
+  el.addEventListener("gesturestart", (e) => {
+    e.preventDefault();
+    gestureFrom = scale;
+  }, active);
+  el.addEventListener("gesturechange", (e) => {
+    e.preventDefault();
+    const point = typeof e.clientX === "number" && typeof e.clientY === "number" ? at(e.clientX, e.clientY) : centre();
+    apply(gestureFrom * e.scale, ...point);
+  }, active);
+  el.addEventListener("gestureend", (e) => e.preventDefault(), active);
+  // dragging the background with the mouse pans; boxes, edges, the control and the tip line keep their clicks
+  let pan = null;
+  el.addEventListener("pointerdown", (e) => {
+    if (e.pointerType !== "mouse" || e.button !== 0 || e.target.closest(".pnode, .pedge, .pipeline-zoom, .graph-tip")) return;
+    // not on the scroll bars: they are outside the padding box
+    const [x, y] = at(e.clientX, e.clientY);
+    if (x >= el.clientWidth || y >= el.clientHeight) return;
+    pan = { id: e.pointerId, x: e.clientX, y: e.clientY, left: el.scrollLeft, top: el.scrollTop };
+    el.setPointerCapture(e.pointerId);
+    el.classList.add("panning");
+  }, on);
+  el.addEventListener("pointermove", (e) => {
+    if (!pan || e.pointerId !== pan.id) return;
+    el.scrollLeft = pan.left - (e.clientX - pan.x);
+    el.scrollTop = pan.top - (e.clientY - pan.y);
+  }, on);
+  const stop = (e) => {
+    if (!pan || e.pointerId !== pan.id) return;
+    pan = null;
+    el.classList.remove("panning");
+  };
+  el.addEventListener("pointerup", stop, on);
+  el.addEventListener("pointercancel", stop, on);
+  el.addEventListener("lostpointercapture", stop, on);
+
+  fill(el, tip, stage, control);
+  shownZoom();
 }
 
 // ---- tests ---------------------------------------------------------------------------
@@ -2812,6 +2911,14 @@ if (EMBED) {
       delete $("d-changes").dataset.key;
       renderChanges(job);
     }
+  });
+  // the zoom keys go to the editor, which zooms the tab: its keybindings don't see keys pressed in this frame
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+  document.addEventListener("keydown", (e) => {
+    const action = zoomKey(e, mac);
+    if (!action) return;
+    e.preventDefault();
+    postToParent({ type: "zoomKey", action });
   });
   // outside links go to the editor; propagation goes on, so a card's own link handlers still keep it shut
   document.addEventListener("click", (e) => {

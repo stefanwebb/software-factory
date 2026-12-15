@@ -63,8 +63,11 @@ built by the factory itself. Read `DESIGN.md` for how it works and why.
 - `static/`: the vanilla-JS UI (no build step, no frameworks), installable as an app: `manifest.webmanifest`,
   `sw.js` (only ever serves `offline.html` when the server is down) and `icons/` (drawn by `scripts/make_icons.py`)
 - `vscode/`: the VS Code extension that shows the board in an editor tab (plain CommonJS, no dependencies, no build
-  step); `extension.js` is the only module that uses the `vscode` API, and `tests/test_vscode.py` runs it under node
-  with a stand-in `vscode` module
+  step); `extension.js` is the only module that uses the `vscode` API, `lib/update.js` reads its build's fingerprint
+  and runs `factory vscode` for its Update offer, and `tests/test_vscode.py` runs it under node with a stand-in
+  `vscode` module. The wheel ships the folder as `software_factory/vscode_extension`
+- `vsix.py`: locating the factory's copy of the VS Code extension, its fingerprint, and building and installing the
+  `.vsix`, for `factory vscode`, `doctor` and `/api/ping`
 - `templates/`: what `factory init` writes into a target repo (its config, and a starter CI workflow)
 - `docs/`: the Mintlify documentation site (`cd docs && npx mint dev` to preview);
   update it when behaviour it describes changes
@@ -79,7 +82,9 @@ built by the factory itself. Read `DESIGN.md` for how it works and why.
   `<log>.funnel` turns Funnel on in a started `serve`'s status; `fake_bin/uv` (`$FACTORY_UV`) records the menu bar
   icon's `uv` calls and installs nothing (`$FAKE_UV_FAIL` makes it fail); `fake_bin/menubar` (`$FACTORY_MENUBAR`, set
   for every test) stands in for the menu bar icon that `serve` starts: it records its starts and holds `menubar.lock`
-  (`$FAKE_MENUBAR_FAIL` makes it fail, `$FAKE_MENUBAR_IGNORE_TERM` makes it ignore SIGTERM)
+  (`$FAKE_MENUBAR_FAIL` makes it fail, `$FAKE_MENUBAR_IGNORE_TERM` makes it ignore SIGTERM); `fake_bin/code` stands in
+  for VS Code's `code`, recording each `--install-extension` call and the `.vsix`'s contents (`$FAKE_CODE_EXTENSIONS`
+  unpacks it as VS Code would, `$FAKE_CODE_FAIL` makes it fail)
 
 ## Conventions
 

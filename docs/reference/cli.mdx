@@ -1,6 +1,6 @@
 ---
 title: "CLI"
-description: "The factory command: init, serve, stop, status, queue-pr, replay, doctor and token."
+description: "The factory command: init, serve, stop, status, queue-pr, replay, doctor, vscode and token."
 icon: "terminal"
 ---
 
@@ -242,8 +242,10 @@ background (a server started in a terminal comes back in the background too) and
 the icon runs `factory stop --yes --keep-menubar` and then `factory serve --background --no-menubar` with the flags the
 server was started with, which `factory serve` records in `server.lock` (a server from before that comes back on
 the host and port it used, without `--tailnet` or `--watch`). A server that doesn't stop is left running, on the old
-commit. The last dialog says what happened; the icon itself keeps running the old commit until you **Quit Factory**
-and run `factory serve` again. Every install command's output goes to `menubar.log`.
+commit. When the install worked, the icon then restarts itself on the new commit: it starts a new icon, hands it
+the one-icon lock, and exits once the new one is up; the new icon shows the last dialog, which says what happened. If
+the new icon doesn't come up, the old one keeps running the old commit and its dialog says why and asks you to
+**Quit Factory** and run `factory serve` again. Every install command's output goes to `menubar.log`.
 
 A check that fails on its own (no `gh`, offline, signed out) changes nothing in the menu and writes
 `menubar: couldn't check for updates: <reason>` to `menubar.log`.
@@ -462,6 +464,49 @@ With roles in `[sandbox] loopback`, it also prints two notes: that those roles
 can reach every service on this machine's loopback, the factory's own server
 included (see [Local ports](/security/sandbox#local-ports)), and which headless
 browser they get, or that none was found.
+
+Right after `runtime state gitignored` it prints one line about the VS Code
+extension, which never changes the exit code. It compares the fingerprint of
+the factory's copy of the extension with the `fingerprint.json` of each
+`~/.vscode/extensions/software-factory.software-factory-*` folder (it never
+runs `code`):
+
+- `ok    VS Code extension: up to date (build <fingerprint>)` when one of them matches
+- ``note  VS Code extension: out of date; run `factory vscode` to update it`` when some exist but none matches
+- ``note  VS Code extension: not installed; `factory vscode` installs it`` when there are none
+- `note  VS Code extension: the factory's copy of its files wasn't found` when the factory has no copy
+
+## factory vscode
+
+Install or update the [VS Code extension](/guides/vscode) from this factory's
+copy of it.
+
+```bash
+factory vscode [--code PATH]
+```
+
+It builds the extension's `.vsix` in Python, from the files that ship with the
+factory (in the installed package, or the checkout's `vscode/` folder), with a
+`fingerprint.json` of those files. It then runs
+`code --install-extension <file> --force` and deletes the file. It needs no
+Node and makes no network call. Running it again reinstalls.
+
+Without `--code`, it looks for `code` on `PATH`, then in:
+
+- `/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code`
+- `~/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code`
+- `/usr/bin/code`, `/usr/local/bin/code` and `/snap/bin/code`
+
+| Option | Effect |
+|---|---|
+| `--code PATH` | install with this `code` program only (`~` is allowed), for another editor such as VS Code Insiders or VSCodium |
+
+Open windows pick up the new build after **Developer: Reload Window**.
+
+**Exit codes.** `0` when installed; `1` when no `code` was found (it lists
+where it looked), the `--code` path isn't an executable file, the factory's
+copy of the extension wasn't found, or `code` failed (its output is printed,
+then a last line with its last line of output).
 
 ## factory token
 

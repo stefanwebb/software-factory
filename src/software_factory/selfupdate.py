@@ -207,6 +207,8 @@ class Outcome:
     connected: bool  # a server was running when Update was chosen
     stop_error: str | None = None  # why `factory stop` failed: the server still runs
     start_error: str | None = None  # why `factory serve --background` failed after a stop
+    relaunched: bool = False  # the icon handed over to a new icon on the installed commit
+    relaunch_error: str | None = None  # why the icon didn't restart on it
 
 
 def _short(commit: str | None) -> str:
@@ -222,9 +224,16 @@ def outcome_dialog(outcome: Outcome, own: str | None) -> updates.Dialog:
             text.append("The server wasn't touched.")
         text.append(f"The full output is in {machine.menubar_log_path()}.")
         return updates.Dialog("The update wasn't installed", "\n\n".join(text))
-    again = (f"The menu bar icon still runs {_short(own)}: Quit Factory from its menu, then run `factory serve` to "
-             "start both on the new commit.")
     commit = _short(installed.commit)
+    if outcome.relaunched:
+        again = f"The menu bar icon has restarted on {commit}."
+    elif outcome.relaunch_error is not None:
+        again = (f"The menu bar icon couldn't restart on {commit} ({outcome.relaunch_error}); it still runs "
+                 f"{_short(own)}: Quit Factory from its menu, then run `factory serve` to start both on the new "
+                 f"commit. Its output is in {machine.menubar_log_path()}.")
+    else:
+        again = (f"The menu bar icon still runs {_short(own)}: Quit Factory from its menu, then run `factory serve` to "
+                 "start both on the new commit.")
     if outcome.stop_error is not None:
         return updates.Dialog("The update is installed, but the server wasn't restarted",
                               f"{commit} is installed, but the server couldn't be stopped: {outcome.stop_error}\n\n"
