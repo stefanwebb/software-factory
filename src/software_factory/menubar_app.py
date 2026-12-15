@@ -12,32 +12,39 @@ import threading
 from collections.abc import Callable
 
 import objc
-from AppKit import (NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicyAccessory,
+from AppKit import (NSAboutPanelOptionApplicationIcon, NSAboutPanelOptionApplicationName,
+                    NSAboutPanelOptionApplicationVersion, NSAboutPanelOptionCredits, NSAboutPanelOptionVersion,
+                    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicyAccessory,
                     NSAttributedString, NSBezierPath, NSColor, NSCompositingOperationClear, NSControlStateValueOff,
                     NSControlStateValueOn, NSFont, NSFontAttributeName, NSForegroundColorAttributeName,
-                    NSGraphicsContext, NSImage, NSImageLeft, NSLineCapStyleRound, NSLineJoinStyleRound, NSMenu,
-                    NSMenuItem, NSMutableAttributedString, NSStatusBar, NSVariableStatusItemLength, NSWorkspace)
-from Foundation import NSURL, NSAffineTransform, NSMakeRect, NSObject
+                    NSGraphicsContext, NSImage, NSImageLeft, NSLineCapStyleRound, NSLineJoinStyleRound,
+                    NSLinkAttributeName, NSMenu, NSMenuItem, NSMutableAttributedString, NSMutableParagraphStyle,
+                    NSParagraphStyleAttributeName, NSStatusBar, NSTextAlignmentCenter, NSVariableStatusItemLength,
+                    NSWorkspace)
+from Foundation import (NSURL, NSAffineTransform, NSDate, NSDateFormatter, NSDateFormatterMediumStyle,
+                        NSDateFormatterShortStyle, NSLocale, NSMakeRect, NSObject, NSTimeZone)
 from PyObjCTools import AppHelper
 
-from . import machine, menubar
+from . import machine, menubar, revision
 
 MARK_SIZE = 18  # points; the menu bar's usual icon height
+ABOUT_MARK_SIZE = 64  # points; the About panel's icon
 
 
 def _rounded(x: float, y: float, w: float, h: float, r: float):
     return NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(NSMakeRect(x, y, w, h), r, r)
 
 
-def _draw_mark(rect) -> bool:
+def _draw_mark(size: float, color) -> bool:
     """The factory's conveyor mark, from the 32-unit drawing in docs/favicon.svg and static/index.html, without
     its tile: a belt with three rollers, a box being made (corners only), a box on the belt and a finished, ticked
-    box. Only the shape matters: the image is a template, so the menu bar colours it for its light or dark look."""
+    box, `size` points square. In the menu bar only the shape matters: the image is a template, so the menu bar
+    colours it for its light or dark look."""
     NSGraphicsContext.saveGraphicsState()
     scale = NSAffineTransform.transform()
-    scale.scaleBy_(MARK_SIZE / 32)
+    scale.scaleBy_(size / 32)
     scale.concat()
-    NSColor.blackColor().set()
+    color.set()
     belt = _rounded(4, 18, 24, 7, 3.5)
     belt.setLineWidth_(2)
     belt.stroke()
@@ -69,12 +76,36 @@ def _draw_mark(rect) -> bool:
     return True
 
 
-def mark():
-    """The factory's mark as a template image for the menu bar."""
-    image = NSImage.imageWithSize_flipped_drawingHandler_((MARK_SIZE, MARK_SIZE), True, _draw_mark)
-    image.setTemplate_(True)
+def mark(size: float = MARK_SIZE, template: bool = True):
+    """The factory's mark: a template image for the menu bar, or one drawn in the label colour (which follows the
+    light or dark look) for the About panel."""
+    color = NSColor.blackColor() if template else NSColor.labelColor()
+    image = NSImage.imageWithSize_flipped_drawingHandler_((size, size), True, lambda rect: _draw_mark(size, color))
+    image.setTemplate_(template)
     image.setAccessibilityDescription_("Software factory")
     return image
+
+
+def _credits(about: menubar.About):
+    """The About panel's credits: one centred line per row, then the link, in the label colour."""
+    style = NSMutableParagraphStyle.alloc().init()
+    style.setAlignment_(NSTextAlignmentCenter)
+    plain = {NSFontAttributeName: NSFont.systemFontOfSize_(NSFont.smallSystemFontSize()),
+             NSForegroundColorAttributeName: NSColor.labelColor(), NSParagraphStyleAttributeName: style}
+    dates = NSDateFormatter.alloc().init()
+    dates.setDateStyle_(NSDateFormatterMediumStyle)
+    dates.setTimeStyle_(NSDateFormatterShortStyle)
+    dates.setLocale_(NSLocale.currentLocale())
+    dates.setTimeZone_(NSTimeZone.localTimeZone())
+    text = NSMutableAttributedString.alloc().initWithString_attributes_("", plain)
+    for row in about.rows:
+        value = row.text if row.timestamp is None else dates.stringFromDate_(
+            NSDate.dateWithTimeIntervalSince1970_(row.timestamp))
+        text.appendAttributedString_(NSAttributedString.alloc().initWithString_attributes_(
+            f"{row.label}: {value}\n", plain))
+    text.appendAttributedString_(NSAttributedString.alloc().initWithString_attributes_(
+        about.link, {**plain, NSLinkAttributeName: NSURL.URLWithString_(about.link)}))
+    return text
 
 
 class Controller(NSObject):
@@ -87,7 +118,11 @@ class Controller(NSObject):
         self.actions = []
         self.menu_open = False
         self.pending = False
-        self.item = NSStatusBar.systemStatusBar().statusItemWithLength_(NSVariableStatusItemLength)
+        self.revision = revision.Revision()  # run() sets the running one
+        self.date = None  # the icon's commit time, once a lookup found it
+        self.looking = False  # a lookup of that date is running
+        self.about_window = None  # the standard About panel, once shown
+        self.item =NSStatusBar.systemStatusBar().statusItemWithLength_(NSVariableStatusItemLength)
         button = self.item.button()
         button.setImage_(mark())
         button.setImagePosition_(NSImageLeft)
@@ -178,8 +213,48 @@ class Controller(NSObject):
                 self._work(menubar.stop_server)
         elif kind == "start":
             self._work(lambda: self.client.start())
+        elif kind == "about":
+            self._about()
         elif kind == "quit":
             NSApplication.sharedApplication().terminate_(None)  # the server keeps running
+
+    @objc.python_method
+    def _about(self) -> None:
+        """Show the About panel with what is known now; look the commit's date up off the main thread if needed."""
+        rev = self.revision
+        if rev.commit is not None and self.date is None and not self.looking:
+            self.looking = True
+
+            def look() -> None:
+                AppHelper.callAfter(self._dated, revision.commit_time(rev))
+            threading.Thread(target=look, daemon=True, name="menubar-about").start()
+        self._show_about()
+
+    @objc.python_method
+    def _dated(self, date: int | None) -> None:
+        """A lookup's answer. None isn't final: the next About looks again."""
+        self.looking = False
+        self.date = date
+        if self.about_window is not None and self.about_window.isVisible():
+            self._show_about()
+
+    @objc.python_method
+    def _show_about(self) -> None:
+        about = menubar.about(self.revision.commit, self.status.server_commit, self.date, self.looking)
+        app = NSApplication.sharedApplication()
+        app.activateIgnoringOtherApps_(True)
+        before = list(app.windows())
+        app.orderFrontStandardAboutPanelWithOptions_(self._about_options(about))
+        if self.about_window is None:  # the panel is made at the first show and reused after
+            self.about_window = next((w for w in app.windows() if w not in before), None)
+
+    @objc.python_method
+    def _about_options(self, about: menubar.About) -> dict:
+        return {NSAboutPanelOptionApplicationName: about.name,
+                NSAboutPanelOptionApplicationVersion: about.version,
+                NSAboutPanelOptionVersion: "",  # not the Python interpreter's bundle version
+                NSAboutPanelOptionApplicationIcon: mark(ABOUT_MARK_SIZE, template=False),
+                NSAboutPanelOptionCredits: _credits(about)}
 
     @objc.python_method
     def _confirm(self, message: str, informative: str, button: str) -> bool:
@@ -214,6 +289,7 @@ def run(fd: int) -> None:
     app = NSApplication.sharedApplication()
     app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)  # no Dock icon, no app menu
     controller = Controller.alloc().init()
+    controller.revision = revision.running()  # at start: a checkout that moves on later doesn't change it
     client = menubar.Client(lambda status: AppHelper.callAfter(controller.show, status))
     controller.client = client
     controller.show(client.status)

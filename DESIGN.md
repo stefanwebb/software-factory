@@ -472,7 +472,11 @@ result is compared with git's own merge of the pre-merger head and the base
 (`git merge-tree`), so what the base brings in cleanly doesn't count and any
 conflict resolution does. If a changed file matches `escalate_paths`, the
 merger's commits are pushed and the job goes back to `needs-human` from the
-merge step, where only Feedback or Reject remain.
+merge step, where only Feedback or Reject remain. Just before merging, the
+merge step also checks that the head it merges still contains the approved
+commit (is it, or descends from it). If the branch was rewritten or replaced
+after the approval, it doesn't merge: the job goes back to `needs-human`
+(`approved-commit-gone`), again with only Feedback or Reject.
 
 **Restarts and failures.** Jobs in a running stage when the server stops are
 marked interrupted. If the server died without ending what a run left running,
@@ -831,7 +835,23 @@ held by its own `flock` on `menubar.lock`, passed to the detached child as the
 server's lock is; the child writes its pid there once the icon is up, which is
 what `factory menubar` waits for. PyObjC is an optional extra, imported only by
 `menubar_app.py`, the thin AppKit layer; what the icon and menu say is worked
-out in `menubar.py`, which imports no PyObjC and is tested anywhere.
+out in `menubar.py`, which imports no PyObjC and is tested anywhere. Its
+**About Software Factory** item opens the standard macOS About panel (one,
+non-modal) with the running commit's short hash and date, the author and a
+link; when the server's `/api/ping` reports another `commit`, it shows both.
+The date is looked up on a worker thread the first time About is chosen, so a
+merely running icon never calls `gh`.
+
+**The running commit is found once, at start.** `__version__` never changes,
+so `revision.py` (no PyObjC; the server and the icon share it) says which
+commit is running: a git install's `vcs_info.commit_id` from its
+`direct_url.json`, else the `HEAD` of the checkout of this repository the
+package sits in (its folder must be `<root>/src/software_factory` and the
+root's `pyproject.toml` must name `software-factory`, so a factory installed
+in another project's `.venv` never reports that project's `HEAD`), else
+unknown. It is worked out at start and kept, because a checkout's `HEAD` moves
+on while an old process keeps running the code it loaded: asking again later
+would name code that isn't running.
 
 **Installable, and only as a window.** A manifest, icons and a service worker
 make the page installable as a desktop app. The service worker does one thing:

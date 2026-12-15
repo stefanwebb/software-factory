@@ -5,9 +5,9 @@ checks it with /api/ping and follows /api/events (without `notify=1`, so it neve
 stops the server's own desktop notifications). When the server stops or crashes the icon says "off" and keeps
 looking for it. One icon runs per machine, held by an OS lock on menubar.lock.
 
-This module turns the server's state into the icon and its menu, follows the event stream and runs the
-actions; it never imports PyObjC, so it can be tested anywhere. menubar_app.py is the thin AppKit layer, and
-only the detached child process imports it.
+This module turns the server's state into the icon and its menu, follows the event stream, runs the actions
+and works out what About says; it never imports PyObjC, so it can be tested anywhere. menubar_app.py is the thin
+AppKit layer, and only the detached child process imports it.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import quote
 
-from . import machine, notify
+from . import __version__, machine, notify, revision
 
 PING_TIMEOUT = 3.0
 STREAM_TIMEOUT = 15.0  # the server sends a keep-alive every 5 s, so this long a silence means it's gone
@@ -54,6 +54,7 @@ class Status:
     port: int | None = None
     starting: bool = False
     start_error: str | None = None
+    server_commit: str | None = None  # the commit the connected server reports in /api/ping
 
 
 @dataclass(frozen=True)
@@ -154,6 +155,38 @@ def stop_prompt(running: int) -> str:
     return "No jobs are running."
 
 
+@dataclass(frozen=True)
+class Row:
+    """One line of the About panel: `label: text`, or the label and `timestamp` in the Mac's date format."""
+    label: str
+    text: str
+    timestamp: int | None = None
+
+
+@dataclass(frozen=True)
+class About:
+    rows: tuple[Row, ...]
+    name: str = "Software Factory"
+    version: str = __version__
+    link: str = "https://stefanwebb.me"
+
+
+def _short(commit: str | None) -> str:
+    return commit[:7] if commit else "unknown"
+
+
+def about(own: str | None, server: str | None, date: int | None, looking: bool) -> About:
+    """What the About panel says: the icon's commit (`own`) and its date, and the server's commit when it differs."""
+    both = server is not None and server != own
+    rows = [Row("Commit (menu bar icon)" if both else "Commit", _short(own))]
+    if own is not None:
+        rows.append(Row("Date", "", timestamp=date) if date is not None
+                    else Row("Date", "looking it up…" if looking else "unavailable"))
+    if both:
+        rows.append(Row("Commit (server)", _short(server)))
+    return About(rows=(*rows, Row("Author", "Stefan Webb")))
+
+
 def _job_title(job: dict, tail: object) -> str:
     return title(f"#{job.get('issue')} {title(job.get('title'), 50)} · {tail}")
 
@@ -176,6 +209,7 @@ def menu(status: Status) -> list[Item]:
         items = [Item(title(f"Couldn't start: {status.start_error}"), enabled=False)] if status.start_error else []
         items.append(Item("Starting server…", enabled=False) if status.starting else Item("Start server", ("start",)))
         return items + [Item("Show log", ("open_file", str(log)), enabled=log.exists()),
+                        Item("About Software Factory", ("about",)),
                         Item("Quit menu bar icon", ("quit",))]
 
     url = status.url or f"http://localhost:{status.port}/"
@@ -209,7 +243,8 @@ def menu(status: Status) -> list[Item]:
         queued,
         auto,
         [Item("Open the board", ("open", board_url(url, listed[0]) if len(listed) == 1 else url)),
-         Item("Stop server…", ("stop", len(running)))],
+         Item("Stop server…", ("stop", len(running))),
+         Item("About Software Factory", ("about",))],
         [Item("Quit menu bar icon", ("quit",))],
     ]
     out: list[Item] = []
@@ -272,13 +307,14 @@ def apply(snapshot: dict, event: dict) -> dict:
 class Transport:
     """HTTP to the factory server on this machine. Always 127.0.0.1, as `cli._local` does."""
 
-    def ping(self, port: int) -> bool:
+    def ping(self, port: int) -> dict | None:
+        """The ping's answer when a factory server answers on `port`, else None."""
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/ping", timeout=PING_TIMEOUT) as response:
                 data = json.loads(response.read())
         except (OSError, ValueError):
-            return False
-        return isinstance(data, dict) and data.get("app") == "software-factory"
+            return None
+        return data if isinstance(data, dict) and data.get("app") == "software-factory" else None
 
     def request(self, port: int, path: str, body: Any) -> urllib.request.Request:
         return urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=json.dumps(body).encode(), method="POST",
@@ -332,8 +368,9 @@ class Client:
         """Find the server and follow its events until the stream ends. Whether it connected."""
         info = self.read_server()
         port = _port(info)
-        if port is None or not self.transport.ping(port):
-            self._set(snapshot=None, url=None, port=None)
+        answer = self.transport.ping(port) if port is not None else None
+        if answer is None:
+            self._set(snapshot=None, url=None, port=None, server_commit=None)
             return False
         url = info.get("url") if isinstance(info.get("url"), str) else f"http://localhost:{port}/"
         connected = False
@@ -341,12 +378,13 @@ class Client:
             for event in parse_sse(self.transport.stream(port, "/api/events")):
                 if event.get("type") == "hub" and isinstance(event.get("hub"), dict):
                     connected = True
-                    self._set(snapshot=event["hub"], url=url, port=port, start_error=None)
+                    self._set(snapshot=event["hub"], url=url, port=port, start_error=None,
+                              server_commit=revision.valid(answer.get("commit")))
                 elif connected:
                     self._set(snapshot=apply(self.status.snapshot, event))
         except OSError:
             pass
-        self._set(snapshot=None, url=None, port=None)
+        self._set(snapshot=None, url=None, port=None, server_commit=None)
         return connected
 
     def run(self, stop: threading.Event) -> None:

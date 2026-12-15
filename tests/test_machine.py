@@ -23,7 +23,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import CONFIG, FAKE_BIN, TOKEN, settle
-from software_factory import cli, machine, notify, server, tailnet
+from software_factory import __version__, cli, machine, notify, revision, server, tailnet
 from software_factory.config import ConfigError
 from software_factory.hub import Hub
 from software_factory.server import create_app
@@ -891,6 +891,15 @@ async def test_every_event_says_which_repository_it_is_about(sandbox):
     assert seen and {e["repo"] for e in seen} == {"repo"}
     assert {"job", "run", "log"} <= {e["type"] for e in seen}
     assert own.qsize() > 0  # a factory's own subscribers still hear it
+
+
+def test_ping_says_the_servers_commit(sandbox, monkeypatch):
+    commit = "c0ffee" + "0" * 34
+    for found, said in ((revision.Revision(commit, sandbox.repo, None), commit), (revision.Revision(), None)):
+        monkeypatch.setattr(revision, "running", lambda found=found: found)
+        with TestClient(create_app(sandbox.factory()), base_url="http://localhost:8765") as client:
+            assert client.get("/api/ping").json() == {"app": "software-factory", "version": __version__,
+                                                      "commit": said}
 
 
 def test_api_is_per_repository(sandbox):

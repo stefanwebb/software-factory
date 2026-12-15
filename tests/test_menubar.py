@@ -9,11 +9,14 @@ import os
 import signal
 import subprocess
 import sys
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi.testclient import TestClient
 
-from software_factory import cli, machine, menubar
+from conftest import identify, sh
+
+from software_factory import __version__, cli, machine, menubar, revision
 from software_factory.menubar import SEPARATOR, Item, Status
 from software_factory.server import create_app
 
@@ -91,7 +94,7 @@ def test_the_menu_with_one_repository():
         "Running", "#2 Issue 2 · build", "---",
         "2 queued issue(s)", "---",
         "Auto-refresh", "---",
-        "Open the board", "Stop server…", "---",
+        "Open the board", "Stop server…", "About Software Factory", "---",
         "Quit menu bar icon"]
     by = {i.title: i for i in items}
     assert not by["Needs you"].enabled and not by["Running"].enabled
@@ -120,7 +123,7 @@ def test_the_menu_with_several_repositories_groups_jobs():
         "Running", "alpha", "#1 Issue 1 · spec", "---",
         "alpha: 1 queued issue(s)", "---",
         "Auto-refresh: alpha", "Auto-refresh: beta", "---",
-        "Open the board", "Stop server…", "---",
+        "Open the board", "Stop server…", "About Software Factory", "---",
         "Quit menu bar icon"]
     by = {i.title: i for i in items}
     assert not by["alpha"].enabled and by["alpha"].action is None
@@ -133,9 +136,11 @@ def test_the_menu_with_several_repositories_groups_jobs():
 def test_empty_sections_are_left_out():
     items = menubar.menu(connected(repo(jobs=[job("001-a", stage="merged")], issues=[{"number": 1, "job": None}])))
     # Issue 1 has a job, so the queued line (0) isn't there either.
-    assert titles(items) == ["Auto-refresh", "---", "Open the board", "Stop server…", "---", "Quit menu bar icon"]
+    assert titles(items) == ["Auto-refresh", "---", "Open the board", "Stop server…", "About Software Factory", "---",
+                             "Quit menu bar icon"]
     by = {i.title: i for i in items}
     assert by["Stop server…"].action == ("stop", 0)
+    assert by["About Software Factory"].action == ("about",) and by["About Software Factory"].enabled
 
 
 def test_queued_issues_follow_the_pages_rule():
@@ -168,14 +173,16 @@ def test_merge_only_for_an_approved_job_with_a_pr():
 
 def test_the_menu_with_no_server(machine_home):
     items = menubar.menu(Status())
-    assert titles(items) == ["Start server", "Show log", "Quit menu bar icon"]
+    assert titles(items) == ["Start server", "Show log", "About Software Factory", "Quit menu bar icon"]
     assert items[0].action == ("start",)
+    assert items[2].action == ("about",) and items[2].enabled
     assert items[1].action == ("open_file", str(machine.log_path())) and not items[1].enabled
     machine.log_path().write_text("log\n")
     assert menubar.menu(Status())[1].enabled
 
     items = menubar.menu(Status(start_error="port 8765 is\nbusy"))
-    assert titles(items) == ["Couldn't start: port 8765 is busy", "Start server", "Show log", "Quit menu bar icon"]
+    assert titles(items) == ["Couldn't start: port 8765 is busy", "Start server", "Show log", "About Software Factory",
+                             "Quit menu bar icon"]
     assert not items[0].enabled
 
     items = menubar.menu(Status(starting=True, start_error="old"))
@@ -185,6 +192,41 @@ def test_the_menu_with_no_server(machine_home):
 def test_the_stop_prompt():
     assert menubar.stop_prompt(2) == "2 job(s) are running; stopping cancels their steps, and you can resume them later."
     assert menubar.stop_prompt(0) == "No jobs are running."
+
+
+OWN, OTHER = "a1b2c3d" + "0" * 33, "f" * 40
+
+
+def rows(about: menubar.About) -> list[tuple]:
+    return [(r.label, r.text, r.timestamp) for r in about.rows]
+
+
+def test_about_with_one_commit():
+    for server in (OWN, None):  # the server on the same commit, or no server (or an older one, without `commit`)
+        about = menubar.about(OWN, server, 1767323045, looking=False)
+        assert (about.name, about.version, about.link) == ("Software Factory", __version__, "https://stefanwebb.me")
+        assert rows(about) == [("Commit", "a1b2c3d", None), ("Date", "", 1767323045), ("Author", "Stefan Webb", None)]
+
+
+def test_about_with_a_server_on_another_commit():
+    assert rows(menubar.about(OWN, OTHER, 1767323045, looking=False)) == [
+        ("Commit (menu bar icon)", "a1b2c3d", None), ("Date", "", 1767323045), ("Commit (server)", "fffffff", None),
+        ("Author", "Stefan Webb", None)]
+
+
+def test_about_without_a_date():
+    assert rows(menubar.about(OWN, None, None, looking=True))[1] == ("Date", "looking it up…", None)
+    assert rows(menubar.about(OWN, None, None, looking=False))[1] == ("Date", "unavailable", None)
+    assert rows(menubar.about(OWN, OTHER, None, looking=False))[:3] == [
+        ("Commit (menu bar icon)", "a1b2c3d", None), ("Date", "unavailable", None), ("Commit (server)", "fffffff", None)]
+
+
+def test_about_with_an_unknown_commit():
+    about = menubar.about(None, None, None, looking=False)
+    assert rows(about) == [("Commit", "unknown", None), ("Author", "Stefan Webb", None)]
+    assert about.link == "https://stefanwebb.me"
+    assert rows(menubar.about(None, OTHER, None, looking=False)) == [
+        ("Commit (menu bar icon)", "unknown", None), ("Commit (server)", "fffffff", None), ("Author", "Stefan Webb", None)]
 
 
 # ---- following the server --------------------------------------------------------------
@@ -197,10 +239,12 @@ def sse(*events: dict) -> list[str]:
 
 
 class FakeTransport(menubar.Transport):
-    """Answers pings on `up` ports, plays scripted streams per port and records every request."""
+    """Answers pings on `up` ports (with the port's commit from `commits`), plays scripted streams per port and
+    records every request."""
 
-    def __init__(self, up=(), streams=None, responses=()):
+    def __init__(self, up=(), streams=None, responses=(), commits=None):
         self.up = set(up)
+        self.commits = commits or {}
         self.streams = streams or {}
         self.responses = list(responses)
         self.pings: list[int] = []
@@ -209,7 +253,9 @@ class FakeTransport(menubar.Transport):
 
     def ping(self, port):
         self.pings.append(port)
-        return port in self.up
+        if port not in self.up:
+            return None
+        return {"app": "software-factory", "version": "0.1.0", "commit": self.commits.get(port)}
 
     def stream(self, port, path):
         self.opened.append((port, path))
@@ -319,6 +365,26 @@ def test_a_connect_clears_the_last_start_failure():
     c.status = Status(start_error="boom")
     c.cycle()
     assert seen[0].start_error is None and seen[0].url == "http://localhost:8765/"
+
+
+def test_a_connect_keeps_the_servers_commit_until_it_goes():
+    hub = sse({"type": "hub", "hub": {"repos": []}})
+    transport = FakeTransport(up=[8765, 8800], streams={8765: [*hub, TimeoutError()], 8800: hub},
+                              commits={8765: OTHER, 8800: "not-a-hash"})
+    seen: list[Status] = []
+    server = {"port": 8765}
+    c = menubar.Client(seen.append, transport=transport, read_server=lambda: server, sleep=lambda s: None)
+    assert c.cycle() is True
+    assert seen[0].server_commit == OTHER and seen[0].port == 8765
+    assert seen[-1] == Status() and c.status.server_commit is None  # the server went
+
+    server = {"port": 8800}  # a server whose ping has no valid hash
+    assert c.cycle() is True
+    assert seen[-2].port == 8800 and seen[-2].server_commit is None
+
+    c.status = Status(snapshot={"repos": []}, port=8765, server_commit=OTHER)
+    transport.up = set()
+    assert c.cycle() is False and c.status == Status()
 
 
 # ---- actions -----------------------------------------------------------------------------
@@ -480,3 +546,80 @@ def test_menubar_says_why_its_child_didnt_start(monkeypatch, capsys):
     fd = machine.lock_menubar()
     assert fd is not None  # free again
     os.close(fd)
+
+
+# ---- the running commit -----------------------------------------------------------------
+
+def git_repo(root: Path, project: str, package: str = "src/software_factory") -> tuple[Path, str]:
+    """A git repository at `root` whose pyproject.toml names `project`, with `package` in it; and its HEAD."""
+    (root / package).mkdir(parents=True)
+    (root / package / "__init__.py").write_text("")
+    (root / "pyproject.toml").write_text(f'[project]\nname = "{project}"\n')
+    sh(root, "git", "init", "-q", "-b", "main")
+    identify(root)
+    sh(root, "git", "add", ".")
+    sh(root, "git", "commit", "-q", "-m", "init")
+    return root / package, sh(root, "git", "rev-parse", "HEAD").strip()
+
+
+def git_install(url: str, commit_id: object = OTHER) -> str:
+    return json.dumps({"url": url, "vcs_info": {"vcs": "git", "commit_id": commit_id}})
+
+
+def test_a_git_install_says_its_commit(tmp_path):
+    rev = revision.detect(git_install("https://github.com/stefanwebb/software-factory"), tmp_path)
+    assert rev == revision.Revision(OTHER, None, "stefanwebb/software-factory")
+    for url in ("https://github.com/o/n.git", "ssh://git@github.com/o/n.git/", "https://github.com/o/n/"):
+        assert revision.detect(git_install(url), tmp_path).github == "o/n"
+    for url in ("https://gitlab.com/o/n", "file:///src/n", "http://github.com/o/n", "https://github.com/o/n/x",
+                "https://github.com/o", "https://github.com/o/n%20x", None):
+        assert revision.detect(git_install(url), tmp_path) == revision.Revision(OTHER, None, None)
+
+
+def test_a_checkout_says_its_head(tmp_path):
+    package, head = git_repo(tmp_path / "software-factory", "software-factory")
+    rev = revision.detect(None, package)
+    assert rev == revision.Revision(head, (tmp_path / "software-factory").resolve(), None)
+    # An editable install's direct_url.json has no vcs_info: the checkout's HEAD is the answer.
+    editable = json.dumps({"url": package.parent.parent.as_uri(), "dir_info": {"editable": True}})
+    assert revision.detect(editable, package) == rev
+    assert revision.commit_time(rev) == int(sh(rev.checkout, "git", "show", "-s", "--format=%ct", head))
+
+
+def test_a_factory_installed_in_another_project_is_unknown(tmp_path):
+    other = tmp_path / "other"
+    package, _ = git_repo(other, "other-project", ".venv/lib/python3.12/site-packages/software_factory")
+    assert revision.detect(None, package) == revision.Revision()
+    # Not even when that project has its own src/software_factory.
+    (other / "src" / "software_factory").mkdir(parents=True)
+    assert revision.detect(None, other / "src" / "software_factory") == revision.Revision()
+
+
+def test_unknown_commits(tmp_path):
+    folder = tmp_path / "src" / "software_factory"
+    folder.mkdir(parents=True)
+    unknown = revision.Revision()
+    assert revision.detect(None, folder) == unknown  # no git
+    assert revision.detect("{not json", folder) == unknown
+    assert revision.detect("[1]", folder) == unknown
+    for bad in ("abc", OTHER.upper(), OTHER[:39], 12, None):
+        assert revision.detect(git_install("https://github.com/o/n", bad), folder) == unknown
+    assert revision.detect(None, tmp_path / "missing") == unknown
+    assert revision.commit_time(unknown) is None
+    assert revision.valid("a" * 64) == "a" * 64 and revision.valid(None) is None
+
+
+def test_the_running_commit_is_kept_from_the_first_look(tmp_path, monkeypatch):
+    package, head = git_repo(tmp_path / "checkout", "software-factory")
+    monkeypatch.setattr(revision, "_direct_url", lambda: None)
+    monkeypatch.setattr(revision, "_package_dir", lambda: package)
+    revision.running.cache_clear()
+    try:
+        assert revision.running().commit == head
+        (package / "new.py").write_text("")
+        sh(package, "git", "add", ".")
+        sh(package, "git", "commit", "-q", "-m", "moved on")
+        assert sh(package, "git", "rev-parse", "HEAD").strip() != head
+        assert revision.running().commit == head
+    finally:
+        revision.running.cache_clear()

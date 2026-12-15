@@ -176,6 +176,13 @@ GitHub** and, for an approved job, **Merge PR #N…**), the running jobs, the qu
 **Start server** (`factory serve --background`, run from the machine's folder so no repository is added) and
 **Show log** (`server.log`). **Quit menu bar icon** ends only the icon; the server keeps running.
 
+**About Software Factory**, in both menus, opens the macOS About panel: the factory's name, version and mark, the
+running commit's short hash and date, the author and a link to https://stefanwebb.me. The commit is the one the
+icon started from: a git install's (from its `direct_url.json`), or the `HEAD` of the checkout of this repository
+it runs from, or `unknown`. The date is looked up the first time you choose About (with `git` in a checkout, or
+GitHub through `gh` for a git install); until then it says `looking it up…`, and `unavailable` when that fails.
+When the server reports a different commit in `/api/ping` (`commit`), the panel shows both.
+
 The icon never sends notifications and doesn't count as an open page, so the server's own
 [notifications](/guides/web-ui#notifications) are unchanged.
 
