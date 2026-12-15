@@ -511,7 +511,7 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
 .card .by { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }  /* long logins shrink first */
 .card .line1 > button { flex: none; }
 .card .pill { max-width: 100%; white-space: normal; }  /* a pill wider than its card wraps its text */
-/* a Queue card's top line also holds the drag handle and Move up/down: tighter, so it fits a 250px column */
+/* a Queue card's top line also holds the drag handle and Move up/down: tighter, so it fits a narrow column */
 .card .line1.reorder { gap: 4px; }
 .card .pr:hover { color: var(--accent); }
 .card .spacer { flex: 1; }
