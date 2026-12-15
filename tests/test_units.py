@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import FAKE_BIN, settle
+from conftest import FAKE_BIN, settle, sh
 from software_factory import cli, costs, denials, github, roles, tailnet
 from software_factory.claude import AgentSpec, build_command, view
 from software_factory import config as config_mod
@@ -2268,6 +2268,122 @@ async def test_server_approve_endpoint(sandbox):
         assert r.status_code == 409 and "not needs-human" in r.json()["error"]
         r = client.post(f"/api/repos/repo/jobs/{asked['id']}/approve", json={})
         assert r.status_code == 200 and r.json()["stage"] == "merging" and r.json()["approval"]["login"] == "operator"
+
+
+def _branch_with(sandbox, branch: str, change) -> None:
+    """Make `branch` from origin/main in the sandbox repo, let `change(repo)` edit and stage files, commit, and go
+    back to main."""
+    repo = sandbox.repo
+    sh(repo, "git", "checkout", "-q", "-b", branch, "origin/main")
+    change(repo)
+    sh(repo, "git", "commit", "-q", "-m", f"work on {branch}")
+    sh(repo, "git", "checkout", "-q", "main")
+
+
+def _repo_state(repo: Path) -> tuple[str, str]:
+    return (sh(repo, "git", "for-each-ref", "--format=%(refname) %(objectname)"),
+            sh(repo, "git", "status", "--porcelain=v1", "--branch"))
+
+
+def test_changes_parsers_read_z_output():
+    from software_factory.gitops import _parse_name_status, _parse_numstat
+    names = "A\0new file.txt\0M\0kept.txt\0D\0gone.txt\0R087\0old.txt\0dir/new.txt\0T\0link\0"
+    assert _parse_name_status(names) == [("added", None, "new file.txt"), ("modified", None, "kept.txt"),
+                                         ("deleted", None, "gone.txt"), ("renamed", "old.txt", "dir/new.txt"),
+                                         ("modified", None, "link")]
+    nums = "3\t0\tnew file.txt\0" "1\t1\tkept.txt\0" "0\t2\tgone.txt\0" "1\t0\t\0old.txt\0dir/new.txt\0" "-\t-\tblob\0"
+    assert _parse_numstat(nums) == {"new file.txt": (3, 0), "kept.txt": (1, 1), "gone.txt": (0, 2),
+                                    "dir/new.txt": (1, 0), "blob": (None, None)}
+    assert _parse_name_status("") == [] and _parse_numstat("") == {}
+
+
+async def test_changes_lists_each_kind_of_file(sandbox):
+    sandbox.advance_base("edit.txt", "one\ntwo\n")
+    sandbox.advance_base("drop.txt", "a\nb\n")
+    sandbox.advance_base("move.txt", "".join(f"line {i}\n" for i in range(20)))
+    f = sandbox.factory()
+    job = f.store.create({"number": 7, "title": "Change files", "url": "u"})
+
+    def change(repo):
+        (repo / "edit.txt").write_text("one\nTWO\nthree\n")
+        (repo / "drop.txt").unlink()
+        (repo / "moved.txt").write_text((repo / "move.txt").read_text() + "line 20\n")
+        (repo / "move.txt").unlink()
+        (repo / "blob.bin").write_bytes(b"\x00\x01\x02binary\x00")
+        (repo / "dir").mkdir()
+        (repo / "dir" / "a file.txt").write_text("hello\n")
+        sh(repo, "git", "add", "-A")
+
+    _branch_with(sandbox, job["branch"], change)
+    before = _repo_state(sandbox.repo)
+    with TestClient(create_app(f), base_url="http://localhost:8765") as client:
+        r = client.get(f"/api/repos/repo/jobs/{job['id']}/changes")
+    assert r.status_code == 200
+    body = r.json()
+    assert _repo_state(sandbox.repo) == before
+    assert body["available"] and body["reason"] is None and body["base"]["ref"] == "origin/main"
+    assert body["base"]["sha"] == sh(sandbox.repo, "git", "rev-parse", "origin/main").strip()
+    assert body["head"] == {"ref": job["branch"],
+                            "sha": sh(sandbox.repo, "git", "rev-parse", f"refs/heads/{job['branch']}").strip()}
+    files = {x["path"]: x for x in body["files"]}
+    assert files["edit.txt"] == {"path": "edit.txt", "old_path": None, "status": "modified",
+                                 "additions": 2, "deletions": 1, "binary": False}
+    assert files["drop.txt"] == {"path": "drop.txt", "old_path": None, "status": "deleted",
+                                 "additions": 0, "deletions": 2, "binary": False}
+    assert files["moved.txt"] == {"path": "moved.txt", "old_path": "move.txt", "status": "renamed",
+                                  "additions": 1, "deletions": 0, "binary": False}
+    assert files["blob.bin"] == {"path": "blob.bin", "old_path": None, "status": "added",
+                                 "additions": None, "deletions": None, "binary": True}
+    assert files["dir/a file.txt"]["status"] == "added" and files["dir/a file.txt"]["additions"] == 1
+    assert set(files) == {"edit.txt", "drop.txt", "moved.txt", "blob.bin", "dir/a file.txt"}
+    assert body["totals"] == {"files": 5, "additions": 4, "deletions": 3}
+
+
+async def test_changes_skip_what_the_base_brought_in(sandbox):
+    f = sandbox.factory()
+    job = f.store.create({"number": 8, "title": "Branch with a merge", "url": "u"})
+
+    def change(repo):
+        (repo / "mine.txt").write_text("mine\n")
+        sh(repo, "git", "add", "mine.txt")
+
+    _branch_with(sandbox, job["branch"], change)
+    sandbox.advance_base("theirs.txt", "theirs\n")
+    sh(sandbox.repo, "git", "checkout", "-q", job["branch"])
+    sh(sandbox.repo, "git", "fetch", "-q", "origin")
+    sh(sandbox.repo, "git", "merge", "-q", "--no-edit", "origin/main")
+    sh(sandbox.repo, "git", "checkout", "-q", "main")
+    with TestClient(create_app(f), base_url="http://localhost:8765") as client:
+        body = client.get(f"/api/repos/repo/jobs/{job['id']}/changes").json()
+    assert [x["path"] for x in body["files"]] == ["mine.txt"]
+    assert body["base"]["sha"] == sh(sandbox.repo, "git", "merge-base", "origin/main", job["branch"]).strip()
+
+
+async def test_changes_without_a_branch(sandbox):
+    f = sandbox.factory()
+    waiting = f.store.create({"number": 9, "title": "Not started", "url": "u"})
+    merged = f.store.create({"number": 10, "title": "Merged", "url": "u"})
+    merged.update(stage="merged", base_sha=sh(sandbox.repo, "git", "rev-parse", "HEAD").strip())
+    f.store.save(merged)
+    before = _repo_state(sandbox.repo)
+    with TestClient(create_app(f), base_url="http://localhost:8765") as client:
+        for job, reason in ((waiting, "not-started"), (merged, "branch-gone")):
+            r = client.get(f"/api/repos/repo/jobs/{job['id']}/changes")
+            assert r.status_code == 200
+            body = r.json()
+            assert body["available"] is False and body["reason"] == reason and body["message"]
+            assert body["base"] is None and body["head"] is None and body["files"] == []
+            assert body["totals"] == {"files": 0, "additions": 0, "deletions": 0}
+    assert _repo_state(sandbox.repo) == before
+
+
+async def test_changes_unknown_job_and_repo(sandbox):
+    f = sandbox.factory()
+    with TestClient(create_app(f), base_url="http://localhost:8765") as client:
+        r = client.get("/api/repos/repo/jobs/nope/changes")
+        assert r.status_code == 409 and "no job" in r.json()["error"]
+        r = client.get("/api/repos/nope/jobs/nope/changes")
+        assert r.status_code == 404 and "error" in r.json()
 
 
 async def test_terminate_falls_back_when_killpg_is_refused(monkeypatch):

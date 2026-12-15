@@ -116,6 +116,63 @@ async def merger_changes(worktree: Path, before: str, base_ref: str) -> list[str
     return [p for p in out.split("\0") if p]
 
 
+async def commit_of(cwd: Path, ref: str) -> str | None:
+    """The commit `ref` points at, or None if it doesn't resolve to one."""
+    res = await run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd, check=False)
+    return (res.stdout.strip() or None) if res.code == 0 else None
+
+
+async def merge_base(cwd: Path, a: str, b: str) -> str | None:
+    res = await run(["git", "merge-base", a, b], cwd, check=False)
+    return (res.stdout.strip() or None) if res.code == 0 else None
+
+
+_STATUS = {"A": "added", "M": "modified", "T": "modified", "D": "deleted", "R": "renamed"}
+
+
+def _parse_name_status(out: str) -> list[tuple[str, str | None, str]]:
+    """(status, old path for a rename, path) from `diff --name-status -z`."""
+    fields = out.split("\0")
+    rows, i = [], 0
+    while i + 1 < len(fields) and fields[i]:
+        letter = fields[i][0]
+        if letter in "RC":
+            rows.append((_STATUS.get(letter, "renamed"), fields[i + 1], fields[i + 2]))
+            i += 3
+        else:
+            rows.append((_STATUS.get(letter, "modified"), None, fields[i + 1]))
+            i += 2
+    return rows
+
+
+def _parse_numstat(out: str) -> dict[str, tuple[int | None, int | None]]:
+    """New path -> (additions, deletions) from `diff --numstat -z`; (None, None) for a binary file."""
+    fields = out.split("\0")
+    stats, i = {}, 0
+    while i < len(fields) and fields[i]:
+        adds, dels, path = fields[i].split("\t", 2)
+        if path:
+            i += 1
+        else:  # a rename: the old and new paths follow as their own fields
+            path = fields[i + 2]
+            i += 3
+        stats[path] = (None, None) if adds == "-" else (int(adds), int(dels))
+    return stats
+
+
+async def diff_stats(cwd: Path, base: str, head: str) -> list[dict]:
+    """Each file `head` changes against `base`, in git's order, with its status and line counts."""
+    opts = ["diff", "--no-ext-diff", "--no-color", "-M", "-z"]
+    names = _parse_name_status(await git(cwd, *opts, "--name-status", base, head))
+    stats = _parse_numstat(await git(cwd, *opts, "--numstat", base, head))
+    files = []
+    for status, old, path in names:
+        adds, dels = stats.get(path, (None, None))
+        files.append({"path": path, "old_path": old, "status": status,
+                      "additions": adds, "deletions": dels, "binary": adds is None})
+    return files
+
+
 @dataclass
 class Conflict:
     output: str

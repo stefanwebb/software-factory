@@ -19,6 +19,7 @@ Everything about one repository is under /api/repos/{repo}:
     GET  …/tests                              the checks, path rules, reviewers and every wait for a PR's checks
     GET  …/usage?period=all|7d|30d            tokens, cost and time by step, model, round and job
     GET  …/jobs/{id}                          one job, with its files
+    GET  …/jobs/{id}/changes                  the files the job's branch changes since its merge-base with the base
     GET  …/jobs/{id}/runs/{run}/stream        SSE: one run's output, replayed then live
     GET  …/jobs/{id}/files/{path}             a file the job wrote
     POST …/queue/refresh | …/issues/{n}/run
@@ -95,6 +96,11 @@ MAX_LOGIN = 256  # characters of a Tailscale login kept
 
 class Text(BaseModel):
     text: str = ""
+
+
+class Feedback(BaseModel):
+    text: str = ""
+    comments: list[dict[str, Any]] = []  # line comments, checked by Factory._check_comments
 
 
 class FollowUpStatus(BaseModel):
@@ -417,6 +423,10 @@ def create_app(target: Hub | Factory) -> FastAPI:
         j = factory.store.get(job_id)
         return factory.public(j) | {"files": factory.files(j)}
 
+    @one.get("/jobs/{job_id}/changes")
+    async def job_changes(job_id: str, factory: Factory = Depends(repository)):
+        return await factory.changes(factory.store.get(job_id))
+
     @one.get("/jobs/{job_id}/files/{path:path}")
     async def job_file(job_id: str, path: str, factory: Factory = Depends(repository)):
         return PlainTextResponse(factory.read_file(factory.store.get(job_id), path))
@@ -450,8 +460,8 @@ def create_app(target: Hub | Factory) -> FastAPI:
         return factory.public(await factory.run_issue(number, by=actor(request)))
 
     @one.post("/jobs/{job_id}/feedback")
-    async def feedback(request: Request, job_id: str, body: Text, factory: Factory = Depends(repository)):
-        return factory.public(await factory.feedback(job_id, body.text, by=actor(request)))
+    async def feedback(request: Request, job_id: str, body: Feedback, factory: Factory = Depends(repository)):
+        return factory.public(await factory.feedback(job_id, body.text, comments=body.comments, by=actor(request)))
 
     @one.post("/jobs/{job_id}/answer")
     async def answer(request: Request, job_id: str, body: Text, factory: Factory = Depends(repository)):

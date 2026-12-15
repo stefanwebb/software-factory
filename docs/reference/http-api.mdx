@@ -41,6 +41,7 @@ curl -s http://localhost:8765/api/repos/my-app/jobs/001-add-a-power-operation | 
 | `GET` | `/api/settings` | The machine's settings: `{"settings": {"server": {"host", "port"}, "notify": {"native"}}, "home", "token_saved", "writable", "tailnet"}`. Each setting is `{"value", "default", "flag"}`, where `flag` is the `factory serve --host`/`--port` value overriding it, or `null`. `token_saved` says whether `oauth-token` is in the machine folder (the token is never sent); `writable` whether this request may change settings; `tailnet` whether `factory serve --tailnet` is sharing the page, in which case nothing is `writable` |
 | `GET` | `/api/repos/{repo}/state` | Every job (with `active`, `totals`, `merge_position`, `merge_phase`, `merge_hold` and `merge_waits_for`), the queue, `merge_queue`, `outside`, `base_checks`, config summary, `auto` (Auto-refresh: `{"on", "interval", "issues_interval", "checked_at"}`, where `issues_interval` is the seconds between quick checks for new issues, `0` when they are off or `[watch] issues_interval` is no shorter than `interval`, and `checked_at` is the time of the last successful full check or `null`), total spend |
 | `GET` | `/api/repos/{repo}/jobs/{id}` | One job, plus `files`, the Markdown and log files it wrote |
+| `GET` | `/api/repos/{repo}/jobs/{id}/changes` | The files the job's branch changes since its merge-base with the base, from local git: `{"available", "reason", "message", "base", "head", "files", "totals"}` ([below](#changed-files)) |
 | `GET` | `/api/repos/{repo}/jobs/{id}/files/{path}` | One of those files, as plain text |
 | `GET` | `/api/repos/{repo}/denials` | Every job's refused tool calls, grouped: `{"mode", "patterns": [...]}` (below) |
 | `GET` | `/api/repos/{repo}/requests` | How often each step stopped a job for a person: `{"total", "jobs", "left_out", "steps": [{"step", "label", "requests", "jobs", "causes": [{"cause", "label", "count"}]}]}`, one row per step that can, in pipeline order; `jobs` counts the jobs with a `requests` record and `left_out` the older ones without |
@@ -239,6 +240,33 @@ calls nothing on GitHub and writes nothing:
   `VERDICT: PASS` or `VERDICT: CHANGES`, otherwise (empty, another line, an unknown verdict) in `invalid`.
   Files that can't be read are skipped; with no reviews the list is `[]`.
 
+### Changed files
+
+`GET /api/repos/{repo}/jobs/{id}/changes` lists what the job's branch changes the way its pull request does:
+from the merge-base of the branch and the base (`origin/<base>` as the factory last fetched it) to the branch's
+latest commit, so files that only a merge of the base brought in don't appear. It reads the server's own
+repository with `git diff -M -z` and changes nothing: no fetch, no checkout, no ref written.
+
+```json
+{"available": true, "reason": null, "message": null,
+ "base": {"ref": "origin/main", "sha": "<merge-base>"},
+ "head": {"ref": "factory/012-add-export", "sha": "<branch head>"},
+ "files": [{"path": "src/export.py", "old_path": null, "status": "added", "additions": 40, "deletions": 0, "binary": false},
+           {"path": "docs/new.md", "old_path": "docs/old.md", "status": "renamed", "additions": 2, "deletions": 1, "binary": false},
+           {"path": "logo.png", "old_path": null, "status": "modified", "additions": null, "deletions": null, "binary": true}],
+ "totals": {"files": 3, "additions": 42, "deletions": 1}}
+```
+
+- `status` is `added`, `modified` (a type change counts too), `deleted` or `renamed`; `old_path` is the path
+  before a rename, otherwise `null`. Paths are exactly as git has them, never quoted. Files keep git's order.
+- A binary file has `binary: true` and `null` counts. `totals` adds up the lines of text files only.
+- A branch that changes nothing has `available: true`, `files: []` and zeroed totals.
+- When there is nothing to compare the answer is still `200`, with `available: false`, `base` and `head`
+  `null`, no files, zeroed totals, a one-sentence `message` and a `reason`: `not-started` (the job has no
+  branch yet), `branch-gone` (the job had a branch, which was deleted when it was merged or rejected) or
+  `base-missing` (the base isn't known locally, or shares no history with the branch).
+- An unknown job is `409`, as on the other job routes.
+
 ### Usage
 
 `GET /api/repos/{repo}/usage` adds up the runs recorded in every job's
@@ -313,7 +341,7 @@ equal the sum of the jobs' `totals` in `/state`. Like the denials, this reads
 | `POST` | `/api/repos/{repo}/queue/order` | `{"order": [23, 21]}` | Save the queue order and return the `/api/repos/{repo}/state` snapshot. Numbers that aren't queued are dropped, and so are repeats; `{"order": []}` resets to start order. Makes no GitHub call. `409` before the queue has been read, or when `order` isn't a list of whole numbers |
 | `POST` | `/api/repos/{repo}/issues/{n}/run` | `{}` | Start (or resume) the job for issue `n`, even if it is blocked. For an issue whose job is on hold, this sends that job back to intake without waiting |
 | `POST` | `/api/repos/{repo}/jobs/{id}/answer` | `{"text": "…"}` | `needs-info`: post the answer on the issue, rerun intake |
-| `POST` | `/api/repos/{repo}/jobs/{id}/feedback` | `{"text": "…"}` | `needs-human` / `approved`: start another round |
+| `POST` | `/api/repos/{repo}/jobs/{id}/feedback` | `{"text": "…", "comments": […]}` | `needs-human` / `approved`: start another round. Both fields are optional, but one must say something; `comments` are line comments on the job's diff (see [Line comments](#line-comments)) |
 | `POST` | `/api/repos/{repo}/jobs/{id}/merge` | `{}` | `approved`: send the job to the merge step (its turn in the merge queue, the base merged in, the PR's checks, then the merge). Refused while the PR has feedback from you that no round has used |
 | `POST` | `/api/repos/{repo}/jobs/{id}/approve` | `{}` | Approve & merge: a `needs-human` job whose latest request is the approve step's (`escalate-paths` or `approver-escalate`) is approved as its branch is now (`approval`) and sent to the merge step, without another review. Refused (`409`) while the job runs, when it isn't `needs-human`, when it went there for any other cause or from any other step, when it has no PR, and while the PR has feedback from you that no round has used |
 | `POST` | `/api/repos/{repo}/jobs/{id}/reject` | `{"text": "…"}` | Waiting stages: reject with a reason |
@@ -339,6 +367,40 @@ move, a job that's already running or an empty answer, returns `409` with
 `{"error": "…"}`. So does any request for a repository that is on the list but
 couldn't be loaded. A name that isn't on the list returns `404`. A bad path or
 setting for the machine's routes returns `409`, and nothing is written.
+
+### Line comments
+
+The feedback route also takes comments on lines of the job's diff. Each entry
+of `comments` is an object (other keys are ignored):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `path` | string | A file the job's branch changes. On the `old` side, a renamed file's old path counts too |
+| `line` | integer ≥ 1 | The first line commented on |
+| `end_line` | integer ≥ `line`, optional | The last line, for a range |
+| `side` | `"new"` or `"old"` | The branch's version of the file, or the version before the job's changes |
+| `commit` | string | The full 40-character SHA the line numbers refer to: the branch head for `new`, the merge-base for `old` |
+| `text` | string | What you have to say; not blank |
+
+With comments, the top-level `text` may be empty. Every comment is checked
+before anything happens: the commit must be a 40-character lowercase hex SHA
+that exists in the repository; the job's changes must be readable (a job with
+no branch has none); the path must be one of the files the job changes, not
+binary, with no backtick or control character in it; and every line of the
+range must exist in that file at that commit. There can be at most 50
+comments, each with at most 10,000 characters of text and covering at most 200
+lines. If any check fails, the whole request is refused with `409` and an
+error naming the first bad comment by its position (from 1) and place, such as
+`comment 2 (src/a.py:14): line 14 doesn't exist in src/a.py at 1a2b3c4`; no
+file is written, no round starts and nothing changes on GitHub.
+
+Accepted comments go into the same `feedback-<k>.md` as the text, after a note
+that what follows is data. Each gets a section with its place, the commented
+lines from its commit (at most 20 lines of 500 characters shown) and its text,
+both quoted. A comment on the `old` side says so, and one whose commit is no
+longer the current one for its side (the branch moved on in a later round, or
+the base moved) is marked as written on an earlier round, with the commit's
+short SHA.
 
 ## Live events
 

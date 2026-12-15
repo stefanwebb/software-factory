@@ -1362,7 +1362,8 @@ function buildDetail() {
   fill(detail,
     h("div", { class: "detail-head" },
       h("div", { id: "d-title" }), h("div", { id: "d-track" }), h("div", { id: "d-kpis", class: "kpis" }),
-      h("div", { id: "d-leaks" }), h("div", { id: "d-banner" }), h("div", { id: "d-actions", class: "actions" })),
+      h("div", { id: "d-leaks" }), h("div", { id: "d-banner" }), h("div", { id: "d-actions", class: "actions" }),
+      h("div", { id: "d-changes" })),
     h("nav", { class: "tabs" }, tabs.map((t) =>
       h("button", { class: `tab${S.tab === t ? " active" : ""}`, dataset: { tab: t }, onclick: () => setTab(t) },
         { live: "Live", files: "Files", usage: "Usage", activity: "Activity" }[t]))),
@@ -1412,7 +1413,51 @@ function renderDetail(full) {
   renderLeaks(job);
   renderBanner(job);
   renderActions(job);
+  renderChanges(job);
   renderBody(full);
+}
+
+// The files the job's branch changes since its merge-base with the base. Fetched again only when the job moves
+// on (stage, round, a run finishing), not on every note; the open/closed state stays while on the same job.
+const CHANGE_STATUS = { added: "A", modified: "M", deleted: "D", renamed: "R" };
+
+async function renderChanges(job) {
+  const el = $("d-changes");
+  const finished = job.runs.filter((r) => r.status !== "running").length;
+  const key = `${job.id}:${job.stage}:${job.round}:${job.active}:${finished}`;
+  if (el.dataset.key === key) return;
+  const sameJob = el.dataset.job === job.id;
+  el.dataset.key = key;
+  el.dataset.job = job.id;
+  let details = sameJob ? el.querySelector("details.changes") : null;
+  if (!details) {
+    details = h("details", { class: "changes", open: true }, h("summary", {}, "Changed files"), h("div", { class: "changes-body" }));
+    fill(el, details);
+  }
+  const [summary, body] = [details.querySelector("summary"), details.querySelector(".changes-body")];
+  let data;
+  try {
+    data = await api("GET", repoPath(`/jobs/${encodeURIComponent(job.id)}/changes`));
+  } catch (e) {
+    if (S.selected !== job.id || el.dataset.key !== key) return;
+    fill(summary, "Changed files");
+    fill(body, h("p", { class: "fine" }, `The changed files couldn't be loaded: ${e.message}`));
+    return;
+  }
+  if (S.selected !== job.id || el.dataset.key !== key) return;
+  const t = data.totals;
+  fill(summary, "Changed files",
+    data.available && t.files ? h("span", { class: "changes-totals" },
+      `${t.files} ${t.files === 1 ? "file" : "files"} changed, `,
+      h("span", { class: "add" }, `+${t.additions}`), " ", h("span", { class: "del" }, `−${t.deletions}`)) : null);
+  if (!data.available) return fill(body, h("p", { class: "fine" }, data.message));
+  if (!data.files.length) return fill(body, h("p", { class: "fine" }, "The branch doesn't change any files yet."));
+  fill(body, h("ul", { class: "changes-list" }, data.files.map((f) => h("li", {},
+    h("span", { class: `change-status ${f.status}`, title: f.status }, CHANGE_STATUS[f.status] || f.status),
+    h("span", { class: "change-path" }, f.old_path ? `${f.old_path} → ${f.path}` : f.path),
+    f.binary ? h("span", { class: "change-counts" }, "binary")
+      : h("span", { class: "change-counts" }, h("span", { class: "add" }, `+${f.additions}`), " ",
+        h("span", { class: "del" }, `−${f.deletions}`))))));
 }
 
 function renderLeaks(job) {
