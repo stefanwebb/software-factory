@@ -497,6 +497,17 @@ branch, waits for the PR's checks, has the merger agent fix a conflict or a fail
 It is refused, with a notice naming who wrote what and when, while the PR has feedback from you that no
 round has used yet; the next queue read (a page reload, or Auto-refresh's next check) starts a round for it.
 
+Under the buttons, **Changed files** lists what the job's branch changes, the way its pull request does: from
+where the branch left the base to the branch's latest commit, so what a merge of the base brought in isn't
+listed. The line beside the heading gives the totals (`3 files changed, +12 −4`), and each row has a status
+letter (`A` added, `M` modified, `D` deleted, `R` renamed; hover it for the word), the path (`old → new` for a
+rename) and the lines added and removed, or `binary`. Paths are plain text, in a browser and in VS Code alike.
+The list comes from the factory's own copy of the repository, with no fetch, and reloads when the job moves on
+(a new stage or round, a run finishing). Click the heading to fold it away. A muted line takes the list's place
+when there is nothing to show: the branch changes no files yet, the job has no branch yet (before intake accepts
+the issue), the branch is gone (deleted once the job is merged or rejected; the pull request still has the
+changes), or the base branch isn't known locally.
+
 <Tabs>
   <Tab title="Live">
     Every run of the job, agents and waits for the PR's checks (`ci`), with status, model, verdict, tokens

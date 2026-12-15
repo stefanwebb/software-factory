@@ -41,6 +41,7 @@ curl -s http://localhost:8765/api/repos/my-app/jobs/001-add-a-power-operation | 
 | `GET` | `/api/settings` | The machine's settings: `{"settings": {"server": {"host", "port"}, "notify": {"native"}}, "home", "token_saved", "writable", "tailnet"}`. Each setting is `{"value", "default", "flag"}`, where `flag` is the `factory serve --host`/`--port` value overriding it, or `null`. `token_saved` says whether `oauth-token` is in the machine folder (the token is never sent); `writable` whether this request may change settings; `tailnet` whether `factory serve --tailnet` is sharing the page, in which case nothing is `writable` |
 | `GET` | `/api/repos/{repo}/state` | Every job (with `active`, `totals`, `merge_position`, `merge_phase`, `merge_hold` and `merge_waits_for`), the queue, `merge_queue`, `outside`, `base_checks`, config summary, `auto` (Auto-refresh: `{"on", "interval", "issues_interval", "checked_at"}`, where `issues_interval` is the seconds between quick checks for new issues, `0` when they are off or `[watch] issues_interval` is no shorter than `interval`, and `checked_at` is the time of the last successful full check or `null`), total spend |
 | `GET` | `/api/repos/{repo}/jobs/{id}` | One job, plus `files`, the Markdown and log files it wrote |
+| `GET` | `/api/repos/{repo}/jobs/{id}/changes` | The files the job's branch changes since its merge-base with the base, from local git: `{"available", "reason", "message", "base", "head", "files", "totals"}` ([below](#changed-files)) |
 | `GET` | `/api/repos/{repo}/jobs/{id}/files/{path}` | One of those files, as plain text |
 | `GET` | `/api/repos/{repo}/denials` | Every job's refused tool calls, grouped: `{"mode", "patterns": [...]}` (below) |
 | `GET` | `/api/repos/{repo}/requests` | How often each step stopped a job for a person: `{"total", "jobs", "left_out", "steps": [{"step", "label", "requests", "jobs", "causes": [{"cause", "label", "count"}]}]}`, one row per step that can, in pipeline order; `jobs` counts the jobs with a `requests` record and `left_out` the older ones without |
@@ -235,6 +236,33 @@ calls nothing on GitHub and writes nothing:
   reviewer name. Each file counts once in `reviews`: in `passed` or `changes` when its first line is
   `VERDICT: PASS` or `VERDICT: CHANGES`, otherwise (empty, another line, an unknown verdict) in `invalid`.
   Files that can't be read are skipped; with no reviews the list is `[]`.
+
+### Changed files
+
+`GET /api/repos/{repo}/jobs/{id}/changes` lists what the job's branch changes the way its pull request does:
+from the merge-base of the branch and the base (`origin/<base>` as the factory last fetched it) to the branch's
+latest commit, so files that only a merge of the base brought in don't appear. It reads the server's own
+repository with `git diff -M -z` and changes nothing: no fetch, no checkout, no ref written.
+
+```json
+{"available": true, "reason": null, "message": null,
+ "base": {"ref": "origin/main", "sha": "<merge-base>"},
+ "head": {"ref": "factory/012-add-export", "sha": "<branch head>"},
+ "files": [{"path": "src/export.py", "old_path": null, "status": "added", "additions": 40, "deletions": 0, "binary": false},
+           {"path": "docs/new.md", "old_path": "docs/old.md", "status": "renamed", "additions": 2, "deletions": 1, "binary": false},
+           {"path": "logo.png", "old_path": null, "status": "modified", "additions": null, "deletions": null, "binary": true}],
+ "totals": {"files": 3, "additions": 42, "deletions": 1}}
+```
+
+- `status` is `added`, `modified` (a type change counts too), `deleted` or `renamed`; `old_path` is the path
+  before a rename, otherwise `null`. Paths are exactly as git has them, never quoted. Files keep git's order.
+- A binary file has `binary: true` and `null` counts. `totals` adds up the lines of text files only.
+- A branch that changes nothing has `available: true`, `files: []` and zeroed totals.
+- When there is nothing to compare the answer is still `200`, with `available: false`, `base` and `head`
+  `null`, no files, zeroed totals, a one-sentence `message` and a `reason`: `not-started` (the job has no
+  branch yet), `branch-gone` (the job had a branch, which was deleted when it was merged or rejected) or
+  `base-missing` (the base isn't known locally, or shares no history with the branch).
+- An unknown job is `409`, as on the other job routes.
 
 ### Usage
 
