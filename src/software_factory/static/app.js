@@ -744,11 +744,11 @@ function renderStats() {
   const total = jobs.reduce((a, j) => a + j.totals.cost_usd, 0);
   const tok = jobs.reduce((a, j) => a + tokens(j.totals), 0);
   fill($("stats"),
-    h("div", { class: "stat tokens" }, h("b", {}, fmtN(tok)), h("span", {}, "tokens")),
-    h("div", { class: "stat" }, h("b", {}, fmtUSD(total)), h("span", {}, "API-equivalent")),
     st.auto && st.auto.on
       ? autoStat(st.auto)
       : null,
+    h("div", { class: "stat tokens" }, h("b", {}, fmtN(tok)), h("span", {}, "tokens")),
+    h("div", { class: "stat" }, h("b", {}, fmtUSD(total)), h("span", {}, "API-equivalent")),
   );
 }
 
