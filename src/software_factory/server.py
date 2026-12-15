@@ -98,6 +98,11 @@ class Text(BaseModel):
     text: str = ""
 
 
+class Feedback(BaseModel):
+    text: str = ""
+    comments: list[dict[str, Any]] = []  # line comments, checked by Factory._check_comments
+
+
 class FollowUpStatus(BaseModel):
     status: str = ""
 
@@ -455,8 +460,8 @@ def create_app(target: Hub | Factory) -> FastAPI:
         return factory.public(await factory.run_issue(number, by=actor(request)))
 
     @one.post("/jobs/{job_id}/feedback")
-    async def feedback(request: Request, job_id: str, body: Text, factory: Factory = Depends(repository)):
-        return factory.public(await factory.feedback(job_id, body.text, by=actor(request)))
+    async def feedback(request: Request, job_id: str, body: Feedback, factory: Factory = Depends(repository)):
+        return factory.public(await factory.feedback(job_id, body.text, comments=body.comments, by=actor(request)))
 
     @one.post("/jobs/{job_id}/answer")
     async def answer(request: Request, job_id: str, body: Text, factory: Factory = Depends(repository)):

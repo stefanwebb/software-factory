@@ -7,12 +7,15 @@ import json
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
 from conftest import FAKE_BIN, settle, sh
 from software_factory import cli
 from software_factory import config as config_mod
 from software_factory.followups import BEGIN as EXISTING_BEGIN
-from software_factory.github import MARKER
+from software_factory.github import DATA_NOTE, MARKER
+from software_factory.server import create_app
+from software_factory.store import Refused
 
 
 # ---- replay -----------------------------------------------------------------------
@@ -411,6 +414,167 @@ async def test_ui_feedback_round_sets_cutoff(sandbox):
     await settle(f)
     assert job["round"] == 2 and builder_calls(sandbox) == 2
     assert f"comment:{earlier}" not in job.get("pr_feedback_seen", [])
+
+
+# ---- line comments sent with feedback through the API --------------------------------
+
+OLD_APP = "".join(f"old {n}\n" for n in range(1, 6))
+NEW_APP = "".join(f"line {n}\n" for n in range(1, 31))
+
+
+async def commented_job(sandbox, number: int) -> tuple:
+    """An approved job whose branch changes src/app.py (5 lines on main, 30 on the branch)."""
+    (sandbox.repo / "src").mkdir()
+    sandbox.advance_base("src/app.py", OLD_APP)
+    sandbox.scenario(builder=[{"_files": {"src/app.py": NEW_APP}}])
+    sandbox.add_issue(number, "Change the app")
+    f = sandbox.factory()
+    job = await f.run_issue(number)
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+    return f, job
+
+
+def head_of(sandbox, job: dict) -> str:
+    return sh(sandbox.repo, "git", "rev-parse", f"refs/heads/{job['branch']}").strip()
+
+
+def merge_base_of(sandbox, job: dict) -> str:
+    return sh(sandbox.repo, "git", "merge-base", "origin/main", f"refs/heads/{job['branch']}").strip()
+
+
+def comment(commit: str, line: int = 3, text: str = "Say why.", **extra) -> dict:
+    return {"path": "src/app.py", "line": line, "side": "new", "commit": commit, "text": text, **extra}
+
+
+def started_comments(sandbox, job: dict) -> list[str]:
+    return [c["body"] for c in sandbox.gh()["prs"][str(job["pr"])]["comments"] if "started" in c["body"]]
+
+
+async def test_ui_feedback_text_only_is_unchanged(sandbox):
+    sandbox.add_issue(50, "Add a feature file")
+    f = sandbox.factory()
+    job = await f.run_issue(50)
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+    await f.feedback(job["id"], "  Please say hello.\n", comments=[])
+    assert (f.job_dir(job) / "feedback-1.md").read_text() == (
+        "# Feedback 1\n\nFrom @operator while the job was approved.\n\nPlease say hello.\n")
+    await settle(f)
+    assert job["round"] == 2 and builder_calls(sandbox) == 2 and len(started_comments(sandbox, job)) == 1
+
+
+async def test_ui_feedback_line_comments_with_text(sandbox):
+    f, job = await commented_job(sandbox, 51)
+    head = head_of(sandbox, job)
+    await f.feedback(job["id"], "Nearly there.", comments=[
+        comment(head, 3, "Rename this."), comment(head, 10, "And this.\nSecond line.", extra_key="ignored")])
+    feedback = (f.job_dir(job) / "feedback-1.md").read_text()
+    assert feedback.startswith("# Feedback 1\n\nFrom @operator while the job was approved.\n\nNearly there.\n\n"
+                               f"{DATA_NOTE}\n\n### Line comment 1\n\n`src/app.py:3`\n\n> 3: line 3\n\n"
+                               "Comment:\n\n> Rename this.\n\n### Line comment 2\n\n`src/app.py:10`\n\n")
+    assert "> 10: line 10\n\nComment:\n\n> And this.\n> Second line.\n" in feedback
+    assert "old side" not in feedback and "earlier round" not in feedback
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+    assert job["round"] == 2 and builder_calls(sandbox) == 2
+    assert len(started_comments(sandbox, job)) == 1
+
+
+async def test_ui_feedback_line_comments_alone_old_side_and_range(sandbox):
+    f, job = await commented_job(sandbox, 52)
+    head, base = head_of(sandbox, job), merge_base_of(sandbox, job)
+    await f.feedback(job["id"], "", comments=[
+        comment(base, 2, "Why was this removed?", side="old"),
+        comment(head, 4, "This block.", end_line=7),
+        comment(head, 1, "All of it.", end_line=25)])
+    feedback = (f.job_dir(job) / "feedback-1.md").read_text()
+    assert feedback.startswith(f"# Feedback 1\n\nFrom @operator while the job was approved.\n\n{DATA_NOTE}\n\n")
+    assert ("### Line comment 1\n\n`src/app.py:2`\n\nOn the old side of the diff (the file before the job's "
+            "changes).\n\n> 2: old 2\n\nComment:\n\n> Why was this removed?\n") in feedback
+    assert "`src/app.py:4-7`\n\n> 4: line 4\n> 5: line 5\n> 6: line 6\n> 7: line 7\n\nComment:" in feedback
+    assert "> 20: line 20\n> … (5 more lines)\n\nComment:\n\n> All of it." in feedback and "> 21:" not in feedback
+    assert feedback.count("On the old side") == 1 and "earlier round" not in feedback
+    await settle(f)
+    assert job["round"] == 2 and len(started_comments(sandbox, job)) == 1
+
+
+async def test_ui_feedback_line_comment_on_earlier_commit(sandbox):
+    f, job = await commented_job(sandbox, 53)
+    first = head_of(sandbox, job)
+    await f.feedback(job["id"], "Another round, please.")
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+    assert head_of(sandbox, job) != first
+    await f.feedback(job["id"], "", comments=[comment(first, 5, "Still wrong."), comment(head_of(sandbox, job))])
+    feedback = (f.job_dir(job) / "feedback-2.md").read_text()
+    assert feedback.count("Written on an earlier round") == 1
+    assert (f"`src/app.py:5`\n\nWritten on an earlier round, at commit `{first[:7]}`; the branch has moved since."
+            "\n\n> 5: line 5") in feedback
+    await settle(f)
+    assert job["round"] == 3
+
+
+REFUSALS = {
+    "unchanged path": (lambda head: comment(head, path="README.md"), "comment 1 (README.md:3): "),
+    "missing commit": (lambda head: comment("0" * 40), "comment 1 (src/app.py:3): commit 0000000 isn't"),
+    "malformed commit": (lambda head: comment(head[:7]), "comment 1 (src/app.py:3): `commit` must be"),
+    "line past the end": (lambda head: comment(head, 31), "comment 1 (src/app.py:31): line 31 doesn't exist"),
+    "range past the end": (lambda head: comment(head, 29, end_line=33),
+                           "comment 1 (src/app.py:29-33): line 31 doesn't exist in src/app.py at"),
+    "empty text": (lambda head: comment(head, text=" \n "), "comment 1 (src/app.py:3): the comment's text is empty"),
+    "end before line": (lambda head: comment(head, end_line=2), "comment 1 (src/app.py:3-2): `end_line`"),
+    "range over 200": (lambda head: comment(head, 1, end_line=201), "comment 1 (src/app.py:1-201): the range covers"),
+    "text over 10000": (lambda head: comment(head, text="x" * 10_001), "comment 1 (src/app.py:3): the comment's text"),
+    "boolean line": (lambda head: comment(head, True), "comment 1: `line` must be"),
+    "backtick in path":(lambda head: comment(head, path="src/a`b.py"), "comment 1 (src/a`b.py:3): the path"),
+}
+
+
+@pytest.mark.parametrize("case", [*REFUSALS, "second of two", "51 comments"])
+async def test_ui_feedback_bad_line_comments_are_refused(sandbox, case):
+    f, job = await commented_job(sandbox, 54)
+    head = head_of(sandbox, job)
+    if case == "second of two":
+        comments, message = [comment(head), comment(head, 14, path="src/b.py")], "comment 2 (src/b.py:14): "
+    elif case == "51 comments":
+        comments, message = [comment(head)] * 51, "too many line comments: 51, at most 50"
+    else:
+        make, message = REFUSALS[case]
+        comments = [make(head)]
+    gh = sandbox.gh()
+    before = (job["round"], job["stage"], gh["log"], gh["prs"][str(job["pr"])]["comments"])
+    with pytest.raises(Refused) as refused:
+        await f.feedback(job["id"], "With text too.", comments=comments)
+    assert str(refused.value).startswith(message), str(refused.value)
+    gh = sandbox.gh()
+    assert (job["round"], job["stage"], gh["log"], gh["prs"][str(job["pr"])]["comments"]) == before
+    assert not list(f.job_dir(job).glob("feedback-*.md")) and not f.tasks
+
+
+async def test_ui_feedback_empty_comments_and_blank_text_are_refused(sandbox):
+    f, job = await commented_job(sandbox, 55)
+    with pytest.raises(Refused, match="the feedback is empty"):
+        await f.feedback(job["id"], "  \n", comments=[])
+    assert job["round"] == 1 and not list(f.job_dir(job).glob("feedback-*.md"))
+
+
+async def test_ui_feedback_line_comments_over_http(sandbox):
+    f, job = await commented_job(sandbox, 56)
+    head = head_of(sandbox, job)
+    g = sandbox.factory()
+    url = f"/api/repos/repo/jobs/{job['id']}/feedback"
+    with TestClient(create_app(g), base_url="http://localhost:8765") as client:
+        res = client.post(url, json={"comments": [comment(head, 40)]})
+        assert res.status_code == 409 and res.json()["error"].startswith("comment 1 (src/app.py:40): line 40")
+        res = client.post(url, json={"comments": [], "text": " "})
+        assert res.status_code == 409 and res.json() == {"error": "the feedback is empty"}
+        res = client.post(url, json={"comments": [comment(head, 2, "Over HTTP.")]})
+        assert res.status_code == 200, res.text
+        assert res.json()["id"] == job["id"] and res.json()["round"] == 2
+        await settle(g)
+    feedback = (g.job_dir(job) / "feedback-1.md").read_text()
+    assert "`src/app.py:2`\n\n> 2: line 2\n\nComment:\n\n> Over HTTP.\n" in feedback
 
 
 @pytest.mark.extended
