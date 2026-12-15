@@ -28,6 +28,40 @@
         "title": "Open Board in Browser",
         "category": "Factory",
         "icon": "$(link-external)"
+      },
+      {
+        "command": "softwareFactory.comments.create",
+        "title": "Comment",
+        "category": "Factory",
+        "enablement": "!commentIsEmpty"
+      },
+      {
+        "command": "softwareFactory.comments.reply",
+        "title": "Reply",
+        "category": "Factory",
+        "enablement": "!commentIsEmpty"
+      },
+      {
+        "command": "softwareFactory.comments.edit",
+        "title": "Edit",
+        "category": "Factory",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "softwareFactory.comments.delete",
+        "title": "Delete",
+        "category": "Factory",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "softwareFactory.comments.save",
+        "title": "Save",
+        "category": "Factory"
+      },
+      {
+        "command": "softwareFactory.comments.cancel",
+        "title": "Cancel",
+        "category": "Factory"
       }
     ],
     "menus": {
@@ -36,6 +70,50 @@
           "command": "softwareFactory.openInBrowser",
           "group": "navigation",
           "when": "activeWebviewPanelId == 'softwareFactory.board'"
+        }
+      ],
+      "commandPalette": [
+        { "command": "softwareFactory.comments.create", "when": "false" },
+        { "command": "softwareFactory.comments.reply", "when": "false" },
+        { "command": "softwareFactory.comments.edit", "when": "false" },
+        { "command": "softwareFactory.comments.delete", "when": "false" },
+        { "command": "softwareFactory.comments.save", "when": "false" },
+        { "command": "softwareFactory.comments.cancel", "when": "false" }
+      ],
+      "comments/commentThread/context": [
+        {
+          "command": "softwareFactory.comments.create",
+          "group": "inline",
+          "when": "commentController == softwareFactory.comments && commentThreadIsEmpty"
+        },
+        {
+          "command": "softwareFactory.comments.reply",
+          "group": "inline",
+          "when": "commentController == softwareFactory.comments && !commentThreadIsEmpty"
+        }
+      ],
+      "comments/comment/title": [
+        {
+          "command": "softwareFactory.comments.edit",
+          "group": "inline@1",
+          "when": "commentController == softwareFactory.comments && comment == unsent"
+        },
+        {
+          "command": "softwareFactory.comments.delete",
+          "group": "inline@2",
+          "when": "commentController == softwareFactory.comments && comment == unsent"
+        }
+      ],
+      "comments/comment/context": [
+        {
+          "command": "softwareFactory.comments.cancel",
+          "group": "inline@1",
+          "when": "commentController == softwareFactory.comments && comment == unsent"
+        },
+        {
+          "command": "softwareFactory.comments.save",
+          "group": "inline@2",
+          "when": "commentController == softwareFactory.comments && comment == unsent"
         }
       ]
     },

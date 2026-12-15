@@ -63,9 +63,13 @@ function createRegistry(keep = KEEP_REVIEWS) {
   };
 }
 
-// One side of a diff: `path` at commit `sha` in the repository `repo`.
-function sideUri(repo, sha, path) {
-  return { scheme: SCHEME, path: "/" + path, query: new URLSearchParams({ repo, sha }).toString() };
+// One side of a diff: `path` at commit `sha` in the repository `repo`, the base ("old") or head ("new") side of the
+// job `job`'s diff. Only repo, sha and path decide what is served; job and side say what a line comment belongs to.
+function sideUri(repo, sha, path, job, side) {
+  const query = new URLSearchParams({ repo, sha });
+  if (job !== undefined) query.set("job", job);
+  if (side !== undefined) query.set("side", side);
+  return { scheme: SCHEME, path: "/" + path, query: query.toString() };
 }
 
 // The missing side of an added or deleted file.
@@ -73,7 +77,8 @@ function emptyUri() {
   return { scheme: SCHEME, path: "/", query: "empty=1" };
 }
 
-// { empty: true }, { empty: false, repo, sha, path }, or null for a URI these functions didn't build.
+// { empty: true }, { empty: false, repo, sha, path, job, side } (job and side null when missing), or null for a URI
+// these functions didn't build.
 function parseUri(uri) {
   if (!uri || uri.scheme !== SCHEME || typeof uri.path !== "string" || typeof uri.query !== "string") return null;
   const query = new URLSearchParams(uri.query);
@@ -81,15 +86,16 @@ function parseUri(uri) {
   const repo = query.get("repo");
   const sha = query.get("sha");
   if (repo === null || sha === null || !uri.path.startsWith("/")) return null;
-  return { empty: false, repo, sha, path: uri.path.slice(1) };
+  return { empty: false, repo, sha, path: uri.path.slice(1), job: query.get("job"), side: query.get("side") };
 }
 
 // Each text file's { resource, left, right }: the base side at its old path, the head side at its path, an empty side
-// for an added or deleted file; resource is the right side, or the left one for a deleted file.
-function diffEntries(repo, base, head, files) {
+// for an added or deleted file; resource is the right side, or the left one for a deleted file. Each side also names
+// the job and which side of its diff it is.
+function diffEntries(repo, base, head, files, job) {
   return files.map((f) => {
-    const left = f.status === "added" ? emptyUri() : sideUri(repo, base, f.old_path ?? f.path);
-    const right = f.status === "deleted" ? emptyUri() : sideUri(repo, head, f.path);
+    const left = f.status === "added" ? emptyUri() : sideUri(repo, base, f.old_path ?? f.path, job, "old");
+    const right = f.status === "deleted" ? emptyUri() : sideUri(repo, head, f.path, job, "new");
     return { resource: f.status === "deleted" ? left : right, left, right };
   });
 }
