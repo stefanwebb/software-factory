@@ -384,6 +384,8 @@ def test_sandbox_python_setting_that_doesnt_qualify_is_a_config_error(sandbox, t
          "home folder"),
         (_fake_python(opt / "old" / "bin" / "python3", opt / "old", "3.7"),
          "it is Python 3.7, and browser run needs 3.8 or later"),
+        (_fake_python(opt / "relative" / "bin" / "python3", Path("relative/prefix")),
+         "asking it for its version failed: it reported a base prefix that isn't an absolute path: 'relative/prefix'"),
         (opt / "nowhere" / "python3", "it wasn't found (not a file, and not a name on PATH)"),
         (stand_in(opt / "broken" / "bin" / "python3", "echo first >&2; echo it broke >&2; exit 1"),
          "asking it for its version failed: it broke"),
