@@ -1056,6 +1056,31 @@ def test_app_js_board_has_a_merging_column():
     assert "repeat(5, minmax(250px, 1fr)) auto" in css[start:css.index("}", start)]
 
 
+def test_job_card_footer_has_two_lines():
+    from importlib import resources
+    static = resources.files("software_factory").joinpath("static")
+    js = static.joinpath("app.js").read_text()
+    css = static.joinpath("app.css").read_text()
+    start = js.index("function jobCard(")
+    card = js[start:js.index("\n}\n", start)]
+    assert 'class: "meta"' not in card
+    foot, badges = card.index('class: "card-foot"'), card.index('class: "card-badges"')
+    line1 = card[foot:badges]
+    assert "fmtUSD(" in line1 and "since(" in line1
+    assert "verdictPill(" not in line1 and "risk`" not in line1
+    assert "verdictPill(" in card[:foot] and "risk`" in card[:foot]
+    assert card.index("badges.length ?") < badges
+    assert "round ${job.round} of ${job.round_limit}" in card
+    start = css.index("\n.card .card-foot {")
+    assert "flex-wrap: nowrap" in css[start:css.index("}", start)]
+    assert "container-type: inline-size" in css[start:css.index("}", start)]
+    start = css.index("\n.card .card-badges {")
+    assert "flex-wrap: wrap" in css[start:css.index("}", start)]
+    assert "@container (max-width: 190px)" in css
+    start = css.index(".card .meta {")
+    assert "flex-wrap: wrap" in css[start:css.index("}", start)]
+
+
 def test_top_bar_wraps_on_narrow_screens():
     from importlib import resources
     css = resources.files("software_factory").joinpath("static").joinpath("app.css").read_text()
