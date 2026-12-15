@@ -472,7 +472,11 @@ result is compared with git's own merge of the pre-merger head and the base
 (`git merge-tree`), so what the base brings in cleanly doesn't count and any
 conflict resolution does. If a changed file matches `escalate_paths`, the
 merger's commits are pushed and the job goes back to `needs-human` from the
-merge step, where only Feedback or Reject remain.
+merge step, where only Feedback or Reject remain. Just before merging, the
+merge step also checks that the head it merges still contains the approved
+commit (is it, or descends from it). If the branch was rewritten or replaced
+after the approval, it doesn't merge: the job goes back to `needs-human`
+(`approved-commit-gone`), again with only Feedback or Reject.
 
 **Restarts and failures.** Jobs in a running stage when the server stops are
 marked interrupted. If the server died without ending what a run left running,
