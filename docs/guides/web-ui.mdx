@@ -123,8 +123,9 @@ Back button all return there. The logo always goes to the board.
   the failures from the read before in a muted pill: `main: CI / tests failed · stale`. It links to the first failed
   check, and its tooltip lists them all. It updates by itself, stays in a narrow window, and goes away once nothing
   on the base fails. While it shows, merges wait for the base and PRs may fail because of it, not their own changes.
-- **Stats**: total tokens and API-equivalent spend. While **Auto-refresh** is on, a further stat shows the interval
-  and the local time of the last successful queue check (`every 60s · checked 14:02:31`, or `waiting for first check`).
+- **Stats**: while **Auto-refresh** is on, the first stat shows the interval and the local time of the last
+  successful queue check (`every 60s · checked 14:02:31`, or `waiting for first check`); then total tokens and
+  API-equivalent spend.
   With quick checks for new issues on ([`[watch] issues_interval`](/reference/configuration#watch)), it shows both
   intervals: `issues every 7s · full check every 60s`. The time is still the last full check's.
   When little of GitHub's hourly API limit is left it adds `GitHub limit low` and checks are rarer; when the limit is

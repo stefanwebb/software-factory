@@ -1360,6 +1360,36 @@ def test_app_js_auto_stat():
     assert out[3].startswith("GitHub limit used up | checks resume ")
 
 
+def test_app_js_render_stats_order():
+    import shutil
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    base = {"on": True, "interval": 60, "issues_interval": 0, "checked_at": None, "slow": False, "paused_until": None}
+    autos = [base, {**base, "issues_interval": 7, "checked_at": "2026-01-01T00:00:00Z"},
+             {**base, "interval": 300, "slow": True}, {**base, "paused_until": 4102444800}, {**base, "on": False}]
+    states = [{"auto": a} for a in autos] + [{}, None]
+    script = ("const h = (tag, attrs, ...children) => ({tag, cls: attrs.class,"
+              " text: children.map((c) => typeof c === 'object' ? c.text : c).join(' | ')});"
+              "let kids = null; const fill = (el, ...k) => { kids = k.filter((c) => c != null); };"
+              "const $ = (id) => id; const renderAuto = () => {}; const renderBaseChecks = () => {};"
+              "const tokens = (t) => t.tokens; const fmtN = (n) => String(n); const fmtUSD = (n) => `$${n}`;"
+              "let S = {jobs: {a: {totals: {cost_usd: 1.5, tokens: 1200}}}, state: null};"
+              + _app_js_declarations("autoStat", "renderStats")
+              + f"console.log(JSON.stringify({json.dumps(states)}.map((st) => {{ S.state = st; renderStats(); return kids; }})));")
+    out = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    expected = ["every 60s | waiting for first check", "issues every 7s · full check every 60s | checked ",
+                "every 300s | GitHub limit low · waiting for first check", "GitHub limit used up | checks resume "]
+    for kids, text in zip(out[:4], expected):
+        assert len(kids) == 3
+        assert kids[0]["cls"] == "stat" and kids[0]["text"].startswith(text)
+        assert kids[1] == {"tag": "div", "cls": "stat tokens", "text": "1200 | tokens"}
+        assert kids[2] == {"tag": "div", "cls": "stat", "text": "$1.5 | API-equivalent"}
+    for kids in out[4:6]:  # Auto-refresh off or missing: nothing takes its place
+        assert [k["cls"] for k in kids] == ["stat tokens", "stat"] and kids[1]["text"].endswith("API-equivalent")
+    assert out[6] == []
+
+
 def test_app_js_base_pill():
     import shutil
     node = shutil.which("node")
@@ -1554,7 +1584,7 @@ def test_top_bar_has_no_slots_or_waiting_stats():
     for gone in ("in use", "on you", "holdsSlot", '"waiting"'):
         assert gone not in stats
     assert '"tokens"' in stats and '"API-equivalent"' in stats and "st.auto && st.auto.on" in stats
-    assert stats.index('"tokens"') < stats.index('"API-equivalent"')
+    assert stats.index("autoStat(st.auto)") < stats.index('"tokens"') < stats.index('"API-equivalent"')
     css = static.joinpath("app.css").read_text()
     assert ".stat.attention" not in css and ".stat .long" not in css
     assert not re.search(r"\.stats? [^{]*:(nth-|first-child|last-child)", css)
