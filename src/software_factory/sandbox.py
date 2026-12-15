@@ -288,6 +288,8 @@ class Sandbox:
         self.config = config
         s = config.data.get("sandbox", {})
         self.enabled = bool(s.get("enabled", False))
+        # Linux's srt runs bwrap with --unshare-pid --die-with-parent: what a sandboxed run leaves is killed with it.
+        self.pid_namespace = sys.platform.startswith("linux")
         self.binary = os.environ.get("FACTORY_SRT") or s.get("binary", "srt")
         self.token_file = Path(s.get("token_file", "~/.software-factory/oauth-token")).expanduser()
         self.domains = list(s.get("allowed_domains", []))
