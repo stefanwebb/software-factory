@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import os
 import re
+import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -468,6 +472,142 @@ def test_serve_tailnet_with_a_running_server(sandbox, monkeypatch, capsys, tails
 
 def test_nothing_answers_as_a_factory_on_a_closed_port():
     assert cli.running_server(1) is None
+
+
+# ---- the server lock ----------------------------------------------------------------
+
+HOLDER = """
+import json, subprocess, sys, time
+from software_factory import machine
+fd = machine.lock_server()
+assert fd is not None
+machine.write_server(fd, json.loads(sys.argv[1]))
+if sys.argv[2] == "child":
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], close_fds=False)
+    print(child.pid, flush=True)
+print("locked", flush=True)
+time.sleep(60)
+"""
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@contextlib.contextmanager
+def hold_lock(info: dict, child: bool = False):
+    """Another process holding the machine's server lock, as a running server would; yields it and its
+    child's pid (with `child`, one it started with close_fds=False)."""
+    proc = subprocess.Popen([sys.executable, "-c", HOLDER, json.dumps(info), "child" if child else ""],
+                            stdout=subprocess.PIPE, text=True)
+    kid = None
+    try:
+        line = proc.stdout.readline().strip()
+        if child:
+            kid = int(line)
+            line = proc.stdout.readline().strip()
+        assert line == "locked"
+        yield proc, kid
+    finally:
+        proc.kill()
+        proc.wait()
+        if kid:
+            try:
+                os.kill(kid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        proc.stdout.close()
+
+
+def running_job(sandbox) -> tuple[Path, bytes]:
+    """A listed repository with a job in build: a second server that loaded it would mark it interrupted."""
+    machine.add(sandbox.repo)
+    store = sandbox.factory().store
+    job = store.create({"number": 7, "title": "Running", "url": "u"})
+    job["stage"] = "build"
+    store.save(job)
+    path = store.dir(job["id"]) / "job.json"
+    return path, path.read_bytes()
+
+
+def test_serve_hands_over_to_the_lock_holder_on_another_port(sandbox, fakes, monkeypatch, capsys):
+    path, before = running_job(sandbox)
+    started = []
+    monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: started.append(app))
+    p, q = 8797, 8799
+    monkeypatch.setattr(cli, "running_server", lambda port: {"app": "software-factory"} if port == p else None)
+    asked = []
+    monkeypatch.setattr(cli, "_local", lambda port, path, post=False: asked.append((port, path, post)) or {})
+    with hold_lock({"pid": 1, "host": "127.0.0.1", "port": p, "url": f"http://localhost:{p}/"}):
+        assert cli.main(["serve", "--port", str(q)]) == 0
+    out = capsys.readouterr().out
+    assert "already running" in out and f"http://localhost:{p}/" in out and f":{q}/" not in out
+    assert asked == [(p, "/api/repos/sync", True)] and started == []
+    assert path.read_bytes() == before and json.loads(before).get("error") is None
+
+
+def test_serve_gives_up_when_the_lock_holder_never_answers(sandbox, fakes, monkeypatch, capsys):
+    path, before = running_job(sandbox)
+    started = []
+    monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: started.append(app))
+    monkeypatch.setattr(cli, "SERVE_WAIT", 0.3)
+    monkeypatch.setattr(cli, "SERVE_POLL", 0.05)
+    port = free_port()
+    with hold_lock({"pid": 1, "host": "127.0.0.1", "port": port, "url": f"http://localhost:{port}/"}):
+        assert cli.main(["serve", "--port", "8799"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out.count("Another factory server is starting on this machine; waiting for it to answer") == 1
+    assert captured.err.splitlines() == [
+        f"factory: the factory server holding {machine.lock_path()} didn't answer on port {port}"]
+    assert started == [] and path.read_bytes() == before
+
+
+def test_a_killed_servers_lock_doesnt_block_the_next(sandbox, fakes, monkeypatch, capsys):
+    started = []
+    monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: started.append(app))
+    with hold_lock({"pid": 1, "host": "127.0.0.1", "port": 8797, "url": "http://localhost:8797/"}) as (proc, _):
+        proc.send_signal(signal.SIGKILL)
+        proc.wait()
+        assert cli.main(["serve", "--port", str(free_port())]) == 0
+    assert len(started) == 1 and "already running" not in capsys.readouterr().out
+
+
+def test_serve_refuses_a_port_another_program_holds(sandbox, fakes, monkeypatch, capsys):
+    path, before = running_job(sandbox)
+    started = []
+    monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: started.append(app))
+    monkeypatch.setattr(cli, "running_server", lambda port: None)  # it isn't a factory; don't wait for its answer
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        port = other.getsockname()[1]
+        assert cli.main(["serve", "--port", str(port)]) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        f"factory: 127.0.0.1:{port} is already in use by another program; stop it or choose another --port"]
+    assert started == [] and path.read_bytes() == before
+    fd = machine.lock_server()
+    assert fd is not None
+    machine.unlock_server(fd)
+
+
+def test_the_lock_file_says_where_the_server_is(sandbox, fakes, monkeypatch):
+    seen = []
+    monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: seen.append(machine.read_server()))
+    port = free_port()
+    assert cli.main(["serve", "--port", str(port)]) == 0
+    assert seen == [{"pid": os.getpid(), "host": "127.0.0.1", "port": port, "url": f"http://localhost:{port}/"}]
+
+
+def test_children_dont_keep_the_servers_lock():
+    with hold_lock({"pid": 1, "port": 8797}, child=True) as (proc, kid):
+        proc.kill()
+        proc.wait()
+        os.kill(kid, 0)  # the child still runs
+        fd = machine.lock_server()
+        assert fd is not None
+        machine.unlock_server(fd)
 
 
 # ---- the hub ------------------------------------------------------------------------
