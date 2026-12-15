@@ -70,6 +70,9 @@ class RecordingGitHub(GitHub):
     async def label_issue(self, number: int, add: list[str] = (), remove: list[str] = ()) -> None:
         record(self.skipped, "label_issue", number=number, add=list(add), remove=list(remove))
 
+    async def close_issue(self, number: int, reason: str = "not planned") -> None:
+        record(self.skipped, "close_issue", number=number, reason=reason)
+
     async def create_label(self, name: str, color: str, description: str) -> None:
         record(self.skipped, "create_label", name=name, color=color, description=description)
 

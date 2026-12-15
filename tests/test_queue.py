@@ -210,9 +210,8 @@ async def test_auto_refresh_marks_a_pr_merged_on_github(sandbox):
     await ticks.wait()
     assert job["stage"] == "approved"
 
-    state = sandbox.gh()
-    state["prs"][str(job["pr"])]["state"] = "MERGED"
-    sandbox.gh_state.write_text(json.dumps(state))
+    with sandbox.change_gh() as state:
+        state["prs"][str(job["pr"])]["state"] = "MERGED"
     await ticks.next()
     await settle(f)
     assert job["stage"] == "merged"
@@ -396,9 +395,8 @@ async def test_quick_check_leaves_merged_prs_and_needs_info_to_the_full_check(sa
     ticks = Ticks(f)
     f.set_auto(True)
     await ticks.wait()
-    state = sandbox.gh()
-    state["prs"][str(merged["pr"])]["state"] = "MERGED"
-    sandbox.gh_state.write_text(json.dumps(state))
+    with sandbox.change_gh() as state:
+        state["prs"][str(merged["pr"])]["state"] = "MERGED"
     sandbox.comment_as(8, "alice", "Because.")
     await ticks.next()
     await settle(f)
@@ -562,9 +560,8 @@ async def test_dependency_waits_for_merge(sandbox):
     assert blockers(f, 40) == [{"issue": 41, "kind": "approved",
                                 "reason": f"#41 is approved and waiting for you to merge PR #{dep['pr']}"}]
 
-    state = sandbox.gh()
-    state["prs"][str(dep["pr"])]["state"] = "MERGED"
-    sandbox.gh_state.write_text(json.dumps(state))
+    with sandbox.change_gh() as state:
+        state["prs"][str(dep["pr"])]["state"] = "MERGED"
     await f.watch_tick()
     await settle(f)
     assert dep["stage"] == "merged"  # a PR merged on GitHub is noticed at the next refresh
@@ -788,9 +785,8 @@ async def test_queue_order_dependency_still_waits(sandbox):
     assert f.queue_order == [40]  # 41 left the queue when it got a job
 
     dep = f.store.by_issue(41)
-    state = sandbox.gh()
-    state["prs"][str(dep["pr"])]["state"] = "MERGED"
-    sandbox.gh_state.write_text(json.dumps(state))
+    with sandbox.change_gh() as state:
+        state["prs"][str(dep["pr"])]["state"] = "MERGED"
     await f.watch_tick()
     await settle(f)
     job = f.store.by_issue(40)
