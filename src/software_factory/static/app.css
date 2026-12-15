@@ -443,8 +443,29 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
 .strip-nodes { display: grid; grid-template-columns: repeat(auto-fill, 230px); gap: 10px; }
 
 /* ---- pipeline: boxes placed by pipelineLayout() in pipeline.js, edges on an SVG on top ---- */
-.pipeline { overflow: auto; padding: 16px calc(20px + var(--safe-r)) calc(20px + var(--safe-b)) calc(20px + var(--safe-l)); }
-.pipeline-canvas { position: relative; flex: none; background: var(--tray); border-radius: 14px; }
+.pipeline { position: relative; overflow: auto; padding: 16px calc(20px + var(--safe-r)) calc(20px + var(--safe-b)) calc(20px + var(--safe-l)); }
+/* zoom: the canvas is scaled from its top-left inside a stage sized to the scaled canvas, so the scroll area matches */
+.pipeline-stage { position: relative; overflow: hidden; cursor: grab; }
+.pipeline-canvas { position: relative; flex: none; background: var(--tray); border-radius: 14px; transform-origin: 0 0; }
+.pipeline.panning, .pipeline.panning * { cursor: grabbing; user-select: none; }
+.pipeline-zoom {
+  position: fixed;
+  right: calc(24px + var(--safe-r));
+  bottom: calc(24px + var(--safe-b));
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.pipeline-zoom button { min-width: 30px; height: 30px; padding: 0 6px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; font-size: 16px; cursor: pointer; }
+.pipeline-zoom button.pct { min-width: 52px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.pipeline-zoom button:hover:not(:disabled) { background: var(--panel-2); }
+.pipeline-zoom button:disabled { opacity: .4; cursor: default; }
 .pipeline-canvas svg { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
 .pgroup { position: absolute; border: 1px dashed var(--border); border-radius: 12px; background: var(--panel-2); }
 .pgroup-title { padding: 5px 10px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
@@ -461,6 +482,7 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
   border-left: 4px solid var(--tone);
   border-radius: var(--radius);
   box-shadow: var(--shadow);
+  cursor: default;
 }
 .pnode.start { --tone: var(--accent); }
 .pnode.wait { --tone: var(--warn); }
