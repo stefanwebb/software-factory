@@ -550,7 +550,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             if status.python:
                 print(f"note  `browser run` uses Python {status.python}")
         if sandbox.python_setting:
-            python = sandbox._run_python()
+            python = sandbox.run_python()
             check("[sandbox] python", bool(python.executable), str(python.executable or python.problem))
     else:
         print("note  [sandbox] is off: agents run with your full privileges")

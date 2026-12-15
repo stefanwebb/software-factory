@@ -446,6 +446,19 @@ def test_sandbox_python_is_queried_once(sandbox, tmp_path, monkeypatch):
     assert counter.read_text() == "x\ny\n"
 
 
+def test_sandbox_python_is_public_and_cached(sandbox, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    counter = tmp_path / "queries"
+    py = _fake_python(tmp_path / "opt" / "py" / "bin" / "python3", tmp_path / "opt" / "py",
+                      before=f"echo x >> '{counter}'\n")
+    base = sandbox.factory().config.data["sandbox"]
+    box = sandbox.factory(sandbox={**base, "python": str(py)}).sandbox
+    assert box.run_python().executable == py.resolve()
+    assert not box.run_python().problem
+    assert counter.read_text() == "x\n"
+    assert [name for name in dir(box) if name.endswith("run_python")] == ["run_python"]  # no private alias
+
+
 def test_find_browser_prefers_the_setting_then_playwrights_newest_shell(tmp_path, monkeypatch):
     from software_factory import sandbox as sandbox_mod
     monkeypatch.setattr(sandbox_mod, "PLAYWRIGHT_CACHES", (str(tmp_path / "cache"),))

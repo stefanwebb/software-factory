@@ -319,7 +319,7 @@ class Sandbox:
         status = self.browser_status()
         return status.binary if status and status.state != "missing" else None
 
-    def _run_python(self) -> RunPython:
+    def run_python(self) -> RunPython:
         """The Python `browser run` uses: `[sandbox] python` when it is set (asked once), else the factory's own."""
         if setting := self.python_setting:
             if setting not in self._queried:
@@ -337,7 +337,7 @@ class Sandbox:
         browser = find_browser(self.browser_setting)
         if not browser:
             return BrowserStatus("missing", self.loopback, reason=MISSING_REASON, remedy=MISSING_REMEDY)
-        python = self._run_python()
+        python = self.run_python()
         if not python.executable:
             return BrowserStatus("limited", self.loopback, binary=browser, reason=python.problem,
                                  remedy=LIMITED_REMEDY)
@@ -375,7 +375,7 @@ class Sandbox:
         if not self.credentials():
             out.append(f"sandboxed agents have no Claude login: run `claude setup-token` in a terminal, then "
                        f"`factory token` to save it to {self.token_file} (or set {TOKEN_VAR})")
-        if self.python_setting and (problem := self._run_python().problem):
+        if self.python_setting and (problem := self.run_python().problem):
             out.append(f"[sandbox] python = {self.python_setting!r} can't be used for `browser run`: {problem}")
         return out
 
@@ -461,7 +461,7 @@ class Sandbox:
         reads = [*self._binary_dirs(claude), *([mcp_config] if mcp_config else [])]
         if browser := self.browser(role):
             # `browser run` needs a Python inside the sandbox: [sandbox] python, or the factory's own.
-            python = self._run_python()
+            python = self.run_python()
             reads += [browser.parent, *(python.folders if python.executable else [])]
             script = self.browser_command(job_dir)
             script.parent.mkdir(parents=True, exist_ok=True)
