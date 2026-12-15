@@ -308,7 +308,9 @@ equal the sum of the jobs' `totals` in `/state`. Like the denials, this reads
 | `POST` | `/api/repos/{repo}/jobs/{id}/merge` | `{}` | `approved`: send the job to the merge step (its turn in the merge queue, the base merged in, the PR's checks, then the merge). Refused while the PR has feedback from you that no round has used |
 | `POST` | `/api/repos/{repo}/jobs/{id}/reject` | `{"text": "…"}` | Waiting stages: reject with a reason |
 | `POST` | `/api/repos/{repo}/jobs/{id}/cancel` | `{}` | Stop a running job |
-| `POST` | `/api/repos/{repo}/jobs/{id}/resume` | `{}` | Continue a cancelled, failed or interrupted job. `on-hold`: send the job back to intake now, without waiting for what it depends on |
+| `POST` | `/api/repos/{repo}/jobs/{id}/pause` | `{}` | Pause a job in `intake`, `spec`, `build`, `review` or `approve` once its current step ends: it then waits in `paused`. 409 when it isn't running a step, is `merging` or is already pausing |
+| `POST` | `/api/repos/{repo}/jobs/{id}/unpause` | `{}` | Withdraw a pending pause request. 409 when there is none |
+| `POST` | `/api/repos/{repo}/jobs/{id}/resume` | `{}` | Continue a cancelled, paused, failed or interrupted job. `on-hold`: send the job back to intake now, without waiting for what it depends on |
 | `POST` | `/api/repos/{repo}/jobs/{id}/follow-ups/{fid}` | `{"status": "open" \| "dismissed"}` | Any stage: dismiss or restore a suggested follow-up and rewrite `follow-ups.md`. Nothing goes to GitHub. `filed` is refused (use the `/file` route), and so is any change to a follow-up that was filed as an issue |
 | `POST` | `/api/repos/{repo}/jobs/{id}/follow-ups/{fid}/file` | `{}` | Any stage: create a GitHub issue from an open follow-up, labelled for the queue. The new issue appears last in the queue at once (an `issues` event), with no check and no further GitHub read. While Auto-refresh is on, the queue's issues then start while slots are free, so the new one starts if a slot is still free; jobs that stopped with an error aren't restarted. Refused when the follow-up isn't open or was already filed, when the factory's GitHub account can't be read, or when GitHub refuses the issue |
 

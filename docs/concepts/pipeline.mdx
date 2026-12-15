@@ -63,6 +63,10 @@ A few more moves aren't drawn, to keep the diagram readable:
 - **Cancel.** Any running stage can be cancelled. The job parks in
   `cancelled` and remembers its stage. **Resume** moves it back there, and
   **Reject** ends it.
+- **Pause.** A job in `intake`, `spec`, `build`, `review` or `approve` can be
+  paused: its step finishes, then the job parks in `paused` before the stage
+  it would have started next. **Resume** moves it on to that stage, and
+  **Reject** ends it. **Don't pause** withdraws the request before the step ends.
 - **Merged on GitHub.** If a job's PR is merged on GitHub by any route, the
   next queue refresh moves the job to `merged` from whatever stage it was in.
 - **Closed on GitHub.** If a job's PR is closed without merging, the next queue
@@ -81,7 +85,7 @@ A few more moves aren't drawn, to keep the diagram readable:
     slots, except a `merging` job that is waiting for its turn to merge.
   </Card>
   <Card title="Waiting" icon="hourglass-half">
-    `needs-info` `on-hold` `needs-human` `approved` `cancelled`
+    `needs-info` `on-hold` `needs-human` `approved` `cancelled` `paused`
 
     Waiting on the issue's author or on you, except `on-hold`, which waits
     for another issue's work to merge. These don't hold a slot.
@@ -217,7 +221,7 @@ such an issue before #N is merged, so this matters for an issue you started
 with **Run**, which ignores dependencies.
 
 If #N's job isn't on its way to merging (it is in a waiting stage,
-`needs-info`, `on-hold`, `needs-human`, `approved` or `cancelled`, or it
+`needs-info`, `on-hold`, `needs-human`, `approved`, `cancelled` or `paused`, or it
 stopped with an error), the dependent job is set aside instead of holding its place: it goes
 to `approved`, its PR is marked ready, its issue is labelled
 `factory:approved`, and a `### Factory: waiting to merge` comment on the PR
