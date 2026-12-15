@@ -992,11 +992,9 @@ class Factory:
             await self._update_pr(job)
         return output
 
-    def _tracking(self, job: dict, run: dict, launch: Launch | None) -> Tracking | None:
-        """How the run's processes are found when it ends (reap.py); None where the sandbox ends them itself.
-        The mark and the sampled tree are kept on the run, so a startup after a crash can end them too."""
-        if not reap.sweeps(launch is not None, self.sandbox.pid_namespace):
-            return None
+    def _tracking(self, job: dict, run: dict, launch: Launch | None) -> Tracking:
+        """How the run's processes are found when it ends (reap.py): by its mark and, where sampled, by the sampled
+        tree. The mark and the sampled tree are kept on the run, so a startup after a crash can end them too."""
         tracked = run["processes"] = {"mark": reap.new_mark(), "seen": []}
         self.save(job)
 
@@ -1004,7 +1002,8 @@ class Factory:
             tracked["seen"] += new
             self.save(job)
 
-        return Tracking(tracked["mark"], run["id"], self.sandbox.secrets, on_sample, self.reap_grace)
+        return Tracking(tracked["mark"], run["id"], self.sandbox.secrets, on_sample,
+                        sample=reap.samples(launch is not None, self.sandbox.pid_namespace), grace=self.reap_grace)
 
     async def _existing_issues(self, job: dict, run: dict) -> list[dict] | None:
         """The issues that count as existing work, read afresh for each run; None when GitHub can't be read."""

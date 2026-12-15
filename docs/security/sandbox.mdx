@@ -117,7 +117,8 @@ ends whatever the run left running, even a process that started its own session.
   and detached within one sample, and whose environment can't be read, can be missed.
 - **Linux.** `srt` runs each sandboxed command under bubblewrap with `--unshare-pid --die-with-parent`,
   so when the run exits the kernel kills everything left in its PID namespace, with SIGKILL and no SIGTERM
-  first. The factory doesn't sweep those runs itself. Unsandboxed runs on Linux are swept as on macOS.
+  first. The factory doesn't sample those runs' process trees, but they carry the mark and are still swept
+  by it, as a backstop. Unsandboxed runs on Linux are sampled and swept as on macOS.
 
 ## Local ports
 
