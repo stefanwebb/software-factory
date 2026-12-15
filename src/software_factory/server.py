@@ -475,6 +475,10 @@ def create_app(target: Hub | Factory) -> FastAPI:
     async def merge(request: Request, job_id: str, factory: Factory = Depends(repository)):
         return factory.public(await factory.merge(job_id, by=actor(request)))
 
+    @one.post("/jobs/{job_id}/approve")
+    async def approve(request: Request, job_id: str, factory: Factory = Depends(repository)):
+        return factory.public(await factory.approve(job_id, by=actor(request)))
+
     @one.post("/jobs/{job_id}/cancel")
     async def cancel(request: Request, job_id: str, factory: Factory = Depends(repository)):
         return factory.public(await factory.cancel(job_id, by=actor(request)))

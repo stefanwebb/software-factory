@@ -113,8 +113,10 @@ among them `ci` (what the PR's checks said the last time the merge step
 looked: `PASS`, `FAIL`, `NONE` or `TIMEOUT`, or `null`), `requires` (the
 issues its issue depends on, including those an intake WAIT named), `waits`
 (how many times intake has decided WAIT for the job; absent before the first)
-and `merge_after` (the issue whose merge an approved job is waiting for, or
-`null`).
+`merge_after` (the issue whose merge an approved job is waiting for, or
+`null`) and `approval` (a person's Approve & merge: `{login, by, at, head,
+cause}`, the commit it was given for and the approve step's escalation; `null`
+otherwise, and cleared by a new round or a later move to `needs-human`).
 
 ```json
 {
@@ -181,6 +183,7 @@ loaded and changes nothing.
   ],
   "groups": [{"id": "review", "label": "Reviewers", "stage": "review"}],
   "edges": [{"from": "review", "to": "build", "kind": "loop", "label": "CHANGES, rounds left (max 3)"},
+            {"from": "needs-human", "to": "merging", "kind": "loop", "label": "you press Approve & merge"},
             {"from": "merging", "to": "needs-human", "kind": "exit",
              "label": "still conflicting or failing after 2 merger fixes, or no checks"}],
   "settings": {"queue_label": "factory", "max_rounds": 3, "auto_merge": false, "merge_method": "squash",
@@ -340,6 +343,7 @@ equal the sum of the jobs' `totals` in `/state`. Like the denials, this reads
 | `POST` | `/api/repos/{repo}/jobs/{id}/answer` | `{"text": "…"}` | `needs-info`: post the answer on the issue, rerun intake |
 | `POST` | `/api/repos/{repo}/jobs/{id}/feedback` | `{"text": "…", "comments": […]}` | `needs-human` / `approved`: start another round. Both fields are optional, but one must say something; `comments` are line comments on the job's diff (see [Line comments](#line-comments)) |
 | `POST` | `/api/repos/{repo}/jobs/{id}/merge` | `{}` | `approved`: send the job to the merge step (its turn in the merge queue, the base merged in, the PR's checks, then the merge). Refused while the PR has feedback from you that no round has used |
+| `POST` | `/api/repos/{repo}/jobs/{id}/approve` | `{}` | Approve & merge: a `needs-human` job whose latest request is the approve step's (`escalate-paths` or `approver-escalate`) is approved as its branch is now (`approval`) and sent to the merge step, without another review. Refused (`409`) while the job runs, when it isn't `needs-human`, when it went there for any other cause or from any other step, when it has no PR, and while the PR has feedback from you that no round has used |
 | `POST` | `/api/repos/{repo}/jobs/{id}/reject` | `{"text": "…"}` | Waiting stages: reject with a reason |
 | `POST` | `/api/repos/{repo}/jobs/{id}/cancel` | `{}` | Stop a running job |
 | `POST` | `/api/repos/{repo}/jobs/{id}/pause` | `{}` | Pause a job in `intake`, `spec`, `build`, `review` or `approve` once its current step ends: it then waits in `paused`. 409 when it isn't running a step, is `merging` or is already pausing |

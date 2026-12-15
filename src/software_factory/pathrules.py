@@ -3,7 +3,8 @@
 The orchestrator checks the first two before it pushes a builder's or merger's
 work: it won't push a branch that modifies or deletes a protected path, or
 adds, modifies, deletes or renames a forbidden one (by default anything under
-.claude/). Escalate paths are checked at the approve step.
+.claude/). Escalate paths are checked at the approve step, and in the merger's work on a job a person
+approved despite them.
 """
 
 from __future__ import annotations
@@ -42,7 +43,17 @@ async def escalated_paths(config: Config, worktree: Path, base_ref: str) -> list
         return []
     hits = []
     for status, path in await gitops.changed_files(worktree, base_ref, renames=False):
-        pattern = next((p for p in patterns if fnmatch.fnmatch(path, p)), None)
+        pattern = _escalate_pattern(patterns, path)
         if pattern is not None:
             hits.append((status, path, pattern))
     return hits
+
+
+def escalated_among(config: Config, paths: list[str]) -> list[tuple[str, str]]:
+    """(path, first matching pattern) for each of `paths` that matches escalate_paths."""
+    return [(path, pattern) for path in paths
+            if (pattern := _escalate_pattern(config.escalate_paths, path)) is not None]
+
+
+def _escalate_pattern(patterns: list[str], path: str) -> str | None:
+    return next((p for p in patterns if fnmatch.fnmatch(path, p)), None)

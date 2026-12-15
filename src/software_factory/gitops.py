@@ -102,6 +102,20 @@ async def changed_files(worktree: Path, base_ref: str, *, renames: bool = True) 
     return rows
 
 
+async def merger_changes(worktree: Path, before: str, base_ref: str) -> list[str]:
+    """The paths HEAD changes compared with git's own merge of `before` and `base_ref`: what the merger did.
+
+    With conflicts, git's merge holds conflict markers, so any resolution of a conflicted file counts.
+    """
+    cmd = ["git", "merge-tree", "--write-tree", before, base_ref]
+    res = await run(cmd, worktree, check=False)
+    if res.code not in (0, 1):
+        raise CommandError(cmd, res.code, res.stderr or res.stdout)
+    tree = res.stdout.split("\n", 1)[0].strip()
+    out = await git(worktree, "diff", "--name-only", "-z", "--no-renames", tree, "HEAD")
+    return [p for p in out.split("\0") if p]
+
+
 async def commit_of(cwd: Path, ref: str) -> str | None:
     """The commit `ref` points at, or None if it doesn't resolve to one."""
     res = await run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd, check=False)

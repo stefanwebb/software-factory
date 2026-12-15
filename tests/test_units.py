@@ -1081,6 +1081,21 @@ def test_embed_mode():
     assert out == [True, True, False, False, False, False, False]
 
 
+def test_app_js_approve_escalation():
+    def job(stage, *requests):
+        return {"stage": stage, "requests": [{"step": s, "cause": c} for s, c in requests]}
+    cases = [job("needs-human", ("approve", "escalate-paths")),
+             job("needs-human", ("review", "rounds-used-up"), ("approve", "approver-escalate")),
+             job("needs-human", ("review", "rounds-used-up")),
+             job("needs-human", ("merging", "merge-unfixed")),
+             job("needs-human", ("approve", "escalate-paths"), ("merging", "escalate-paths")),
+             job("needs-human"),
+             {"stage": "needs-human"},
+             job("approved", ("approve", "escalate-paths"))]
+    out = _run_app_js(("approveEscalation",), f"{json.dumps(cases)}.map(approveEscalation)")
+    assert out == [True, True, False, False, False, False, False, False]
+
+
 def test_theme_tokens():
     names = ("isColor", "THEME_MAP", "themeTokens")
     good = ["#fff", "#ffff", "#1e1e1e", "#1E1E1E80", "rgb(1, 2, 3)", "rgba(1 2 3 / 50%)", "hsl(120, 50%, 40%)",
@@ -1860,6 +1875,8 @@ def test_pipeline_endpoint_auto_merge_and_no_escalate_paths(sandbox):
     assert edges[("merging", "merged")]["label"] == "base merged in, merged (squash)"
     assert edges[("merging", "needs-human")]["label"] == "conflict or failing checks"
     assert "approved" not in ids and edges[("approve", "merging")]["label"] == "APPROVE + auto_merge"
+    assert edges[("needs-human", "merging")] == {"from": "needs-human", "to": "merging", "kind": "loop",
+                                                 "label": "you press Approve & merge"}
     assert not any("escalate_paths" in e["label"] for e in data["edges"])
     assert data["settings"]["escalate_paths"] is False and data["settings"]["auto_merge"] is True
     assert next(s for s in data["steps"] if s["id"] == "approve")["escalate_paths"] is False
@@ -2235,6 +2252,22 @@ async def test_server_serves_job_files_and_run_logs(sandbox):
         f.store.save(other)
         r = client.post(f"/api/repos/repo/jobs/{other['id']}/merge", json={})
         assert r.status_code == 409 and "not approved" in r.json()["error"]
+
+
+async def test_server_approve_endpoint(sandbox):
+    sandbox.add_issue(1, "Approved by the approver")
+    sandbox.add_issue(2, "Escalated by the approver")
+    f = sandbox.factory()
+    approved = await f.run_issue(1)
+    await settle(f)
+    sandbox.scenario(approver=[{"decision": "ESCALATE", "for_human": "OK?"}])
+    asked = await f.run_issue(2)
+    await settle(f)
+    with TestClient(create_app(f), base_url="http://localhost:8765") as client:
+        r = client.post(f"/api/repos/repo/jobs/{approved['id']}/approve", json={})
+        assert r.status_code == 409 and "not needs-human" in r.json()["error"]
+        r = client.post(f"/api/repos/repo/jobs/{asked['id']}/approve", json={})
+        assert r.status_code == 200 and r.json()["stage"] == "merging" and r.json()["approval"]["login"] == "operator"
 
 
 def _branch_with(sandbox, branch: str, change) -> None:

@@ -509,6 +509,93 @@ async def test_merger_blocked_by_a_conflict_hands_the_human_the_conflict(sandbox
     assert "factory:needs-human" in labels and "factory:approved" not in labels
 
 
+def latest_request(job) -> tuple[str, str]:
+    return job["requests"][-1]["step"], job["requests"][-1]["cause"]
+
+
+async def escalated(sandbox, f, number: int, title: str, **scenario) -> dict:
+    """Run issue `number` until the approve step sends it to a person."""
+    sandbox.add_issue(number, title)
+    sandbox.scenario(**scenario)
+    job = await f.run_issue(number)
+    await settle(f)
+    assert job["stage"] == "needs-human", job.get("error")
+    assert latest_request(job)[0] == "approve"
+    return job
+
+
+async def test_approve_refused_after_merge_step_escalation(sandbox):
+    sandbox.set_ci("fail")
+    f = sandbox.factory(auto_merge=True)
+    sandbox.add_issue(80, "Checks that never pass")
+    unfixed = await f.run_issue(80)
+    await settle(f)
+    sandbox.add_issue(81, "The merger can't decide")
+    sandbox.scenario(merger=[{"status": "BLOCKED", "blocked": "no idea", "_action": "none"}])
+    blocked = await f.run_issue(81)
+    await settle(f)
+    for job, cause in ((unfixed, "merge-unfixed"), (blocked, "merger-blocked")):
+        assert latest_request(job) == ("merging", cause)
+        labels = list(sandbox.gh()["issues"][str(job["issue"])]["labels"])
+        with pytest.raises(Refused, match=f"for {cause}, not from the approve step"):
+            await f.approve(job["id"])
+        assert job["stage"] == "needs-human" and job.get("approval") is None
+        assert sandbox.gh()["issues"][str(job["issue"])]["labels"] == labels
+
+
+async def test_approved_merger_touching_escalate_paths_goes_back_to_human(sandbox):
+    f = sandbox.factory()
+    job = await escalated(sandbox, f, 82, "Asked, then conflicts",
+                          approver=[{"decision": "ESCALATE", "for_human": "OK?"}],
+                          merger=[{"_action": "resolve", "_files": {"uv.lock": "merger's lock\n"}}])
+    sandbox.advance_base("feature.txt", "ok from the base\n")
+    await f.approve(job["id"])
+    await settle(f)
+
+    assert job["stage"] == "needs-human", job.get("error")
+    assert latest_request(job) == ("merging", "escalate-paths")
+    assert job["approval"] is None and merges(sandbox) == []
+    gh = sandbox.gh()
+    assert gh["prs"][str(job["pr"])]["state"] == "OPEN"
+    labels = gh["issues"]["82"]["labels"]
+    assert "factory:needs-human" in labels and "factory:approved" not in labels
+    decision = (f.job_dir(job) / "decision.md").read_text()
+    assert "The merger changed files in `escalate_paths` while merging" in decision
+    assert "- `uv.lock` (matches `uv.lock`)" in decision and "feature.txt" in decision
+    assert "Approve & merge" not in gh["prs"][str(job["pr"])]["comments"][-1]["body"]
+    # The merger's commits are on the PR, for the person to look at.
+    wt = Path(job["worktree"])
+    assert sh(wt, "git", "rev-parse", "HEAD") == sh(sandbox.origin, "git", "rev-parse", job["branch"])
+    with pytest.raises(Refused, match="for escalate-paths, not from the approve step"):
+        await f.approve(job["id"])
+
+
+async def test_approved_merger_fix_elsewhere_merges(sandbox):
+    f = sandbox.factory()
+    job = await escalated(sandbox, f, 83, "Lockfile, then conflicts", builder=[{"_files": {"uv.lock": "lock\n"}}])
+    assert latest_request(job) == ("approve", "escalate-paths")
+    sandbox.advance_base("feature.txt", "ok from the base\n")
+    await f.approve(job["id"])
+    await settle(f)
+    # The merger resolved feature.txt only; the branch's own uv.lock was approved and isn't the merger's.
+    assert job["stage"] == "merged", job.get("error")
+    assert [c["role"] for c in sandbox.calls()].count("merger") == 1
+    assert sh(sandbox.origin, "git", "show", "main:uv.lock") == "lock\n"
+
+
+async def test_approved_clean_sync_of_escalate_file_merges(sandbox):
+    f = sandbox.factory()
+    job = await escalated(sandbox, f, 84, "Asked, checks fail", builder=[{"_action": "bad"}],
+                          approver=[{"decision": "ESCALATE", "for_human": "OK?"}])
+    sandbox.advance_base("uv.lock", "base lock\n")
+    await f.approve(job["id"])
+    await settle(f)
+    # The base's uv.lock came in with a clean sync; the merger only fixed the failing check.
+    assert job["stage"] == "merged", job.get("error")
+    assert [c["role"] for c in sandbox.calls()].count("merger") == 1
+    assert sh(sandbox.origin, "git", "show", "main:uv.lock") == "base lock\n"
+
+
 async def test_jobs_merge_one_at_a_time_in_order_of_arrival(sandbox):
     sandbox.add_issue(44, "First to merge")
     sandbox.add_issue(45, "Second to merge")
