@@ -475,7 +475,7 @@ function callToAction(job) {
   return null;
 }
 
-// The pause control a job's card offers: the same rules as the job page's buttons.
+// The pause control a running job offers, on its board card and its job page.
 function cardPauseAction(job) {
   if (pausing(job)) return { label: "Don't pause", path: "unpause" };
   if (job.active && PAUSABLE.includes(job.stage)) return { label: "Pause", path: "pause" };
@@ -1334,8 +1334,9 @@ function renderActions(job) {
   };
   const parts = [];
   if (job.active) {
-    if (pausing(job)) parts.push(h("div", { class: "cta idle" }, `Pausing after ${job.stage}`), btn("Don't pause", "unpause"));
-    else if (PAUSABLE.includes(job.stage)) parts.push(btn("Pause", "pause"));
+    const pause = cardPauseAction(job);
+    if (pause && pause.path === "unpause") parts.push(h("div", { class: "cta idle" }, `Pausing after ${job.stage}`));
+    if (pause) parts.push(btn(pause.label, pause.path));
     parts.push(btn("Cancel", "cancel", "danger"));
   } else if (RUNNING.includes(job.stage)) {
     parts.push(btn("Resume", "resume", "primary"), btn("Cancel", "cancel", "danger"));

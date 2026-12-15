@@ -1247,6 +1247,17 @@ def test_job_card_has_pause_button():
     assert "e.target === e.currentTarget" in card  # the card's Enter ignores keys pressed on the button
 
 
+def test_job_page_uses_card_pause_action():
+    from importlib import resources
+    js = resources.files("software_factory").joinpath("static/app.js").read_text()
+    start = js.index("function renderActions(")
+    actions = js[start:js.index("\n}\n", start)]
+    assert "cardPauseAction(job)" in actions
+    assert "PAUSABLE" not in actions and "pausing(" not in actions
+    assert "Pausing after ${job.stage}" in actions
+    assert 'btn("Cancel", "cancel", "danger")' in actions
+
+
 def test_top_bar_wraps_on_narrow_screens():
     from importlib import resources
     css = resources.files("software_factory").joinpath("static").joinpath("app.css").read_text()
