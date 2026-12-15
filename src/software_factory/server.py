@@ -27,6 +27,10 @@ Everything about one repository is under /api/repos/{repo}:
     POST …/jobs/{id}/{feedback|answer|reject|merge|cancel|pause|unpause|resume}
     POST …/jobs/{id}/follow-ups/{fid}         {"status": "open" | "dismissed"}: restore or dismiss a suggested follow-up
     POST …/jobs/{id}/follow-ups/{fid}/file    file a suggested follow-up as a queued GitHub issue
+    POST …/outside-prs                        {"pr": n}: put a pull request made outside the factory in the merge
+                                              queue; only with the machine's local token (`factory queue-pr`)
+    GET  …/outside-prs/{n}                    where that pull request stands: queued, merging, needs-you, merged, removed
+    POST …/outside-prs/{n}/{retry|remove}     queue it again after it needed you, or take it out of the queue
 
 /manifest.webmanifest and /sw.js let a browser install the page as an app; the
 service worker's only job is to show static/offline.html when the server isn't running.
@@ -41,6 +45,10 @@ and `--host` lets a remote client send any Host it likes. While the page is shar
 tailnet, or `factory serve --tailnet` has a `tailscale serve` that hasn't started sharing yet, they refuse
 everything, because Tailscale's proxy makes every request look local.
 
+POST …/outside-prs, which merges a pull request no agent looked at, goes by neither: it needs the machine's local
+token (`machine.local_token`, a file only this computer's user can read, out of the agents' sandbox), which
+`factory queue-pr` sends. So it works while the page is shared, and only for programs this user runs here.
+
 While the page is shared, the `Tailscale-User-Login` header that `tailscale serve` adds says who is acting
 (`actor`): if config.toml's `[server] tailnet_users` lists logins, any other login is refused on every path,
 and each job records which login ran, answered, sent feedback on, rejected, merged, cancelled, paused,
@@ -51,6 +59,7 @@ A request without the header (this computer, or a tagged device) is let through 
 from __future__ import annotations
 
 import asyncio
+import hmac
 import ipaddress
 import json
 from collections.abc import Callable
@@ -70,6 +79,7 @@ from . import __version__, input_requests, machine, pipeline
 from .config import ConfigError
 from .factory import Factory
 from .hub import Hub, UnknownRepo
+from .machine import LOCAL_TOKEN_HEADER
 from .store import Refused
 
 LOOPBACK = {"localhost", "127.0.0.1", "::1"}
@@ -139,6 +149,17 @@ def is_local(request: Request) -> bool:
     except ValueError:
         return False
     return (getattr(peer, "ipv4_mapped", None) or peer).is_loopback
+
+
+NOT_THIS_USER = ("Only `factory queue-pr`, run on the computer the factory server runs on, can add a pull request "
+                 "to the merge queue.")
+
+
+def from_this_user(request: Request) -> bool:
+    """Whether the request carries the machine's local token (`machine.local_token`): only a program run by this
+    computer's user can read it. Unlike `is_local`, this holds while the page is shared on the tailnet too."""
+    sent = request.headers.get(LOCAL_TOKEN_HEADER) or ""
+    return bool(sent) and hmac.compare_digest(sent.encode(), machine.local_token().encode())
 
 
 def local_only(request: Request) -> None:
@@ -461,6 +482,28 @@ def create_app(target: Hub | Factory) -> FastAPI:
     @one.post("/jobs/{job_id}/follow-ups/{follow_up_id}/file")
     async def file_follow_up(job_id: str, follow_up_id: str, factory: Factory = Depends(repository)):
         return factory.public(await factory.file_follow_up(job_id, follow_up_id))
+
+    @one.post("/outside-prs")
+    async def queue_outside(request: Request, factory: Factory = Depends(repository)):
+        if not from_this_user(request):
+            return JSONResponse({"error": NOT_THIS_USER}, status_code=403)
+        body = await _body(request)
+        number = body.get("pr") if isinstance(body, dict) else None
+        if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+            raise ConfigError('send {"pr": <the pull request\'s number>}')
+        return await factory.queue_outside(number, by=actor(request))
+
+    @one.get("/outside-prs/{number}")
+    async def outside_status(number: int, factory: Factory = Depends(repository)):
+        return factory.outside_status(number)
+
+    @one.post("/outside-prs/{number}/retry")
+    async def retry_outside(request: Request, number: int, factory: Factory = Depends(repository)):
+        return await factory.retry_outside(number, by=actor(request))
+
+    @one.post("/outside-prs/{number}/remove")
+    async def remove_outside(request: Request, number: int, factory: Factory = Depends(repository)):
+        return await factory.remove_outside(number, by=actor(request))
 
     app.include_router(one)
     return app

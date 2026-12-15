@@ -318,6 +318,20 @@ wait: the job gets `merge_unordered` and merges without its prerequisites
 holding it back. A feedback round clears both fields. Issues that depend on
 each other in a cycle hold nothing back.
 
+**Pull requests made outside the factory can join the merge queue.** With a
+branch rule that requires PRs to be up to date, a PR merged by hand races the
+factory: every factory merge puts it behind again, and each update costs a run
+of the checks. `factory queue-pr <n>` puts it in the same queue (`pr-<n>` in
+`merge_queue`), so it takes its turn: the base merged into its branch when it
+is behind, its checks waited for, then the merge. It is no job: no stages, no
+slot, no rounds. No merger agent fixes it, since nobody asked the factory to
+change that branch. A conflict or a failing check gives it back to its author
+(Waiting on you, and a comment on the PR) and the queue goes on. Adding one
+merges code no agent reviewed, so only a program run by this computer's user
+may: the request carries a token from a file only that user can read, which the
+agents' sandbox can't, and which works while the page is shared on the tailnet,
+when the server can't tell a local request by its address.
+
 **A merger agent gets approved PRs over the line.** When the branch conflicts
 with the base at the merge step, or the PR's checks fail, the orchestrator
 starts the `merger` role (`[models] merger`) in the job's worktree, with the

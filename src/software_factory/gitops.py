@@ -120,6 +120,24 @@ async def sync_with_base(worktree: Path, base: str) -> Conflict | None:
     return None
 
 
+async def is_ancestor(cwd: Path, ancestor: str, commit: str) -> bool:
+    """Whether `ancestor` is `commit` or one of its ancestors."""
+    return (await run(["git", "merge-base", "--is-ancestor", ancestor, commit], cwd, check=False)).code == 0
+
+
+async def add_detached_worktree(repo: Path, worktree: Path, commit: str) -> None:
+    """A worktree at `commit` with no branch, replacing whatever was left at `worktree` by an earlier one."""
+    await remove_detached_worktree(repo, worktree)
+    worktree.parent.mkdir(parents=True, exist_ok=True)
+    await git(repo, "worktree", "add", "--detach", str(worktree), commit)
+
+
+async def remove_detached_worktree(repo: Path, worktree: Path) -> None:
+    if worktree.exists():
+        await git(repo, "worktree", "remove", "--force", str(worktree), check=False)
+    await git(repo, "worktree", "prune", check=False)
+
+
 async def contains(worktree: Path, ref: str) -> bool:
     """Whether HEAD already has `ref` merged in."""
     return (await run(["git", "merge-base", "--is-ancestor", ref, "HEAD"], worktree, check=False)).code == 0

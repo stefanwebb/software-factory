@@ -491,6 +491,9 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
 .card.issue.blocked { border-left: 3px solid var(--warn); }
 .card.issue.blocked .why { margin: 0 0 4px; padding: 6px 9px; border-radius: 7px; font-size: 12.5px; background: var(--warn-bg); color: var(--warn); }
 .card.finished .title { font-weight: 500; }
+.card.outside { cursor: default; }
+.card.outside:hover { transform: none; box-shadow: var(--shadow); }
+.card.outside .actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .card.suggestion { cursor: default; }
 .card.suggestion:hover { transform: none; box-shadow: var(--shadow); }
 .card.suggestion .source, .handled .source { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }

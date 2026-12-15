@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from conftest import settle, sh
+from software_factory.store import Refused
 
 
 async def test_auto_merge_merges_and_cleans_up(sandbox):
@@ -919,3 +920,163 @@ async def test_refresh_keeps_the_base_checks_and_marks_a_failed_read_stale(sandb
     off = sandbox.factory(ci={"required": False})
     await off.refresh_issues()
     assert off.snapshot()["base_checks"] is None and base_reads(sandbox) == reads
+
+
+# ---- pull requests made outside the factory (`factory queue-pr`) ------------------------------------------------
+
+
+async def outside_done(f) -> None:
+    await until(lambda: not f.outside_tasks)
+
+
+def pr_comments(sandbox, n: int) -> list[str]:
+    return [c["body"] for c in sandbox.gh()["prs"][str(n)]["comments"]]
+
+
+async def test_an_outside_pr_is_brought_up_to_date_checked_and_merged(sandbox):
+    n = sandbox.add_outside_pr("hand-made", "hand.txt", "made by hand\n")
+    sandbox.advance_base("other.txt", "main moved on\n")  # the PR is behind main now
+    sandbox.set_ci("pass")
+    f = sandbox.factory()
+    entry = await f.queue_outside(n)
+    assert entry["status"] == "queued" and entry["kind"] == "outside" and entry["branch"] == "hand-made"
+    await outside_done(f)
+
+    assert f.outside_status(n)["status"] == "merged"
+    pr = sandbox.gh()["prs"][str(n)]
+    assert pr["state"] == "MERGED" and pr["merge_method"] == f"--{f.config['merge_method']}"
+    on_main = sh(sandbox.origin, "git", "ls-tree", "--name-only", "main").split()
+    assert {"hand.txt", "other.txt"} <= set(on_main)  # main was merged into the branch before it merged
+    assert not sandbox.calls()  # no agent ran
+    assert f.merge_queue == [] and f.merge_holder is None
+    assert not (f.paths.worktrees / f"outside-pr-{n}").exists()
+    assert not (f.store.root / "outside-prs.json").exists()
+    assert f.snapshot()["outside"] == []  # a merged PR leaves the page
+
+
+async def test_an_outside_pr_that_conflicts_needs_you_and_the_queue_goes_on(sandbox):
+    clash = sandbox.add_outside_pr("clash", "README.md", "mine\n")
+    sandbox.advance_base("README.md", "theirs\n")
+    fine = sandbox.add_outside_pr("fine", "fine.txt", "ok\n")
+    sandbox.set_ci("pass")
+    f = sandbox.factory()
+    await f.queue_outside(clash)
+    await f.queue_outside(fine)
+    await outside_done(f)
+
+    stuck = f.outside_status(clash)
+    assert stuck["status"] == "needs-you" and "conflicts with main in README.md" in stuck["problem"]
+    assert f.outside_status(fine)["status"] == "merged"
+    assert merges(sandbox) == [str(fine)]
+    assert not sandbox.calls()  # no merger agent for a PR made outside the factory
+    said = pr_comments(sandbox, clash)
+    assert len(said) == 1 and "Factory: not merged" in said[0] and f"factory queue-pr {clash}" in said[0]
+    assert [e["pr"] for e in f.snapshot()["outside"]] == [clash]
+    saved = json.loads((f.store.root / "outside-prs.json").read_text())
+    assert [(e["pr"], e["status"]) for e in saved] == [(clash, "needs-you")]
+
+
+async def test_an_outside_pr_whose_checks_fail_needs_you_then_merges_when_tried_again(sandbox):
+    n = sandbox.add_outside_pr("red", "red.txt", "x\n")
+    sandbox.set_ci("fail")
+    f = sandbox.factory()
+    await f.queue_outside(n)
+    await outside_done(f)
+    stuck = f.outside_status(n)
+    assert stuck["status"] == "needs-you" and "checks failed" in stuck["problem"] and "tests" in stuck["problem"]
+    assert merges(sandbox) == [] and not sandbox.calls()
+
+    sandbox.set_ci("pass")
+    again = await f.retry_outside(n)
+    assert again["status"] == "queued" and again["problem"] is None
+    await outside_done(f)
+    assert f.outside_status(n)["status"] == "merged" and merges(sandbox) == [str(n)]
+    with pytest.raises(Refused, match="already merged"):
+        await f.remove_outside(n)
+
+
+async def test_a_flaky_check_on_an_outside_pr_is_rerun_within_ci_reruns(sandbox):
+    n = sandbox.add_outside_pr("flaky", "flaky.txt", "x\n")
+    sandbox.set_ci("flaky")
+    f = sandbox.factory(ci={**sandbox.factory().config.ci, "reruns": 1})
+    await f.queue_outside(n)
+    await outside_done(f)
+    assert f.outside_status(n)["status"] == "merged"
+    assert reruns(sandbox) == [["run", "rerun", str(9000 + n), "--failed"]]
+
+
+async def test_outside_prs_the_queue_cant_merge_are_refused(sandbox):
+    draft = sandbox.add_outside_pr("draft", "d.txt", "x\n", isDraft=True)
+    fork = sandbox.add_outside_pr("fork", "k.txt", "x\n", cross_repository=True)
+    closed = sandbox.add_outside_pr("closed", "c.txt", "x\n", state="CLOSED")
+    sh(sandbox.repo, "git", "push", "-q", "origin", "HEAD:refs/heads/release")
+    other = sandbox.add_outside_pr("elsewhere", "e.txt", "x\n", base="release")
+    ok = sandbox.add_outside_pr("ok", "ok.txt", "x\n")
+    sandbox.set_ci("pass", ci_pending=10_000)  # it stays in the queue, waiting for its checks
+    f = sandbox.factory()
+    for n, why in ((draft, "is a draft"), (fork, "from a fork"), (closed, "is closed"), (other, "targets release")):
+        with pytest.raises(Refused, match=why):
+            await f.queue_outside(n)
+    f.store.jobs["001-x"] = {"id": "001-x", "pr": 4242}  # a factory job's PR merges through its job
+    with pytest.raises(Refused, match="job 001-x's"):
+        await f.queue_outside(4242)
+    del f.store.jobs["001-x"]
+    await f.queue_outside(ok)
+    with pytest.raises(Refused, match="already in the merge queue"):
+        await f.queue_outside(ok)
+    with pytest.raises(Refused, match="already in the merge queue"):
+        await f.retry_outside(ok)
+    with pytest.raises(Refused, match="isn't in the merge queue"):
+        await f.retry_outside(draft)
+    await f.remove_outside(ok)  # at once, perhaps before its turn's task ran at all
+    assert f.merge_queue == [] and f.merge_holder is None and f.outside_status(ok)["status"] == "removed"
+    await f.shutdown()
+
+
+async def test_removing_an_outside_pr_stops_its_turn_and_frees_the_queue(sandbox):
+    n = sandbox.add_outside_pr("slow", "slow.txt", "x\n")
+    sandbox.set_ci("pass", ci_pending=10_000)
+    f = sandbox.factory()
+    await f.queue_outside(n)
+    await until(lambda: f.merge_holder == f"pr-{n}" and f.merge_phase == "checks")
+    assert f.outside_status(n)["merge_position"] == 0 and f.outside_status(n)["status"] == "merging"
+    removed = await f.remove_outside(n)
+    assert removed["status"] == "removed" and removed["merge_position"] is None
+    assert f.merge_queue == [] and f.merge_holder is None and not f.outside_tasks
+    assert f.snapshot()["outside"] == [] and not (f.store.root / "outside-prs.json").exists()
+    assert not (f.paths.worktrees / f"outside-pr-{n}").exists() and merges(sandbox) == []
+
+
+async def test_an_outside_pr_takes_its_turn_after_the_job_merging_now(sandbox):
+    sandbox.add_issue(80, "Factory work")
+    n = sandbox.add_outside_pr("hand-made", "hand.txt", "made by hand\n")
+    sandbox.set_ci("auto", ci_pending=20)
+    f = sandbox.factory(auto_merge=True)
+    job = await f.run_issue(80)
+    await until(lambda: f.merge_holder == job["id"])
+    queued = await f.queue_outside(n)
+    assert queued["merge_position"] == 1 and queued["status"] == "queued"
+    sandbox.set_ci("pass")
+    await settle(f)
+    await outside_done(f)
+    assert job["stage"] == "merged" and f.outside_status(n)["status"] == "merged"
+    assert merges(sandbox) == [str(job["pr"]), str(n)]  # one at a time, in the order they came
+    on_main = sh(sandbox.origin, "git", "ls-tree", "--name-only", "main").split()
+    assert {"feature.txt", "hand.txt"} <= set(on_main)
+
+
+async def test_queued_outside_prs_are_back_in_the_queue_after_a_restart(sandbox):
+    n = sandbox.add_outside_pr("hand-made", "hand.txt", "x\n")
+    sandbox.set_ci("pass", ci_pending=10_000)
+    first = sandbox.factory()
+    await first.queue_outside(n)
+    await until(lambda: first.merge_phase == "checks")
+    await first.shutdown()
+    saved = json.loads((first.store.root / "outside-prs.json").read_text())
+    assert [(e["pr"], e["status"]) for e in saved] == [(n, "merging")]
+
+    sandbox.set_ci("pass", ci_pending=0)
+    second = sandbox.factory()  # startup puts it back in the queue
+    assert second.outside_status(n)["status"] in ("queued", "merging")
+    await outside_done(second)
+    assert second.outside_status(n)["status"] == "merged" and merges(sandbox) == [str(n)]

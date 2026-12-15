@@ -74,9 +74,14 @@ If the user agrees, for a change to the repository's files:
    tests that cover what changed.
 3. Commit, push the branch and open a pull request. Its description says what changed, and that it was made outside
    the factory and why (for example "`.claude/` is a forbidden path for factory jobs").
-4. Wait for its checks (`gh pr checks <pr> --watch`). Merge it only if the user asked you to; otherwise leave it open
-   for them. If a check fails, find out why before anything else. Re-run it only when the failure plainly has
-   nothing to do with the change, and say so in your report.
+4. Merge it only if the user asked you to; otherwise leave it open for them. To merge, put it in the factory's
+   merge queue: `factory queue-pr <pr> --wait` (or `uv run factory queue-pr …` in the factory's own checkout). It
+   merges in turn with the factory's own PRs, with the base brought in and its checks waited for, instead of racing
+   them for an up-to-date base. It exits 0 once merged, or 1 with the reason when the PR needs you (a conflict, a
+   failing check): find out why before anything else. Re-run a failed check (`gh run rerun <run> --failed`) only
+   when the failure plainly has nothing to do with the change, say so in your report, then queue the PR again.
+   If no factory server is running (exit 2), wait for the checks (`gh pr checks <pr> --watch`) and merge it with
+   `gh pr merge` instead.
 5. Remove the worktree when you're done.
 
 For a change that isn't to the repository (a label, a setting, a ruleset), make it with `gh` only when the user has

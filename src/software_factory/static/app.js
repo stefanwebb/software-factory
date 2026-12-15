@@ -194,7 +194,9 @@ function verdictPill(name, verdict) {
 const repoPath = (path, name = S.repo) => `/api/repos/${encodeURIComponent(name)}${path}`;
 const here = (rest = "", name = S.repo) => `#/r/${encodeURIComponent(name || "")}${rest}`;
 const NO_DEPS = { edges: [], cycles: [] };
-const waitingIn = (r) => Object.values(r.jobs).filter((job) => bucket(job) === "waiting").length;
+// What waits on you in a repository: its jobs in Waiting on you, and the outside pull requests the queue gave back.
+const waitingIn = (r) => Object.values(r.jobs).filter((job) => bucket(job) === "waiting").length
+  + ((r.state && r.state.outside) || []).filter((pr) => pr.status === "needs-you").length;
 
 function showRepo(name) {
   if (S.repo !== name) {
@@ -408,6 +410,8 @@ function grouped() {
     out[bucket(job)].push(job);
     for (const f of job.follow_ups || []) out[f.status === "open" ? "suggested" : "handled"].push({ job, f });
   }
+  // Pull requests made outside the factory and queued with `factory queue-pr`: in line in Merging, or waiting on you.
+  for (const pr of (S.state && S.state.outside) || []) out[pr.status === "needs-you" ? "waiting" : "merging"].push(pr);
   out.merging.sort(mergeOrder);
   out.done.sort((a, b) => (b.ended || "").localeCompare(a.ended || ""));
   const newest = (a, b) => (b.f.at || "").localeCompare(a.f.at || "") || a.job.id.localeCompare(b.job.id)
@@ -783,6 +787,43 @@ function suggestionCard({ job, f }) {
         onclick: (e) => act(e.currentTarget, () => setFollowUp(job, f, "dismissed")) }, cardIcon("M4 4l8 8M12 4l-8 8"))));
 }
 
+// Where a pull request queued from outside the factory stands, in words.
+function outsideStatus(pr) {
+  if (pr.status === "needs-you") return { tone: "bad", text: "Not merged", why: pr.problem };
+  if (pr.merge_position === 0) {
+    const phase = { sync: `bringing in ${(S.state && S.state.config.base_branch) || "the base"}`,
+      checks: "waiting for the checks" }[pr.merge_phase];
+    return { tone: "info", text: phase ? `Merging now · ${phase}` : "Merging now" };
+  }
+  if (typeof pr.merge_position === "number") {
+    return { tone: "idle", text: `Waiting for its turn (${ordinal(pr.merge_position + 1)})` };
+  }
+  return { tone: "idle", text: "Waiting for its turn" };
+}
+
+// A pull request made outside the factory and queued with `factory queue-pr`. No agent works on it: on its turn
+// the factory brings in the base, waits for its checks and merges it. Remove takes it out of the queue; Try again
+// puts one that needed you back at the end.
+function outsideCard(pr) {
+  const status = outsideStatus(pr);
+  const button = (label, path, cls) => h("button", { type: "button", class: `small${cls ? ` ${cls}` : ""}`,
+    "aria-label": `${label} PR #${pr.pr}`, title: `${label} PR #${pr.pr}`,
+    onclick: (e) => act(e.currentTarget, () => api("POST", repoPath(`/outside-prs/${pr.pr}/${path}`))) }, label);
+  return h("div", { class: "card outside" },
+    h("div", { class: "line1" },
+      h("a", { class: "pr", href: pr.url, target: "_blank", rel: "noopener" }, `PR #${pr.pr} ↗`),
+      pr.author ? h("span", { class: "by", title: `by ${pr.author}` }, pr.author) : null,
+      h("span", { class: "spacer" }),
+      h("span", { class: "pill", title: "Made outside the factory and queued with factory queue-pr: no agent works on it" },
+        "outside")),
+    h("div", { class: "title", title: pr.title }, pr.title),
+    h("div", { class: `cta ${status.tone}`, title: status.why || null }, status.text,
+      status.why ? h("span", { class: "why" }, status.why) : null),
+    h("div", { class: "actions" },
+      pr.status === "needs-you" ? button("Try again", "retry", "primary") : null,
+      button("Remove", "remove")));
+}
+
 // The issue a follow-up was filed as: a link when its URL is GitHub's (https), otherwise plain text.
 const filedIssue = (f) => (String(f.issue_url || "").startsWith("https://")
   ? h("a", { href: f.issue_url, target: "_blank", rel: "noopener" }, `#${f.issue}`)
@@ -803,7 +844,8 @@ function handledSuggestions(items) {
 // `opts` goes to the Queue column's cards: only the board passes { reorder: true }.
 const cardsFor = (key, items, opts = {}) => (key === "queue"
   ? items.map((issue, index) => issueCard(issue, { ...opts, index, count: items.length }))
-  : key === "suggested" ? items.map(suggestionCard) : items.slice(0, key === "done" ? 30 : undefined).map(jobCard));
+  : key === "suggested" ? items.map(suggestionCard)
+    : items.slice(0, key === "done" ? 30 : undefined).map((item) => (item.kind === "outside" ? outsideCard(item) : jobCard(item))));
 
 // The front page: one column per bucket. Columns are built once so each keeps its scroll position.
 function renderKanban(groups) {
