@@ -202,6 +202,11 @@ class GitHub:
     async def pr(self, number: int) -> dict:
         return await self._json("pr", "view", str(number), "--json", "number,url,state,isDraft,body,createdAt")
 
+    async def outside_pr(self, number: int) -> dict:
+        """What the merge queue needs to know about a pull request made outside the factory."""
+        return await self._json("pr", "view", str(number), "--json", "number,url,title,state,isDraft,headRefName,"
+                                "baseRefName,headRefOid,isCrossRepository,author")
+
     async def edit_pr_body(self, number: int, body: str) -> None:
         await self._gh("pr", "edit", str(number), "--body-file", "-", input=self._clean(body))
 

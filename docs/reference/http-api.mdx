@@ -39,7 +39,7 @@ curl -s http://localhost:8765/api/repos/my-app/jobs/001-add-a-power-operation | 
 | `GET` | `/api/ping` | `{"app": "software-factory", "version": "…"}`: is this a factory server |
 | `GET` | `/api/state` | The machine: `{"repos": [{"name", "path", "error", "state"}]}`. `state` is that repository's state (the next row), or `null` with the reason in `error` when it couldn't be loaded |
 | `GET` | `/api/settings` | The machine's settings: `{"settings": {"server": {"host", "port"}, "notify": {"native"}}, "home", "token_saved", "writable", "tailnet"}`. Each setting is `{"value", "default", "flag"}`, where `flag` is the `factory serve --host`/`--port` value overriding it, or `null`. `token_saved` says whether `oauth-token` is in the machine folder (the token is never sent); `writable` whether this request may change settings; `tailnet` whether `factory serve --tailnet` is sharing the page, in which case nothing is `writable` |
-| `GET` | `/api/repos/{repo}/state` | Every job (with `active`, `totals`, `merge_position`, `merge_phase`, `merge_hold` and `merge_waits_for`), the queue, `merge_queue`, `base_checks`, config summary, `auto` (Auto-refresh: `{"on", "interval", "issues_interval", "checked_at"}`, where `issues_interval` is the seconds between quick checks for new issues, `0` when they are off or `[watch] issues_interval` is no shorter than `interval`, and `checked_at` is the time of the last successful full check or `null`), total spend |
+| `GET` | `/api/repos/{repo}/state` | Every job (with `active`, `totals`, `merge_position`, `merge_phase`, `merge_hold` and `merge_waits_for`), the queue, `merge_queue`, `outside`, `base_checks`, config summary, `auto` (Auto-refresh: `{"on", "interval", "issues_interval", "checked_at"}`, where `issues_interval` is the seconds between quick checks for new issues, `0` when they are off or `[watch] issues_interval` is no shorter than `interval`, and `checked_at` is the time of the last successful full check or `null`), total spend |
 | `GET` | `/api/repos/{repo}/jobs/{id}` | One job, plus `files`, the Markdown and log files it wrote |
 | `GET` | `/api/repos/{repo}/jobs/{id}/files/{path}` | One of those files, as plain text |
 | `GET` | `/api/repos/{repo}/denials` | Every job's refused tool calls, grouped: `{"mode", "patterns": [...]}` (below) |
@@ -95,6 +95,12 @@ whose job must merge before a waiting job can (`null` when nothing holds it
 back). A held job also has `merge_hold`, `{base, commit, checks, since}`: the base
 branch, the base commit whose checks fail, those checks as `{name, url}` (the
 base's links) and when the hold began; it is `null` for every other job.
+
+`merge_queue` also holds `pr-<n>` for each pull request made outside the factory and queued with `factory
+queue-pr`. Those are listed in the state's `outside`, in the order they were queued, while they are in the queue or
+waiting for you: `{id, kind: "outside", pr, url, title, branch, author, added, added_by, status, problem,
+activity, merge_position, merge_phase}`. `status` is `queued`, `merging` (its turn) or `needs-you` (the queue gave
+it back; `problem` says why). `merge_phase` is `sync` or `checks` on its turn.
 
 `base_checks` in a repository's state is the base branch's own checks as the
 last queue refresh read them, or `null` when they were never read (or
@@ -312,6 +318,10 @@ equal the sum of the jobs' `totals` in `/state`. Like the denials, this reads
 | `POST` | `/api/repos/{repo}/jobs/{id}/unpause` | `{}` | Withdraw a pending pause request. 409 when there is none |
 | `POST` | `/api/repos/{repo}/jobs/{id}/resume` | `{}` | Continue a cancelled, paused, failed or interrupted job. `on-hold`: send the job back to intake now, without waiting for what it depends on |
 | `POST` | `/api/repos/{repo}/jobs/{id}/follow-ups/{fid}` | `{"status": "open" \| "dismissed"}` | Any stage: dismiss or restore a suggested follow-up and rewrite `follow-ups.md`. Nothing goes to GitHub. `filed` is refused (use the `/file` route), and so is any change to a follow-up that was filed as an issue |
+| `POST` | `/api/repos/{repo}/outside-prs` | `{"pr": 190}` | Put a pull request made outside the factory in the merge queue (`factory queue-pr`). Needs the machine's local token in `X-Factory-Local-Token`, from `~/.software-factory/local-token`: `403` without it, even from this computer. `409` when the PR is closed, a draft, from a fork, aimed at another branch, a factory job's, or already queued. Returns the PR's entry |
+| `GET` | `/api/repos/{repo}/outside-prs/{n}` | | Where that PR stands: its entry, with `status` `queued`, `merging`, `needs-you`, `merged` or `removed` (the last two until the server restarts) |
+| `POST` | `/api/repos/{repo}/outside-prs/{n}/retry` | `{}` | Put a PR the queue gave back at the end of the queue again |
+| `POST` | `/api/repos/{repo}/outside-prs/{n}/remove` | `{}` | Take the PR out of the queue, or off the board; a turn under way stops |
 | `POST` | `/api/repos/{repo}/jobs/{id}/follow-ups/{fid}/file` | `{}` | Any stage: create a GitHub issue from an open follow-up, labelled for the queue. The new issue appears last in the queue at once (an `issues` event), with no check and no further GitHub read. While Auto-refresh is on, the queue's issues then start while slots are free, so the new one starts if a slot is still free; jobs that stopped with an error aren't restarted. Refused when the follow-up isn't open or was already filed, when the factory's GitHub account can't be read, or when GitHub refuses the issue |
 
 Actions return the updated job. A filed entry of `follow_ups` has

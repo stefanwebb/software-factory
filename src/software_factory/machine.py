@@ -17,6 +17,8 @@ repository on a list kept in the machine's factory folder, ~/.software-factory/ 
     menubar.lock  held with an OS lock by the running `factory menubar` icon (lock_menubar), which writes its
                   {"pid"} there once its icon is in the menu bar
     menubar.log   the menu bar icon's output, begun anew on each start
+    local-token   proof that a request to the server comes from a program run by this computer's user: `factory
+                  queue-pr` sends it, and the server compares it (local_token). Sandboxed agents can't read it.
 
 Each repository keeps its own factory/config.toml and its jobs; nothing about
 a repository is stored here except where it is.
@@ -30,6 +32,7 @@ import json
 import math
 import os
 import re
+import secrets
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -278,6 +281,37 @@ def rotate_log() -> Path:
     if path.exists():
         os.replace(path, folder / f"{LOG}.1")
     return path
+
+
+LOCAL_TOKEN_HEADER = "X-Factory-Local-Token"  # how `factory queue-pr` sends local_token() to the server
+
+
+def local_token() -> str:
+    """The machine's local token, made on first use: a random secret in a file only this user can read. Whoever
+    can read it can run programs as this user here, so it is how a request proves it comes from this computer
+    even while the page is shared on the tailnet, when the server can't tell by the request's address."""
+    path = home() / "local-token"
+    try:
+        token = path.read_text().strip()
+    except FileNotFoundError:
+        token = ""
+    if token:
+        return token
+    folder = home()
+    folder.mkdir(parents=True, exist_ok=True)
+    folder.chmod(0o700)
+    token = secrets.token_urlsafe(32)
+    tmp = folder / f".local-token.{os.getpid()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(token + "\n")
+    try:
+        os.link(tmp, path)  # never replaces a token another process wrote first
+    except FileExistsError:
+        token = path.read_text().strip()
+    finally:
+        tmp.unlink(missing_ok=True)
+    return token
 
 
 def _write(listed: list[Repo]) -> None:

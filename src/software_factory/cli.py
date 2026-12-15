@@ -599,6 +599,97 @@ def cmd_remove(args: argparse.Namespace) -> int:
     return 0
 
 
+def _call(port: int, method: str, path: str, body: dict | None = None, *, token: str | None = None) -> tuple[int, dict]:
+    """(status, JSON answer) from the factory server on this machine. Raises OSError when nothing answers."""
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers[machine.LOCAL_TOKEN_HEADER] = token
+    data = None if method == "GET" else json.dumps(body or {}).encode()
+    request = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return response.status, json.loads(response.read())
+    except urllib.error.HTTPError as e:
+        try:
+            answer = json.loads(e.read())
+        except ValueError:
+            answer = {}
+        return e.code, answer if isinstance(answer, dict) else {}
+
+
+def _merge_place(entry: dict) -> str:
+    position = entry.get("merge_position")
+    if position == 0:
+        return "its turn to merge now"
+    if isinstance(position, int):
+        return f"number {position} in line to merge"
+    return entry.get("status", "?")
+
+
+def cmd_queue_pr(args: argparse.Namespace) -> int:
+    """Put a pull request made outside the factory in this repository's merge queue, through the running server."""
+    root = find_repo(Path(args.repo) if args.repo else None)
+    listed = next((r for r in machine.repos() if r.path == root), None)
+    if listed is None:
+        print(f"factory: {root} isn't on this machine's list; run `factory add` there first", file=sys.stderr)
+        return 2
+    info = machine.read_server() or {}  # where the running server says it listens; else the configured port
+    port = info.get("port")
+    if not isinstance(port, int) or isinstance(port, bool):
+        port = machine.settings()["server"]["port"]
+    if not running_server(port):
+        print(f"factory: no factory server is running on port {port}; start it with `factory serve`", file=sys.stderr)
+        return 2
+    n, path = args.number, f"/api/repos/{listed.name}/outside-prs"
+    try:
+        if args.remove:
+            status, answer = _call(port, "POST", f"{path}/{n}/remove")
+        else:
+            status, answer = _call(port, "POST", path, {"pr": n}, token=machine.local_token())
+    except OSError as e:
+        print(f"factory: the server on port {port} didn't answer: {e}", file=sys.stderr)
+        return 2
+    if status != 200:
+        print(f"factory: {answer.get('error') or f'the server answered {status}'}", file=sys.stderr)
+        return 1
+    if args.remove:
+        print(f"Took PR #{n} out of {listed.name}'s merge queue.")
+        return 0
+    print(f"PR #{n} is in {listed.name}'s merge queue ({_merge_place(answer)}).", flush=True)
+    return _wait_outside(port, f"{path}/{n}", n) if args.wait else 0
+
+
+def _wait_outside(port: int, path: str, n: int) -> int:
+    """Follow a queued outside pull request until it merges (0) or leaves the queue another way (1)."""
+    poll = float(os.environ.get("FACTORY_QUEUE_POLL") or 5)
+    said = None
+    while True:
+        try:
+            status, entry = _call(port, "GET", path)
+        except OSError as e:
+            print(f"factory: lost the server on port {port}: {e}", file=sys.stderr)
+            return 2
+        if status != 200:
+            print(f"factory: {entry.get('error') or f'the server answered {status}'}", file=sys.stderr)
+            return 1
+        state = entry.get("status")
+        if state == "merged":
+            print(f"Merged PR #{n}.")
+            return 0
+        if state == "needs-you":
+            print(f"factory: PR #{n} needs you: {entry.get('problem')}", file=sys.stderr)
+            return 1
+        if state == "removed":
+            print(f"factory: PR #{n} was taken out of the merge queue", file=sys.stderr)
+            return 1
+        phase = {"sync": "bringing in the base branch", "checks": "waiting for the checks"}.get(entry.get("merge_phase"))
+        now_saying = f"merging: {phase}" if phase else _merge_place(entry)
+        if now_saying != said:
+            print(f"PR #{n}: {now_saying}", flush=True)
+            said = now_saying
+        time.sleep(poll)
+
+
 def cmd_repos(args: argparse.Namespace) -> int:
     listed = machine.repos()
     if not listed:
@@ -884,6 +975,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("job_id", help="the job to replay, e.g. 004-add-a-feature")
     p.add_argument("--repo", help="repository path (default: the current one)")
     p.set_defaults(func=cmd_replay)
+
+    p = sub.add_parser("queue-pr", help="put a pull request made outside the factory in its merge queue",
+                       description="Asks this machine's running factory server to merge an open pull request made "
+                                   "outside the factory, in its turn with the factory's own. On its turn the factory "
+                                   "brings the branch up to date with the base, waits for its checks and merges it. "
+                                   "No agent fixes it: a conflict or a failing check takes it out of the queue for "
+                                   "you, and the queue goes on. Only a program run on this computer by its user can "
+                                   "do this.")
+    p.add_argument("number", type=int, help="the pull request's number")
+    p.add_argument("--wait", action="store_true",
+                   help="wait until it is merged (exit 0) or needs you (exit 1)")
+    p.add_argument("--remove", action="store_true", help="take it out of the merge queue instead")
+    p.add_argument("--repo", help="the repository (default: the one you are in)")
+    p.set_defaults(func=cmd_queue_pr)
 
     p = sub.add_parser("doctor", help="check the prerequisites")
     p.add_argument("--repo")

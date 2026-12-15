@@ -382,6 +382,24 @@ The merger keeps one session per job and is resumed if the job needs it
 again. Each run deals with one problem of one job; it isn't a session that
 runs across pull requests.
 
+### Pull requests made outside the factory
+
+A pull request you made yourself, or that a Claude Code session on this computer made, can merge in turn with
+the factory's jobs: [`factory queue-pr <n>`](/reference/cli#factory-queue-pr) puts it at the end of the merge
+queue. Without that, a branch rule that requires PRs to be up to date makes it race the factory. Every factory
+merge puts it behind `main` again, and each update means another run of the checks.
+
+On its turn the factory does what it does for a job, without the agents. It merges the latest base into the PR's
+branch and pushes it when the branch is behind, then waits for the PR's checks, re-running failed Actions jobs
+within `[ci] reruns`. If the base moved while the checks ran, it brings it in again (up to three times). Then it
+merges with `merge_method`. The PR has no job: it holds no `concurrency` slot, has no rounds, and costs nothing.
+
+No merger agent touches it. A conflict, failing checks, no checks, checks that don't finish within
+`[ci] timeout`, a base that keeps moving, or a PR closed or made a draft meanwhile takes it out of the queue,
+with a `### Factory: not merged` comment on the PR. It waits under **Waiting on you** until you press **Try
+again** (or run `factory queue-pr <n>` again) or **Remove**, and the queue goes on without it. Queued PRs are
+saved in `factory/jobs/outside-prs.json` and go back in the queue, in their order, when the server restarts.
+
 ## Concurrency and the queue
 
 Each repository has an **Auto-refresh** toggle in the web UI's top bar. While

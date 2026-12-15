@@ -193,7 +193,10 @@ conflict` or `the merger is fixing a failing check`), `Waiting for its turn
 ahead of it, `Waiting for main's checks · CI / tests` for a job held because its
 checks fail only as the base's own checks do (the text links to the base's first
 failing run), or `Merges after #N` for a job set aside until #N merges. A set-aside
-job still has its **Merge** button, which merges it without waiting. The strip under
+job still has its **Merge** button, which merges it without waiting. A pull request made outside the factory and
+queued with [`factory queue-pr`](/reference/cli#factory-queue-pr) has a card of its own, marked `outside`: the
+PR, its author and title, where it stands in the queue, and **Remove**. If the queue gives it back (a conflict or
+failing checks), it moves to **Waiting on you** with the reason, **Try again** and **Remove**. The strip under
 the title has one segment per step (intake, spec, build, review,
 approve, merge): finished steps are filled and the current one is coloured.
 A card in **Waiting on you** also says what it needs: the first line of the
@@ -688,6 +691,10 @@ origin starts with `vscode-webview://`; it posts only to the origin of the last 
   Only hex, `rgb()`/`rgba()` and `hsl()`/`hsla()` colours are used; anything else is left out. Each message
   replaces the last theme whole.
 - **From the page:** `{ type: "open", url }`, with an `https:` address on another site, for VS Code to open.
+
+The server sends `Content-Security-Policy: frame-ancestors 'self' vscode-webview: vscode-file:`, so only the page
+itself and desktop VS Code can show it in a frame; other websites can't. VS Code running in a browser (vscode.dev,
+code-server) isn't supported.
 
 Anything else is ignored. Questions such as "Run it anyway?" are asked in the page, in both modes, because a
 VS Code webview answers the browser's own confirmation box with "no" without showing it.

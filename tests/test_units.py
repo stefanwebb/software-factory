@@ -2837,3 +2837,23 @@ def test_fake_gh_state_survives_concurrent_changes(sandbox):
         assert run.returncode == 0, run.stderr
     assert sandbox.gh()["bumps"] == passes[0]
     assert sandbox.gh_calls() == [args] * 40
+
+
+def test_board_shows_outside_prs_in_merging_and_waiting():
+    from importlib import resources
+    static = resources.files("software_factory").joinpath("static")
+    js = static.joinpath("app.js").read_text()
+    grouped = js[js.index("function grouped("):]
+    grouped = grouped[:grouped.index("\n}\n")]
+    assert "S.state.outside" in grouped and '"needs-you" ? "waiting" : "merging"' in grouped
+    assert grouped.index("S.state.outside") < grouped.index("out.merging.sort(mergeOrder)")  # in line with the jobs
+    assert 'item.kind === "outside" ? outsideCard(item) : jobCard(item)' in js
+    card = js[js.index("function outsideCard("):]
+    card = card[:card.index("\n}\n")]
+    assert "innerHTML" not in card and "/outside-prs/${pr.pr}/${path}" in card
+    assert '"Try again", "retry"' in card and '"Remove", "remove"' in card
+    assert 'pr.status === "needs-you" ? button("Try again"' in card  # only a PR the queue gave back is tried again
+    waiting = js[js.index("const waitingIn = "):]
+    assert 'pr.status === "needs-you"' in waiting[:waiting.index(";\n")]
+    css = static.joinpath("app.css").read_text()
+    assert ".card.outside { cursor: default; }" in css

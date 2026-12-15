@@ -1,11 +1,11 @@
 ---
 title: "CLI"
-description: "The factory command: init, serve, stop, status, replay, doctor and token."
+description: "The factory command: init, serve, stop, status, queue-pr, replay, doctor and token."
 icon: "terminal"
 ---
 
 Every command works on the git repository containing the current directory.
-Pass `--repo <path>` to `serve`, `status`, `replay`, `doctor` or `token` to work on
+Pass `--repo <path>` to `serve`, `status`, `queue-pr`, `replay`, `doctor` or `token` to work on
 another one.
 
 ## factory init
@@ -241,6 +241,49 @@ count  jobs  kind        pattern         roles                   example
 suggest: Bash: uv run → add "uv run *" to [permissions] builder_bash
 ```
 
+## factory queue-pr
+
+Put a pull request made outside the factory, by you or by a Claude Code session on this computer, in the
+repository's [merge queue](/concepts/pipeline#pull-requests-made-outside-the-factory). It then merges in its
+turn with the factory's own jobs instead of racing them for an up-to-date `main`.
+
+```bash
+factory queue-pr <number> [--wait] [--remove] [--repo PATH]
+```
+
+The repository must be on the machine's list and its server running (`factory serve`). The PR must be open, not
+a draft, from a branch in this repository (not a fork), and target the repository's `base_branch`. A PR that
+belongs to a factory job is refused: press **Merge** on its job instead.
+
+On its turn the factory merges the base into the PR's branch and pushes it, when the branch is behind. It then
+waits for the PR's checks (re-running failed Actions jobs within `[ci] reruns`) and merges with `merge_method`.
+No agent works on the PR. A conflict, failing checks, no checks, a base that keeps moving, or a PR that was
+closed or turned into a draft takes it out of the queue. It then waits on you: the board shows it under
+**Waiting on you**, and a `### Factory: not merged` comment on the PR says why. The queue goes on without it.
+
+Only a program run on this computer by its user can queue a PR. The command sends the machine's local token,
+`~/.software-factory/local-token`, which only you can read and the agents' sandbox can't. That works while the
+page is shared with `factory serve --tailnet`, too.
+
+<ParamField path="--wait" type="flag">
+  Wait, printing where the PR stands, until it is merged (exit 0) or needs you (exit 1, with the reason).
+</ParamField>
+
+<ParamField path="--remove" type="flag">
+  Take the PR out of the merge queue instead, or off the board when it needs you. A turn under way stops.
+</ParamField>
+
+```text
+$ factory queue-pr 190 --wait
+PR #190 is in software-factory's merge queue (number 2 in line to merge).
+PR #190: number 1 in line to merge
+PR #190: merging: bringing in the base branch
+PR #190: merging: waiting for the checks
+Merged PR #190.
+```
+
+Exit status 2 means the command couldn't reach the server, or the repository isn't on the machine's list.
+
 ## factory replay
 
 Re-run a past job's issue and compare the replay with the original.
@@ -365,4 +408,5 @@ argument is refused, because it would land in your shell history.
 | `FACTORY_CLAUDE` | The `claude` executable, instead of `[claude] binary`. |
 | `FACTORY_GH` | The `gh` executable. |
 | `FACTORY_SRT` | The `srt` executable, instead of `[sandbox] binary`. |
+| `FACTORY_QUEUE_POLL` | Seconds between looks at a queued PR for `factory queue-pr --wait` (default 5). |
 | `FACTORY_TAILSCALE` | The `tailscale` executable for `factory serve --tailnet`, instead of the one on `PATH` or in the macOS app. |
