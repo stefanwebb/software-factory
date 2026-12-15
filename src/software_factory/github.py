@@ -169,6 +169,22 @@ class GitHub:
         data = await self._json("api", f"repos/{repo}/commits/{sha}")
         return int(_time(data["commit"]["committer"]["date"]).timestamp())
 
+    async def branch_head(self, repo: str, branch: str) -> str:
+        """The commit at the head of `branch` of `repo` ("owner/name")."""
+        return (await self._json("api", f"repos/{repo}/commits/{url_quote(branch, safe='')}"))["sha"]
+
+    async def compare(self, repo: str, base: str, head: str) -> str | None:
+        """How commit `head` of `repo` stands against `base`: "identical", "ahead", "behind" or "diverged"; None when
+        GitHub doesn't know one of them."""
+        try:
+            return (await self._json("api", f"repos/{repo}/compare/{base}...{head}"))["status"]
+        except RateLimited:
+            raise
+        except CommandError as e:
+            if re.search(r"HTTP (404|422)", e.output):
+                return None
+            raise
+
     # ---- issues ----------------------------------------------------------
 
     async def list_issues(self, label: str) -> list[dict]:
