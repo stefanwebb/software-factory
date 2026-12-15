@@ -799,7 +799,10 @@ Starting a server marks a repository's running jobs as interrupted, so a
 second `factory serve` must never start one, whatever port it is given. An OS
 lock (`flock` on `server.lock` in the machine folder) enforces this: `serve`
 takes it before any repository loads and holds it until it exits, and writes
-its pid, host, port and address into the file. A second `serve` that can't
+its pid, host, port and address into the file, with a `flags` record of the
+`--host`, `--port`, `--tailnet` and `--watch` it was given (as given, not
+resolved from config.toml), so the menu bar icon can start it again the same
+way after an update. A second `serve` that can't
 take it reads the port from the file, waits (up to about 30 seconds) for that
 server to answer `/api/ping`, has it re-read the list, prints its address and
 exits. The old check for a factory answering on the port stays, for servers
@@ -857,9 +860,27 @@ timer. A failed check (no `gh`, offline, signed out, rate-limited) changes
 nothing and writes one line to `menubar.log`. The menu then shows exactly one
 of **Check for updates…** or **Update to `<hash>`…**; an update only the
 server needed stops showing once that server has gone. Both items check again
-and say what was found in a dialog: installing from the menu is a later step,
-so for now **Update to…** names the commits and says to update the install by
-hand and restart the server and the icon.
+first.
+
+**The icon installs an update only on an install it knows how to update.**
+`selfupdate.py` (no PyObjC) works out once, at start, which kind of install is
+running: a `uv tool` install of the GitHub repository with no pinned revision
+(`direct_url.json` has a commit and no `requested_revision`, and `sys.prefix`
+holds a `uv-receipt.toml` with that one requirement, unpinned), a checkout of
+`main` whose `origin` is the GitHub repository and that runs from its own
+`.venv`, or anything else. Anything else never shows **Update to…**: its dialog
+says to update the install the way it was made. On the two others a newer
+commit is offered behind an **Update** / **Cancel** confirmation that says what
+happens to the server and its running jobs. The install runs on a worker thread,
+one at a time, with the menu's Start, Stop and Quit disabled: `uv tool upgrade
+software-factory`, or `gitops.update_checkout` (fast-forward only, so nothing is
+ever stashed or overwritten) and `uv sync --extra menubar`. When it worked and a
+server was connected, the icon reads `server.lock`, runs `factory stop --yes`,
+and only if that stopped the server, `factory serve --background` with the
+lock's `flags` (or, for a server from before `flags`, its host and port). A stop
+that fails leaves the server running; nothing is ever killed. The icon itself
+keeps running the code it loaded, so the last dialog asks to restart it, and it
+remembers the installed commit so the same update isn't offered again.
 
 **The running commit is found once, at start.** `__version__` never changes,
 so `revision.py` (no PyObjC; the server and the icon share it) says which

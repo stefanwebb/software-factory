@@ -181,10 +181,33 @@ to a server. It compares the head of `main` of `stefanwebb/software-factory` wit
 and the commit the server reports, not with the files on disk. A commit that is ahead of `main`, has diverged from it
 or isn't on GitHub is local work, not something to update; a server that doesn't say its commit counts as behind.
 Both menus then have one of two items above **About Software Factory**: **Update to `<hash>`…** when the icon or
-the connected server is behind, otherwise **Check for updates…**. Either one checks again and says what it found:
-up to date, the running commit can't be determined, what is newer, or why the check failed. Nothing is installed
-from the menu yet: **Update to…** says to update the install the way it was made and restart the server and the
-icon. A check that fails on its own (no `gh`, offline, signed out) changes nothing in the menu and writes
+the connected server is behind and the install can be updated from the menu, otherwise **Check for updates…**.
+Either one checks again first. A failed check, or one that finds nothing newer, says so in a dialog. A check that
+finds a newer commit asks before installing it.
+
+Two kinds of install can be updated from the menu:
+
+- a `uv tool` install from `https://github.com/stefanwebb/software-factory` with no pinned revision (no `@<ref>`,
+  `rev`, `tag` or `branch`): the icon runs `uv tool upgrade software-factory`;
+- a checkout of this repository on `main`, whose `origin` is `stefanwebb/software-factory` on GitHub and that runs
+  from its own `.venv`: the icon fast-forwards `main` (never stashing, resetting or overwriting anything; files in
+  the way, local commits or a merge under way stop it) and then runs `uv sync --extra menubar`.
+
+On any other install (another branch, a fork, a pinned revision, pip) the menu shows only **Check for updates…**,
+and a newer commit's dialog says to update the install the way it was made and restart the server and the icon.
+`$FACTORY_UV` names the `uv` command.
+
+The confirmation lists the commits and, when a server is running, says it will be stopped and started again in the
+background (a server started in a terminal comes back in the background too) and how many jobs are running, as
+**Stop server…** does. **Cancel** installs nothing. After **Update** the menu shows a disabled **Updating…**, and
+**Start server**, **Stop server…** and **Quit menu bar icon** are disabled until it ends. When the install worked and a
+server was running, the icon runs `factory stop --yes` and then `factory serve --background` with the flags the
+server was started with, which `factory serve` records in `server.lock` (a server from before that comes back on
+the host and port it used, without `--tailnet` or `--watch`). A server that doesn't stop is left running, on the old
+commit. The last dialog says what happened; the icon itself keeps running the old commit until you quit it and run
+`factory menubar` again. Every install command's output goes to `menubar.log`.
+
+A check that fails on its own (no `gh`, offline, signed out) changes nothing in the menu and writes
 `menubar: couldn't check for updates: <reason>` to `menubar.log`.
 
 **About Software Factory**, in both menus, opens the macOS About panel: the factory's name, version and mark, the

@@ -281,11 +281,13 @@ def cmd_serve(args: argparse.Namespace) -> int:
         fd = machine.lock_server()
     if fd is None:
         return _wait_for_holder(args)
+    # The flags as given, so the menu bar icon can start the server again the same way after an update.
+    flags = {"host": args.host, "port": args.port, "tailnet": bool(args.tailnet), "watch": args.watch}
     try:
         if args.background:  # no pid yet: a `factory stop` meanwhile mustn't signal an older server's
-            machine.write_server(fd, {"host": host, "port": port, "url": url})
+            machine.write_server(fd, {"host": host, "port": port, "url": url, "flags": flags})
         else:
-            machine.write_server(fd, {"pid": os.getpid(), "host": host, "port": port, "url": url})
+            machine.write_server(fd, {"pid": os.getpid(), "host": host, "port": port, "url": url, "flags": flags})
         if running_server(port):  # a server from before the lock, which doesn't take it
             return _already_running(port, url, args)
         if _port_in_use(host, port):

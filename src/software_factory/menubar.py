@@ -27,10 +27,11 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from . import __version__, machine, notify, revision, updates
+from . import __version__, machine, notify, revision, selfupdate, updates
 
 PING_TIMEOUT = 3.0
 STREAM_TIMEOUT = 15.0  # the server sends a keep-alive every 5 s, so this long a silence means it's gone
@@ -56,6 +57,9 @@ class Status:
     start_error: str | None = None
     server_commit: str | None = None  # the commit the connected server reports in /api/ping
     update: updates.Check | None = None  # the last check for a newer commit that worked
+    installable: bool = False  # this install can be updated from the menu
+    updating: bool = False  # an update from the menu is running
+    installed: str | None = None  # the commit an update from the menu installed
 
 
 @dataclass(frozen=True)
@@ -204,9 +208,13 @@ def _grouped(rows: list[tuple], several: bool, item: Callable[..., Item]) -> lis
 
 
 def update_item(status: Status) -> Item:
-    """Update to <commit>… while the last check's update still applies, else Check for updates…; both check again."""
+    """Updating… while an update runs; Update to <commit>… while the last check's update still applies and this
+    install can be updated from the menu, else Check for updates…; both check again."""
+    if status.updating:
+        return Item("Updating…", enabled=False)
     check = status.update
-    if check is not None and updates.applies(check, status.snapshot is not None, status.server_commit):
+    if status.installable and check is not None and updates.applies(check, status.snapshot is not None,
+                                                                     status.server_commit, status.installed):
         return Item(f"Update to {check.latest[:7]}…", ("check_updates",))
     return Item("Check for updates…", ("check_updates",))
 
@@ -216,11 +224,12 @@ def menu(status: Status) -> list[Item]:
     if snapshot is None:
         log = machine.log_path()
         items = [Item(title(f"Couldn't start: {status.start_error}"), enabled=False)] if status.start_error else []
-        items.append(Item("Starting server…", enabled=False) if status.starting else Item("Start server", ("start",)))
+        items.append(Item("Starting server…", enabled=False) if status.starting
+                     else Item("Start server", ("start",), enabled=not status.updating))
         return items + [Item("Show log", ("open_file", str(log)), enabled=log.exists()),
                         update_item(status),
                         Item("About Software Factory", ("about",)),
-                        Item("Quit menu bar icon", ("quit",))]
+                        Item("Quit menu bar icon", ("quit",), enabled=not status.updating)]
 
     url = status.url or f"http://localhost:{status.port}/"
     listed = [str(r.get("name")) for r in _repos(snapshot)]
@@ -253,10 +262,10 @@ def menu(status: Status) -> list[Item]:
         queued,
         auto,
         [Item("Open the board", ("open", board_url(url, listed[0]) if len(listed) == 1 else url)),
-         Item("Stop server…", ("stop", len(running))),
+         Item("Stop server…", ("stop", len(running)), enabled=not status.updating),
          update_item(status),
          Item("About Software Factory", ("about",))],
-        [Item("Quit menu bar icon", ("quit",))],
+        [Item("Quit menu bar icon", ("quit",), enabled=not status.updating)],
     ]
     out: list[Item] = []
     for section in sections:
@@ -360,21 +369,27 @@ class Client:
     """Finds the server, follows its events and tells `on_change` each new Status (from its own thread).
 
     With `check` (updates.check), it also checks GitHub for a newer commit than `own` (the icon's) and the server's:
-    when asked, and on each connect to a server."""
+    when asked, and on each connect to a server. With `kind` "uv-tool" or "checkout" (selfupdate.detect), it can
+    install that update and restart the server."""
 
     def __init__(self, on_change: Callable[[Status], None], transport: Transport | None = None,
                  read_server: Callable[[], dict | None] = machine.read_server, sleep: Callable[[float], None] = time.sleep,
-                 own: str | None = None, check: Callable[[str | None, str | None, bool], updates.Check] | None = None):
+                 own: str | None = None, check: Callable[[str | None, str | None, bool], updates.Check] | None = None,
+                 kind: selfupdate.Kind = "other", checkout: Path | None = None):
         self.on_change = on_change
         self.transport = transport or Transport()
         self.read_server = read_server
         self.sleep = sleep
         self.own = own
         self.check = check
-        self.status = Status()
+        self.kind = kind
+        self.checkout = checkout
+        self.installable = kind in selfupdate.UPDATABLE
+        self.status = Status(installable=self.installable)
         self._lock = threading.Lock()
         self._checking = False  # an automatic check is running
         self._again = False  # and another was asked for meanwhile
+        self._updating = False  # an update from the menu is running
 
     def _set(self, **changes: Any) -> None:
         with self._lock:
@@ -444,6 +459,44 @@ class Client:
                     return
                 self._again = False
 
+    def answer(self, check: updates.Check) -> tuple[updates.Dialog, bool]:
+        """What a check from the menu shows: the Update / Cancel confirmation (True) when its update applies and
+        this install can be updated from the menu, else a dialog that only informs (False)."""
+        status = self.status
+        connected = status.snapshot is not None
+        if self.installable and updates.applies(check, connected, status.server_commit, status.installed):
+            info = self.read_server() or {}
+            running = len(running_jobs(status.snapshot)) if connected else 0
+            old = not isinstance(info.get("flags"), dict)
+            return updates.confirmation(check, connected, running, old, info.get("host"), _port(info)), True
+        return updates.dialog(check, connected, status.server_commit, status.installed), False
+
+    def update(self, run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> selfupdate.Outcome | None:
+        """Install the last check's newest commit and, when a server was connected, restart it with the flags it was
+        started with. Blocks; one at a time (None when another is running)."""
+        with self._lock:
+            if self._updating:
+                return None
+            self._updating = True
+        try:
+            self._set(updating=True)
+            status = self.status
+            connected = status.snapshot is not None
+            info = self.read_server() if connected else None  # before anything is stopped
+            latest = status.update.latest if status.update is not None else None
+            outcome = restart(selfupdate.install(self.kind, self.checkout, latest, run), connected, info, run)
+            done = outcome.installed
+            print(f"menubar: update: installed={done.ok} commit={done.commit} reason={done.reason!r} "
+                  f"connected={outcome.connected} stop_error={outcome.stop_error!r} start_error={outcome.start_error!r}",
+                  file=sys.stderr, flush=True)
+            if outcome.installed.ok:
+                self._set(installed=outcome.installed.commit)
+            return outcome
+        finally:
+            self._set(updating=False)
+            with self._lock:
+                self._updating = False
+
     def _post(self, path: str, body: Any) -> str | None:
         port = self.status.port
         if port is None:
@@ -480,9 +533,10 @@ def _run(run: Callable[..., subprocess.CompletedProcess], argv: list[str]) -> su
     return run(argv, cwd=folder, stdin=subprocess.DEVNULL, capture_output=True, text=True)
 
 
-def start_server(run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> str | None:
-    """Run `factory serve --background`; None when it started, otherwise why not, in one line."""
-    result = _run(run, _factory("serve", "--background"))
+def start_server(run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+                 flags: Iterable[str] = ()) -> str | None:
+    """Run `factory serve --background` with `flags`; None when it started, otherwise why not, in one line."""
+    result = _run(run, _factory("serve", "--background", *flags))
     if result.returncode == 0:
         return None
     for line in (result.stderr or "").splitlines():
@@ -498,6 +552,17 @@ def stop_server(run: Callable[..., subprocess.CompletedProcess] = subprocess.run
         return None
     lines = [line for line in (result.stderr or "").splitlines() if line.strip()]
     return notify.plain(lines[-1], 500) if lines else f"exited with status {result.returncode}"
+
+
+def restart(installed: selfupdate.Installed, connected: bool, info: dict | None,
+            run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> selfupdate.Outcome:
+    """After an install: when it worked and a server was `connected`, stop it and start it again in the background
+    with the flags in its server.lock (`info`, read before the stop). A server that didn't stop is left running."""
+    if not installed.ok or not connected:
+        return selfupdate.Outcome(installed, connected)
+    if (error := stop_server(run)) is not None:
+        return selfupdate.Outcome(installed, connected, stop_error=error)
+    return selfupdate.Outcome(installed, connected, start_error=start_server(run, selfupdate.restart_flags(info)))
 
 
 # ---- the command ---------------------------------------------------------------------

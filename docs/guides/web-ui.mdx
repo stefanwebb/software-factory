@@ -636,8 +636,11 @@ merges an approved PR, switches Auto-refresh, and starts or stops the server. It
 says which commit of the factory is running, and when it was made; when the server (whose `/api/ping` answer has
 its `commit`) runs another commit, it shows both. When it starts and each time it connects to a server, it asks
 GitHub whether `main` has a newer commit than the icon or the server runs; the menu then shows **Update to
-`<hash>`…** instead of **Check for updates…**. Both check again and show what they found in a dialog; updating
-is still done by hand, by updating the install and restarting the server and the icon. It needs the `menubar` extra; see
+`<hash>`…** instead of **Check for updates…**. Both check again. On a `uv tool` install from GitHub with no pinned
+revision, or a checkout of `main` with its own `.venv`, a newer commit is installed after an **Update** / **Cancel**
+confirmation, and a running server is stopped and started again in the background with the flags it was started
+with; the icon keeps running the old commit until you restart it. Any other install is updated the way it was
+made. It needs the `menubar` extra; see
 [`factory menubar`](/reference/cli#factory-menubar).
 
 ## Install it as an app

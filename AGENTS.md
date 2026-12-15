@@ -48,7 +48,8 @@ built by the factory itself. Read `DESIGN.md` for how it works and why.
 - `menubar.py`: `factory menubar`, the macOS menu bar icon, a client of the server in its own process: the icon
   and menu worked out from the server's state, following its events, the actions (no PyObjC); `menubar_app.py`:
   its thin AppKit layer, the only module that imports PyObjC; `updates.py`: the icon's check for a newer factory
-  commit on GitHub, and what its dialogs say
+  commit on GitHub, and what its dialogs say; `selfupdate.py`: which kind of install is running, and installing an
+  update from the menu (`uv tool upgrade`, or a checkout's fast-forward and `uv sync`)
 - `hub.py`: one `Factory` per listed repository, on one event bus; `notify.py`: desktop notifications
 - `deps.py`: `Depends on #N` declarations between queued issues, cycles, start order
 - `followups.py`: agents' suggested follow-ups: recording, de-duplication, `follow-ups.md`, the filed issue's body and the new-issue link
@@ -73,7 +74,8 @@ built by the factory itself. Read `DESIGN.md` for how it works and why.
   desktop notifications instead of showing them; `fake_bin/tailscale` records its calls and plays connected,
   disconnected, already-serving or failing (`$FAKE_TAILSCALE`) for `factory serve --tailnet`; its `serve-pending`
   mode waits for Serve to be enabled (`<log>.enable`), `<log>.exit` makes a running `serve` exit, and
-  `<log>.funnel` turns Funnel on in a started `serve`'s status
+  `<log>.funnel` turns Funnel on in a started `serve`'s status; `fake_bin/uv` (`$FACTORY_UV`) records the menu bar
+  icon's `uv` calls and installs nothing (`$FAKE_UV_FAIL` makes it fail)
 
 ## Conventions
 
