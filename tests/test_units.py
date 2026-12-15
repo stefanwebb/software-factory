@@ -1084,6 +1084,33 @@ def test_embed_mode():
     assert out == [True, True, False, False, False, False, False]
 
 
+def test_app_js_review_message():
+    out = _run_app_js(("reviewMessage",), "[reviewMessage('r', '1-x'), reviewMessage('r', '1-x', 'a/b.py'),"
+                      " reviewMessage('r', '1-x', null)]")
+    assert out == [{"type": "review", "repo": "r", "job": "1-x"},
+                   {"type": "review", "repo": "r", "job": "1-x", "path": "a/b.py"},
+                   {"type": "review", "repo": "r", "job": "1-x"}]
+
+
+def test_app_js_pr_files_url():
+    cases = ["https://github.com/o/r/pull/3", "https://github.com/o/r/pull/3/", None, "", 3]
+    out = _run_app_js(("prFilesUrl",), f"{json.dumps(cases)}.map((u) => prFilesUrl(u))")
+    assert out == ["https://github.com/o/r/pull/3/files"] * 2 + [None] * 3
+
+
+def test_app_js_review_changes_button():
+    from importlib import resources
+    js = resources.files("software_factory").joinpath("static/app.js").read_text()
+    body = js[js.index("async function renderChanges("):]
+    body = body[:body.index("\n}\n")]
+    assert "innerHTML" not in body
+    assert "postToParent(reviewMessage(S.repo, job.id))" in body
+    assert "postToParent(reviewMessage(S.repo, job.id, f.path))" in body
+    assert "openExternal(prFilesUrl(job.pr_url))" in body
+    assert "inEditor && !f.binary" in body  # binary rows stay text
+    assert "${inEditor}:${!!job.pr_url}" in body  # a new mode or PR rebuilds the section
+
+
 def test_app_js_approve_escalation():
     def job(stage, *requests):
         return {"stage": stage, "requests": [{"step": s, "cause": c} for s, c in requests]}
@@ -1139,6 +1166,50 @@ def test_accept_message_origins():
              " at('vscode-webview://abc', { type: 'theme', kind: 'light' })]; })()")
     assert _run_app_js(names, setup) == [True, False, False, False, False, False, False, False, False, False, False,
                                          False, False, False, True]
+
+
+def test_app_js_accept_job_tab():
+    names = ("isColor", "THEME_MAP", "themeTokens", "acceptMessage", "JOB_ID", "validRepoName", "validJobTab")
+    good = [{"repo": "my repo", "job": "012-fix-it"}, {"repo": None, "job": None}, {"repo": "r" * 100, "job": "a"}]
+    bad = [{"repo": "r", "job": None}, {"repo": None, "job": "012-x"}, {"repo": 3, "job": "012-x"},
+           {"repo": "r", "job": 12}, {"repo": "r" * 101, "job": "012-x"}, {"repo": "", "job": "012-x"},
+           {"repo": "a\nb", "job": "012-x"}, {"repo": "r", "job": "../x"}, {"repo": "r", "job": "a/b"},
+           {"repo": "r", "job": "a" * 121}, {"repo": "r"}, {}]
+    messages = [{"type": "jobTab", **m} for m in good + bad]
+    setup = (f"(() => {{ const parent = {{}}; const at = (data, origin = 'vscode-webview://abc') =>"
+             f" acceptMessage({{ origin, data, source: parent }}, parent, {{}}) !== null;"
+             f" return [...{json.dumps(messages)}.map((m) => at(m)),"
+             f" at({{ type: 'jobTab', repo: 'r', job: 'j' }}, 'https://x')]; }})()")
+    assert _run_app_js(names, setup) == [True] * len(good) + [False] * (len(bad) + 1)
+
+
+def test_app_js_editor_job():
+    names = ("jobAddress", "editorJob")
+    repos = {"my repo": {"jobs": {"012-fix-it": {"id": "012-fix-it", "issue": 12, "title": "Fix it"}}},
+             "empty": {"jobs": {}}, "loading": {}}
+    want = {"type": "openJob", "repo": "my repo", "job": "012-fix-it", "issue": 12, "title": "Fix it"}
+    calls = [("#/r/my%20repo/job/012-fix-it", "vscode-webview://abc", None),
+             ("#/r/my%20repo/job/012-fix-it", "vscode-webview://abc", "other"),
+             ("#/r/my%20repo/job/012-fix-it", None, None),
+             ("#/r/my%20repo/job/012-fix-it", "vscode-webview://abc", "012-fix-it"),
+             ("#/r/my%20repo", "vscode-webview://abc", None),
+             ("#/r/my%20repo/graph", "vscode-webview://abc", None),
+             ("#/r/my%20repo/job/013-other", "vscode-webview://abc", None),
+             ("#/r/empty/job/012-fix-it", "vscode-webview://abc", None),
+             ("#/r/loading/job/012-fix-it", "vscode-webview://abc", None),
+             ("#/r/nope/job/012-fix-it", "vscode-webview://abc", None),
+             ("#/r/%E0%A4%A/job/012-fix-it", "vscode-webview://abc", None),
+             ("#/r/toString/job/constructor", "vscode-webview://abc", None),
+             ("#/settings", "vscode-webview://abc", None)]
+    out = _run_app_js(names, f"{json.dumps(calls)}.map(([h, o, s]) => editorJob(h, o, {json.dumps(repos)}, s))")
+    assert out == [want, want] + [None] * (len(calls) - 2)
+
+
+def test_app_js_job_tab_mode():
+    cases = ["?embed=vscode&tab=job", "?tab=job&embed=vscode", "?embed=vscode", "?tab=job", "?embed=code&tab=job",
+             "?embed=vscode&tab=board", "?embed=vscode&tab=JOB", ""]
+    out = _run_app_js(("embedMode", "jobTabMode"), f"{json.dumps(cases)}.map(jobTabMode)")
+    assert out == [True, True, False, False, False, False, False, False]
 
 
 def test_external_url():

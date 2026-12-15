@@ -1,5 +1,6 @@
 "use strict";
-// Finding the machine's one factory server: server.lock says where it is, /api/ping confirms it is there.
+// Finding the machine's one factory server (server.lock says where it is, /api/ping confirms it is there), and reading
+// JSON from it.
 
 const fs = require("fs");
 const http = require("http");
@@ -31,19 +32,20 @@ function readLock(home) {
   return { url: url.href, origin: url.origin };
 }
 
-// Whether a factory server answers GET <url>api/ping within timeoutMs. Never rejects.
-function ping(url, timeoutMs) {
+// GET url within timeoutMs and at most maxBytes: { ok: true, data } when it answers 200 with a JSON object, else
+// { ok: false, error }. Never rejects.
+function fetchJson(url, timeoutMs, maxBytes) {
   return new Promise((resolve) => {
     let target;
     try {
-      target = new URL("api/ping", url);
+      target = new URL(url);
     } catch {
-      resolve(false);
+      resolve({ ok: false, error: "not a valid address" });
       return;
     }
     let req = null;
     let done = false;
-    const timer = setTimeout(() => finish(false), timeoutMs);
+    const timer = setTimeout(() => finish({ ok: false, error: "no answer in time" }), timeoutMs);
     function finish(answer) {
       if (done) return;
       done = true;
@@ -53,34 +55,59 @@ function ping(url, timeoutMs) {
     }
     const get = target.protocol === "https:" ? https.get : target.protocol === "http:" ? http.get : null;
     if (!get) {
-      finish(false);
+      finish({ ok: false, error: "not an http(s) address" });
       return;
     }
     req = get(target, (res) => {
       if (res.statusCode !== 200) {
-        finish(false);
+        finish({ ok: false, error: `the server answered ${res.statusCode}` });
         return;
       }
       let body = "";
       res.setEncoding("utf8");
       res.on("data", (chunk) => {
         body += chunk;
-        if (body.length > 65536) finish(false);
+        if (body.length > maxBytes) finish({ ok: false, error: "the answer was too large" });
       });
       res.on("end", () => {
         let data;
         try {
           data = JSON.parse(body);
         } catch {
-          finish(false);
+          finish({ ok: false, error: "the answer wasn't JSON" });
           return;
         }
-        finish(!!data && typeof data === "object" && !Array.isArray(data) && data.app === "software-factory");
+        if (!data || typeof data !== "object" || Array.isArray(data)) {
+          finish({ ok: false, error: "the answer wasn't a JSON object" });
+          return;
+        }
+        finish({ ok: true, data });
       });
-      res.on("error", () => finish(false));
+      res.on("error", (err) => finish({ ok: false, error: String(err && err.message) }));
     });
-    req.on("error", () => finish(false));
+    req.on("error", (err) => finish({ ok: false, error: String(err && err.message) }));
   });
+}
+
+// Whether a factory server answers GET <url>api/ping within timeoutMs. Never rejects.
+async function ping(url, timeoutMs) {
+  let target;
+  try {
+    target = new URL("api/ping", url).href;
+  } catch {
+    return false;
+  }
+  const answer = await fetchJson(target, timeoutMs, 65536);
+  return answer.ok && answer.data.app === "software-factory";
+}
+
+const GET_JSON_TIMEOUT = 5000;
+const GET_JSON_MAX_BYTES = 4 * 1024 * 1024;
+
+// GET url (an http(s) address on the server): { ok: true, data } for a 200 answer with a JSON object, else
+// { ok: false, error }. At most 4 MB, within timeoutMs (5 s by default). Never rejects.
+function getJson(url, timeoutMs = GET_JSON_TIMEOUT) {
+  return fetchJson(url, timeoutMs, GET_JSON_MAX_BYTES);
 }
 
 const PING_TIMEOUT = 2000;
@@ -92,4 +119,4 @@ async function findServer(home) {
   return { running: false };
 }
 
-module.exports = { factoryHome, readLock, ping, findServer, PING_TIMEOUT };
+module.exports = { factoryHome, readLock, ping, getJson, findServer, PING_TIMEOUT };
