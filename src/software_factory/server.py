@@ -84,6 +84,11 @@ from .store import Refused
 
 LOOPBACK = {"localhost", "127.0.0.1", "::1"}
 UNCACHED = ("/", "/sw.js", "/manifest.webmanifest")
+# Who may show the page in a frame, so another website can't frame it and trick a click on its buttons.
+# 'self': the page itself. vscode-webview: the VS Code webview iframe that hosts the embed (?embed=vscode).
+# vscode-file: frame-ancestors checks every ancestor, and desktop VS Code's workbench (the webview's parent)
+# is served from vscode-file://vscode-app. A normal website can't be served from either VS Code scheme.
+FRAME_ANCESTORS = "frame-ancestors 'self' vscode-webview: vscode-file:"
 PAGE_PING = 5  # seconds between keep-alives on the page's stream: how soon a closed page stops counting
 MAX_LOGIN = 256  # characters of a Tailscale login kept
 
@@ -251,6 +256,7 @@ def create_app(target: Hub | Factory) -> FastAPI:
             if not (request.headers.get("content-type") or "").startswith("application/json"):
                 return PlainTextResponse("send JSON", status_code=415)
         response = await call_next(request)
+        response.headers["Content-Security-Policy"] = FRAME_ANCESTORS
         if request.url.path in UNCACHED or request.url.path.startswith("/static/"):
             response.headers["Cache-Control"] = "no-cache"
         return response
