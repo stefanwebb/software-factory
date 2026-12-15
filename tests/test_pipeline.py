@@ -827,6 +827,156 @@ async def test_cancel_and_resume(sandbox):
     assert job["stage"] == "approved", job.get("error")
 
 
+async def running(job: dict, agent: str) -> None:
+    """Wait until `agent` has a run going on `job`."""
+    for _ in range(200):
+        if any(r["agent"] == agent and r["status"] == "running" for r in job["runs"]):
+            return
+        await asyncio.sleep(0.05)
+    raise TimeoutError(f"{agent} never started on {job['id']}")
+
+
+def notes(job: dict) -> list[str]:
+    return [a["text"] for a in job["activity"]]
+
+
+async def test_pause_during_spec_holds_before_build_and_resume_skips_spec(sandbox):
+    sandbox.add_issue(40, "Pause me")
+    sandbox.scenario(**{"spec-writer": [{"_sleep": 1.5}, {}]})
+    f = sandbox.factory()
+    job = await f.run_issue(40)
+    await running(job, "spec-writer")
+    f.pause(job["id"])
+    assert job["pause_requested"] and job["stage"] == "spec"
+    await settle(f)
+    assert job["stage"] == "paused" and job["resume_stage"] == "build" and not job["pause_requested"]
+    assert job["ended"] and "paused before build" in notes(job)
+    assert (f.job_dir(job) / "spec.md").exists()
+    assert [r["agent"] for r in job["runs"]] == ["intake", "spec-writer"]
+    assert json.loads((f.job_dir(job) / "job.json").read_text())["stage"] == "paused"
+    issue = sandbox.gh()["issues"]["40"]
+    assert not any("paus" in c["body"].lower() for c in issue["comments"])
+
+    await f.resume(job["id"])
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+    assert [r["agent"] for r in job["runs"]].count("spec-writer") == 1
+    assert job["resume_stage"] is None and "resumed at build" in notes(job)
+
+
+async def test_pause_during_review_holds_before_the_next_build_round(sandbox):
+    sandbox.add_issue(41, "Pause in review")
+    sandbox.scenario(**{"reviewer-code": [{"_sleep": 1.5, "verdict": "CHANGES",
+                                           "findings": [{"location": "feature.txt:1", "problem": "say more"}]},
+                                          {"verdict": "PASS"}]})
+    f = sandbox.factory()
+    job = await f.run_issue(41)
+    await running(job, "reviewer-code")
+    f.pause(job["id"])
+    await settle(f)
+    assert job["stage"] == "paused" and job["resume_stage"] == "build" and job["round"] == 2
+    assert [r["agent"] for r in job["runs"]].count("builder") == 1
+
+    await f.resume(job["id"])
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+
+
+async def test_pause_request_is_dropped_when_intake_asks_the_author(sandbox):
+    sandbox.add_issue(42, "Unclear")
+    sandbox.scenario(intake=[{"_sleep": 1.5, "decision": "NEEDS-INFO", "questions": ["Which?"]}])
+    f = sandbox.factory()
+    job = await f.run_issue(42)
+    await running(job, "intake")
+    f.pause(job["id"])
+    await settle(f)
+    assert job["stage"] == "needs-info" and not job["pause_requested"]
+    assert "pause request dropped: the step ended in needs-info" in notes(job)
+
+
+async def test_dont_pause_lets_the_job_carry_on(sandbox):
+    sandbox.add_issue(43, "Changed my mind")
+    sandbox.scenario(**{"spec-writer": [{"_sleep": 1.5}, {}]})
+    f = sandbox.factory()
+    job = await f.run_issue(43)
+    await running(job, "spec-writer")
+    f.pause(job["id"])
+    with pytest.raises(Refused, match="already pausing"):
+        f.pause(job["id"])
+    f.unpause(job["id"])
+    assert not job["pause_requested"] and "pause request withdrawn" in notes(job)
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+    assert [a["action"] for a in job["actions"]] == ["run", "pause", "unpause"]
+
+
+async def test_cancel_drops_a_pause_request(sandbox):
+    sandbox.add_issue(50, "Pause then cancel")
+    sandbox.scenario(**{"spec-writer": [{"_sleep": 30}, {}]})
+    f = sandbox.factory()
+    job = await f.run_issue(50)
+    await running(job, "spec-writer")
+    f.pause(job["id"])
+    await f.cancel(job["id"])
+    assert job["stage"] == "cancelled" and job["resume_stage"] == "spec" and not job["pause_requested"]
+    assert "pause request dropped: cancelled" in notes(job)
+
+
+async def test_paused_job_frees_its_slot(sandbox):
+    sandbox.add_issue(44, "First")
+    sandbox.add_issue(45, "Second")
+    sandbox.scenario(**{"spec-writer": [{"_sleep": 1.5}, {}]})
+    f = sandbox.factory(concurrency=1)
+    first = await f.run_issue(44)
+    await running(first, "spec-writer")
+    f.pause(first["id"])
+    await settle(f)
+    assert first["stage"] == "paused" and f.slots_used() == 0
+    await f.watch_tick()
+    second = f.store.by_issue(45)
+    assert second and second["id"] in f.tasks and first["id"] not in f.tasks
+    await settle(f)
+    assert first["stage"] == "paused" and second["stage"] == "approved", second.get("error")
+
+
+async def test_pause_is_refused_in_merging_and_when_not_running(sandbox):
+    sandbox.add_issue(46, "Escalates")
+    sandbox.scenario(approver=[{"decision": "ESCALATE", "for_human": "OK?"}])
+    f = sandbox.factory()
+    held = await f.run_issue(46)
+    await settle(f)
+    assert held["stage"] == "needs-human"
+    with pytest.raises(Refused, match="isn't running a step"):
+        f.pause(held["id"])
+    with pytest.raises(Refused, match="isn't running a step"):
+        f.unpause(held["id"])
+
+    sandbox.add_issue(49, "Running")
+    sandbox.scenario(**{"spec-writer": [{"_sleep": 1.5}, {}]})
+    job = await f.run_issue(49)
+    await running(job, "spec-writer")
+    with pytest.raises(Refused, match="has no pause request"):
+        f.unpause(job["id"])
+    await settle(f)
+    assert job["stage"] == "approved", job.get("error")
+
+    merging = f.store.create({"number": 47, "title": "Merging", "url": "u"})
+    merging["stage"] = "merging"
+    f.tasks[merging["id"]] = asyncio.get_running_loop().create_future()  # as if its merge step were running
+    with pytest.raises(Refused, match="is merging; it can't be paused"):
+        f.pause(merging["id"])
+    del f.tasks[merging["id"]]
+
+    stopped = f.store.create({"number": 48, "title": "Stopped", "url": "u"})
+    stopped["stage"] = "build"
+    stopped["runs"].append({"id": "01-builder", "status": "running", "kind": "agent"})
+    f.store.save(stopped)
+    g = sandbox.factory()  # startup marks the run interrupted: the job is stopped, with no task
+    assert g.store.get(stopped["id"])["error"]
+    with pytest.raises(Refused, match="isn't running a step"):
+        g.pause(stopped["id"])
+
+
 async def test_restart_marks_interrupted_jobs(sandbox):
     sandbox.add_issue(32, "Interrupted")
     f = sandbox.factory()

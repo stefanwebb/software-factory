@@ -910,7 +910,8 @@ def test_app_js_merging_column():
                                 "mergeOrder", "ordinal", "mergeStatus")
     buckets = [{"stage": "merging"}, {"stage": "approved", "merge_after": 5}, {"stage": "approved"},
                {"stage": "merging", "error": "x"}, {"stage": "needs-human"}, {"stage": "cancelled"},
-               {"stage": "merged"}, {"stage": "build"}, {"stage": "on-hold"}]
+               {"stage": "merged"}, {"stage": "build"}, {"stage": "on-hold"},
+               {"stage": "paused", "resume_stage": "build"}]
     line = [{"id": "002-b", "stage": "merging", "merge_position": 2},
             {"id": "001-a", "stage": "approved", "merge_after": 5, "merge_position": None},
             {"id": "004-d", "stage": "merging", "merge_position": 0, "merge_phase": "checks"},
@@ -930,7 +931,7 @@ def test_app_js_merging_column():
     parity = [{"stage": "needs-info"}, {"stage": "needs-human"}, {"stage": "approved", "pr": 7},
               {"stage": "build", "error": "boom"}, {"stage": "cancelled"}, {"stage": "build"},
               {"stage": "approved", "pr": 7, "merge_after": 3}, {"stage": "merging", "merge_position": 1},
-              {"stage": "on-hold"}]
+              {"stage": "on-hold"}, {"stage": "paused", "resume_stage": "build"}]
     script = (code + "console.log(JSON.stringify({"
               f"buckets: {json.dumps(buckets)}.map(bucket),"
               f"order: {json.dumps(line)}.sort(mergeOrder).map((j) => j.id),"
@@ -941,7 +942,7 @@ def test_app_js_merging_column():
               "}));")
     out = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
     assert out["buckets"] == ["merging", "merging", "waiting", "waiting", "waiting", "waiting", "done", "running",
-                              "held"]  # a held job shows as its issue in the Queue, not as a card
+                              "held", "waiting"]  # a held job shows as its issue in the Queue, not as a card
     assert out["order"] == ["004-d", "003-c", "002-b", "001-a"]
     assert out["statuses"] == [
         {"tone": "info", "text": "Merging now · waiting for the checks"},
@@ -958,6 +959,54 @@ def test_app_js_merging_column():
     assert out["slots"] == [True, False]
     assert out["needs"] == [notify.needs_you(job) for job in parity]
     assert out["needs"][2] == "Approved: PR #7 is ready to merge" and out["needs"][6] is None
+    assert out["needs"][9] is None  # paused: the person who paused it knows
+
+
+def test_app_js_pause_labels():
+    import shutil
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    code = _app_js_declarations("RUNNING", "STEPS", "stopped", "pausing", "setAside", "callToAction", "progress")
+    jobs = [{"stage": "paused", "resume_stage": "build", "runs": [{"step": "spec"}]},
+            {"stage": "spec", "active": True, "pause_requested": True, "runs": []},
+            {"stage": "spec", "active": True, "pause_requested": False, "runs": []},
+            {"stage": "build", "error": "boom", "pause_requested": True, "runs": []}]
+    script = (code + f"const jobs = {json.dumps(jobs)};"
+              "console.log(JSON.stringify({cta: jobs.map(callToAction), at: jobs.map((j) => progress(j))}));")
+    out = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    assert out["cta"][0] == {"tone": "idle", "text": "Paused before build"}
+    assert out["cta"][1] == {"tone": "idle", "text": "Pausing after spec"}
+    assert out["cta"][2] is None
+    assert out["cta"][3]["text"] == "Stopped · resume to continue"
+    assert out["at"][0] == {"at": 2, "tone": "idle"}  # at build, where it will resume
+    assert out["at"][1] == {"at": 1, "tone": "info live"}
+
+
+def test_paused_stage_and_store_pause():
+    from software_factory import store
+    assert "paused" in store.WAITING and "paused" not in RUNNING
+    for step in ("intake", "spec", "build", "review", "approve"):
+        assert "paused" in TRANSITIONS[step]
+    assert "paused" not in TRANSITIONS["merging"]
+    assert TRANSITIONS["paused"] == {*RUNNING, "rejected"}
+
+    job = {"id": "001-x", "stage": "merging", "resume_stage": None, "pause_requested": True, "ended": None,
+           "round": 1}
+    store.pause(job, "approve")  # approve sent it on to merging: held before merging
+    assert job["stage"] == "paused" and job["resume_stage"] == "merging" and job["ended"]
+    assert not job["pause_requested"]
+    move(job, "merging")
+    assert job["resume_stage"] is None and job["ended"] is None
+
+    job.update(stage="build", pause_requested=True)
+    with pytest.raises(Refused):
+        store.pause(job, "merging")  # merging → build can't be held
+    with pytest.raises(Refused):
+        store.pause({**job, "stage": "needs-human"}, "build")  # not a running stage
+    assert job["stage"] == "build" and job["pause_requested"]
+    move(job, "rejected")
+    assert not job["pause_requested"]
 
 
 def test_app_js_base_pill():

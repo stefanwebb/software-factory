@@ -3,7 +3,9 @@
 "use strict";
 
 const RUNNING = ["intake", "spec", "build", "review", "approve", "merging"];
-const WAITING = ["needs-info", "needs-human", "approved", "cancelled"];
+const WAITING = ["needs-info", "needs-human", "approved", "cancelled", "paused"];
+// The steps a running job can be paused after (not merging).
+const PAUSABLE = ["intake", "spec", "build", "review", "approve"];
 const STEPS = ["intake", "spec", "build", "review", "approve", "merge"];
 // A running job holds one of the `concurrency` slots, except while it waits for its turn to merge.
 const holdsSlot = (j) => RUNNING.includes(j.stage) && !(j.merge_position > 0);
@@ -343,6 +345,8 @@ const COLUMNS = [
 
 // A job that stopped with an error stays in its stage until someone resumes it.
 const stopped = (job) => !!job.error && RUNNING.includes(job.stage);
+// A running job asked to pause: it holds once its current step ends.
+const pausing = (job) => !!job.pause_requested && job.active && RUNNING.includes(job.stage);
 
 // A job that intake put on hold shows as its issue, back in the queue and held by what it depends on.
 const onHold = (job) => job.stage === "on-hold";
@@ -429,7 +433,7 @@ function progress(job) {
     tone = "warn";
   } else {
     const last = job.runs[job.runs.length - 1];
-    step = (stage === "cancelled" && job.resume_stage) || (last ? last.step : "intake");
+    step = ((stage === "cancelled" || stage === "paused") && job.resume_stage) || (last ? last.step : "intake");
     if (stage === "needs-human") tone = "warn";
   }
   if (step === "merging" || step === "merge-gate" || step === "ci") step = "merge";
@@ -456,6 +460,8 @@ function callToAction(job) {
   if (setAside(job)) return null;  // the Merging column says when it merges
   if (job.stage === "approved") return { tone: "ok", text: `Approved · PR #${job.pr} is ready to merge` };
   if (job.stage === "cancelled") return { tone: "idle", text: `Cancelled during ${job.resume_stage || "a step"}` };
+  if (job.stage === "paused") return { tone: "idle", text: `Paused before ${job.resume_stage || "the next step"}` };
+  if (pausing(job)) return { tone: "idle", text: `Pausing after ${job.stage}` };
   return null;
 }
 
@@ -1178,7 +1184,8 @@ function setTab(t) {
 
 // What a person did to a job (job.actions), and who: a Tailscale login, or null for this computer.
 const ACTED = { run: "run", answer: "answered", feedback: "feedback", reject: "rejected",
-                merge: "merge requested", cancel: "cancelled", resume: "resumed" };
+                merge: "merge requested", cancel: "cancelled", resume: "resumed",
+                pause: "pause requested", unpause: "pause withdrawn" };
 const actedText = (a) => `${ACTED[a.action] || a.action} by ${a.by ?? "this computer"}`;
 
 function renderDetail(full) {
@@ -1273,7 +1280,7 @@ function textForm(placeholder, submitLabel, onSubmit, cancel) {
 }
 
 function renderActions(job) {
-  const key = `${job.id}:${job.stage}:${job.active}:${!!job.error}`;
+  const key = `${job.id}:${job.stage}:${job.active}:${!!job.error}:${!!job.pause_requested}`;
   if (S.actionKey === key) return;
   S.actionKey = key;
   const el = $("d-actions");
@@ -1304,10 +1311,12 @@ function renderActions(job) {
   };
   const parts = [];
   if (job.active) {
+    if (pausing(job)) parts.push(h("div", { class: "cta idle" }, `Pausing after ${job.stage}`), btn("Don't pause", "unpause"));
+    else if (PAUSABLE.includes(job.stage)) parts.push(btn("Pause", "pause"));
     parts.push(btn("Cancel", "cancel", "danger"));
   } else if (RUNNING.includes(job.stage)) {
     parts.push(btn("Resume", "resume", "primary"), btn("Cancel", "cancel", "danger"));
-  } else if (job.stage === "cancelled") {
+  } else if (job.stage === "cancelled" || job.stage === "paused") {
     parts.push(btn(`Resume at ${job.resume_stage}`, "resume", "primary"), ...rejectToggle());
   } else if (onHold(job)) {
     parts.push(btn("Run now, without waiting", "resume", "primary"), ...rejectToggle());

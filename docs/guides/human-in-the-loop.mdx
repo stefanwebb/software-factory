@@ -1,6 +1,6 @@
 ---
 title: "Human in the loop"
-description: "Answer questions, give feedback, merge, reject, cancel and resume: everything you can do to a job."
+description: "Answer questions, give feedback, merge, reject, pause, cancel and resume: everything you can do to a job."
 icon: "user-check"
 ---
 
@@ -29,6 +29,7 @@ flowchart LR
         nh(["needs-human<br/>blocked or escalated"])
         ap(["approved<br/>ready to merge"])
         ca(["cancelled<br/>you stopped it"])
+        pa(["paused<br/>you paused it"])
     end
     ni -->|Answer| intake[intake reruns]
     ni -.->|author replies on GitHub,<br/>then Auto-refresh checks| intake
@@ -37,16 +38,18 @@ flowchart LR
     ap -->|Feedback| build
     ap -->|Merge| merging["merge step:<br/>latest base · PR checks · merge"]
     ca -->|Resume| back[back to its stage]
-    ni & oh & nh & ap & ca -->|Reject| rejected([rejected])
+    pa -->|Resume| next[on to its next stage]
+    ni & oh & nh & ap & ca & pa -->|Reject| rejected([rejected])
 ```
 
 ## Actions by stage
 
 | Stage | Label on the issue | Actions |
 |---|---|---|
-| running, active | none | **Cancel** |
+| running, active | none | **Pause** (or **Don't pause**), **Cancel**; only **Cancel** while `merging` |
 | running, stopped with an error | none | **Resume**, **Cancel** |
 | `cancelled` | none | **Resume at `<stage>`**, **Reject** |
+| `paused` | none | **Resume at `<stage>`**, **Reject** |
 | `needs-info` | `factory:needs-info` | **Answer**, **Reject** |
 | `on-hold` | none | **Run now, without waiting**, **Reject** |
 | `needs-human` | `factory:needs-human` | **Feedback**, **Reject** |
@@ -172,11 +175,23 @@ flowchart LR
     remote branch and the worktree, and writes `rejection.md`. It posts no
     comment.
   </Accordion>
-  <Accordion title="Cancel and Resume" icon="pause">
+  <Accordion title="Pause, Cancel and Resume" icon="pause">
     **Cancel** stops a running job immediately: its process group is killed
     and the job parks in `cancelled`, remembering the stage it was in.
     **Resume** continues from there. Resume also reruns a step that stopped
     with an error, or one interrupted by a server restart.
+
+    **Pause** keeps the work of the step that is running: the agent carries
+    on, and when the step ends the job parks in `paused` instead of starting
+    its next stage. The card says `Pausing after <step>` until then, and
+    `Paused before <stage>` after. A paused job holds no `concurrency` slot,
+    and **Resume at `<stage>`** continues from there without redoing
+    anything. **Don't pause** withdraws the request while the step is still
+    running. A step that ends by asking a person (`needs-info`,
+    `needs-human`), or stops with an error, drops the request, as does
+    **Cancel**; a server restart keeps it. A job that is `merging` can't be
+    paused, but a pause during approve holds the job before it merges.
+    Nothing is posted on the issue or the PR.
   </Accordion>
 </AccordionGroup>
 

@@ -17,21 +17,23 @@ from .config import Config
 RUNNING = ("intake", "spec", "build", "review", "approve", "merging")
 # "on-hold": intake found that the issue builds on another issue's work that isn't merged yet. The job waits,
 # and its issue is back in the queue, held by `Depends on #N`, until that work has merged.
-WAITING = ("needs-info", "on-hold", "needs-human", "approved", "cancelled")
+# "paused": the user asked to pause the job; its step ended and it waits before `resume_stage` (see `pause`).
+WAITING = ("needs-info", "on-hold", "needs-human", "approved", "cancelled", "paused")
 TERMINAL = ("merged", "rejected")
 
 TRANSITIONS: dict[str, set[str]] = {
-    "intake": {"needs-info", "on-hold", "rejected", "spec"},
+    "intake": {"needs-info", "on-hold", "rejected", "spec", "paused"},
     "needs-info": {"intake", "rejected"},
     "on-hold": {"intake", "rejected"},
-    "spec": {"build", "rejected"},
-    "build": {"review", "needs-human", "rejected"},
-    "review": {"approve", "build", "needs-human", "rejected"},
-    "approve": {"merging", "approved", "needs-human", "rejected"},
+    "spec": {"build", "rejected", "paused"},
+    "build": {"review", "needs-human", "rejected", "paused"},
+    "review": {"approve", "build", "needs-human", "rejected", "paused"},
+    "approve": {"merging", "approved", "needs-human", "rejected", "paused"},
     "merging": {"merged", "needs-human", "build", "approved", "rejected"},
     "needs-human": {"build", "rejected"},
     "approved": {"build", "rejected", "merging"},
     "cancelled": {*RUNNING, "rejected"},
+    "paused": {*RUNNING, "rejected"},
 }
 
 
@@ -113,6 +115,7 @@ def blank_job(config: Config, job_id: str, number: int, issue_fields: dict, bran
         "base_sha": None,
         "stage": "intake",
         "resume_stage": None,
+        "pause_requested": False,  # the user asked to pause once the current step ends (see Factory.pause)
         "round": 0,
         "round_limit": config.max_rounds,
         "intake": None,
@@ -159,8 +162,10 @@ def move(job: dict, stage: str, cause: str | None = None) -> None:
             raise ValueError(f"{job['id']}: a move to {stage} needs a cause")
         if isinstance(job.get("requests"), list):
             job["requests"].append({"at": now(), "step": old, "stage": stage, "round": job["round"], "cause": cause})
-    if old == "cancelled":
+    if old in ("cancelled", "paused"):
         job["resume_stage"] = None
+    if stage in TERMINAL:
+        job["pause_requested"] = False
     job["stage"] = stage
     job["ended"] = now() if stage in TERMINAL or stage in WAITING else None
 
@@ -170,6 +175,15 @@ def cancel(job: dict) -> None:
         raise Refused(f"{job['id']} is {job['stage']}, not running")
     old = job["stage"]
     job["stage"], job["resume_stage"], job["ended"] = "cancelled", old, now()
+
+
+def pause(job: dict, step: str) -> None:
+    """Hold `job` before the stage it has just moved to, once the step that ran in `step` has ended. The move
+    checked is `step` → paused, so a job that approve sent on to merging can still be held."""
+    if job["stage"] not in RUNNING or "paused" not in TRANSITIONS.get(step, set()):
+        raise Refused(f"{job['id']}: {step} → {job['stage']} can't be paused")
+    job["resume_stage"], job["stage"], job["ended"] = job["stage"], "paused", now()
+    job["pause_requested"] = False
 
 
 def next_round(job: dict) -> None:
