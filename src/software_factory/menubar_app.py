@@ -13,15 +13,68 @@ from collections.abc import Callable
 
 import objc
 from AppKit import (NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicyAccessory,
-                    NSAttributedString, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSFont,
-                    NSFontAttributeName, NSForegroundColorAttributeName, NSImage, NSImageLeft, NSMenu, NSMenuItem,
-                    NSMutableAttributedString, NSStatusBar, NSVariableStatusItemLength, NSWorkspace)
-from Foundation import NSURL, NSObject
+                    NSAttributedString, NSBezierPath, NSColor, NSCompositingOperationClear, NSControlStateValueOff,
+                    NSControlStateValueOn, NSFont, NSFontAttributeName, NSForegroundColorAttributeName,
+                    NSGraphicsContext, NSImage, NSImageLeft, NSLineCapStyleRound, NSLineJoinStyleRound, NSMenu,
+                    NSMenuItem, NSMutableAttributedString, NSStatusBar, NSVariableStatusItemLength, NSWorkspace)
+from Foundation import NSURL, NSAffineTransform, NSMakeRect, NSObject
 from PyObjCTools import AppHelper
 
 from . import machine, menubar
 
-MARK = "gearshape.2"  # an SF Symbol, drawn as a template so it follows the menu bar's light or dark look
+MARK_SIZE = 18  # points; the menu bar's usual icon height
+
+
+def _rounded(x: float, y: float, w: float, h: float, r: float):
+    return NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(NSMakeRect(x, y, w, h), r, r)
+
+
+def _draw_mark(rect) -> bool:
+    """The factory's conveyor mark, from the 32-unit drawing in docs/favicon.svg and static/index.html, without
+    its tile: a belt with three rollers, a box being made (corners only), a box on the belt and a finished, ticked
+    box. Only the shape matters: the image is a template, so the menu bar colours it for its light or dark look."""
+    NSGraphicsContext.saveGraphicsState()
+    scale = NSAffineTransform.transform()
+    scale.scaleBy_(MARK_SIZE / 32)
+    scale.concat()
+    NSColor.blackColor().set()
+    belt = _rounded(4, 18, 24, 7, 3.5)
+    belt.setLineWidth_(2)
+    belt.stroke()
+    for cx in (8, 16, 24):
+        NSBezierPath.bezierPathWithOvalInRect_(NSMakeRect(cx - 1.1, 21.5 - 1.1, 2.2, 2.2)).fill()
+    corners = NSBezierPath.bezierPath()  # a 6-unit box from (4, 7.5), drawn as its four corners
+    for (x0, y0), (cx, cy), (x1, y1) in (((4, 9.3), (4, 7.5), (5.8, 7.5)), ((8.2, 7.5), (10, 7.5), (10, 9.3)),
+                                         ((10, 11.7), (10, 13.5), (8.2, 13.5)), ((5.8, 13.5), (4, 13.5), (4, 11.7))):
+        corners.moveToPoint_((x0, y0))
+        corners.appendBezierPathWithArcFromPoint_toPoint_radius_((cx, cy), (x1, y1), 1)
+        corners.lineToPoint_((x1, y1))
+    corners.setLineWidth_(1.7)
+    corners.setLineCapStyle_(NSLineCapStyleRound)
+    corners.stroke()
+    made = _rounded(13, 7.5, 6, 6, 1)
+    made.setLineWidth_(1.7)
+    made.stroke()
+    _rounded(21.2, 6.7, 7.6, 7.6, 1.8).fill()
+    tick = NSBezierPath.bezierPath()  # cut out of the finished box, as the favicon draws it in the tile's colour
+    tick.moveToPoint_((23.1, 10.6))
+    tick.lineToPoint_((24.5, 12))
+    tick.lineToPoint_((27, 9.1))
+    tick.setLineWidth_(1.6)
+    tick.setLineCapStyle_(NSLineCapStyleRound)
+    tick.setLineJoinStyle_(NSLineJoinStyleRound)
+    NSGraphicsContext.currentContext().setCompositingOperation_(NSCompositingOperationClear)
+    tick.stroke()
+    NSGraphicsContext.restoreGraphicsState()
+    return True
+
+
+def mark():
+    """The factory's mark as a template image for the menu bar."""
+    image = NSImage.imageWithSize_flipped_drawingHandler_((MARK_SIZE, MARK_SIZE), True, _draw_mark)
+    image.setTemplate_(True)
+    image.setAccessibilityDescription_("Software factory")
+    return image
 
 
 class Controller(NSObject):
@@ -36,12 +89,8 @@ class Controller(NSObject):
         self.pending = False
         self.item = NSStatusBar.systemStatusBar().statusItemWithLength_(NSVariableStatusItemLength)
         button = self.item.button()
-        image = NSImage.imageWithSystemSymbolName_accessibilityDescription_(MARK, None)
-        self.has_image = image is not None
-        if image is not None:
-            image.setTemplate_(True)
-            button.setImage_(image)
-            button.setImagePosition_(NSImageLeft)
+        button.setImage_(mark())
+        button.setImagePosition_(NSImageLeft)
         self.menu = NSMenu.alloc().init()
         self.menu.setAutoenablesItems_(False)
         self.menu.setDelegate_(self)
@@ -60,7 +109,7 @@ class Controller(NSObject):
     @objc.python_method
     def _draw_icon(self, icon: menubar.Icon) -> None:
         button = self.item.button()
-        text = icon.text if self.has_image else " ".join(t for t in ("SF", icon.text) if t)
+        text = icon.text
         font = {NSFontAttributeName: NSFont.menuBarFontOfSize_(0)}
         title = NSMutableAttributedString.alloc().initWithString_attributes_(f" {text}" if text else "", font)
         if icon.dot:

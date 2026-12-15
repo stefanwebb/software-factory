@@ -168,8 +168,8 @@ system, or without the extra, it says so and exits with status 1. If the icon do
 prints `the menu bar icon didn't start (<reason>)` with the last lines of `menubar.log` and exits with status 1.
 
 The icon only talks to the server's HTTP API, found through `server.lock`, so it works with a server started any
-way, and says `off` (dimmed) while there is none. With a server it shows the mark, the number of jobs with a step
-running, and a dot: red when a repository couldn't be loaded or its base branch's checks fail, otherwise amber
+way, and says `off` (dimmed) while there is none. With a server it shows the factory's conveyor mark, the number
+of jobs with a step running, and a dot: red when a repository couldn't be loaded or its base branch's checks fail, otherwise amber
 when a job needs you. Its menu lists the jobs that need you (each with **Open job in browser**, **Open PR on
 GitHub** and, for an approved job, **Merge PR #N…**), the running jobs, the queued issues, and has an
 **Auto-refresh** switch per repository, **Open the board** and **Stop server…**. With no server it has
