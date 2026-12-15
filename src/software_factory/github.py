@@ -164,6 +164,11 @@ class GitHub:
     async def repo_info(self) -> dict:
         return await self._json("repo", "view", "--json", "nameWithOwner,url,defaultBranchRef")
 
+    async def commit_time(self, repo: str, sha: str) -> int:
+        """When commit `sha` of `repo` ("owner/name") was committed, as a Unix timestamp."""
+        data = await self._json("api", f"repos/{repo}/commits/{sha}")
+        return int(_time(data["commit"]["committer"]["date"]).timestamp())
+
     # ---- issues ----------------------------------------------------------
 
     async def list_issues(self, label: str) -> list[dict]:

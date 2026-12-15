@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import subprocess
@@ -2248,6 +2249,22 @@ async def test_github_redacts_writes(sandbox):
     await gh.edit_pr_body(pr["number"], f"body {secret}")
     assert sandbox.gh()["prs"][str(pr["number"])]["body"] == "body [redacted]"
     assert secret not in sandbox.gh_state.read_text()
+
+
+async def test_github_commit_time_and_revision_commit_time(sandbox, monkeypatch):
+    from software_factory import revision
+    sha = "ab" * 20
+    gh = github.GitHub(sandbox.repo, str(FAKE_BIN / "gh"))
+    assert await gh.commit_time("owner/name", sha) == int(datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc).timestamp())
+    assert ["api", f"repos/owner/name/commits/{sha}"] in sandbox.gh()["calls"]
+    monkeypatch.setenv("FACTORY_GH", str(FAKE_BIN / "gh"))
+    rev = revision.Revision(sha, None, "owner/name")
+    assert await asyncio.to_thread(revision.commit_time, rev) == 1767323045
+
+    sandbox.set_offline(True)
+    with pytest.raises(CommandError):
+        await gh.commit_time("owner/name", sha)
+    assert await asyncio.to_thread(revision.commit_time, rev) is None
 
 
 async def test_server_serves_job_files_and_run_logs(sandbox):
