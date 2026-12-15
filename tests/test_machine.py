@@ -7,6 +7,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import struct
@@ -23,12 +24,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import CONFIG, FAKE_BIN, TOKEN, settle
-from software_factory import __version__, cli, machine, notify, revision, server, tailnet
+from software_factory import __version__, cli, machine, notify, revision, server, tailnet, vsix
 from software_factory.config import ConfigError
 from software_factory.hub import Hub
 from software_factory.server import create_app
 
 STATIC = resources.files("software_factory").joinpath("static")
+EXTENSION = Path(__file__).resolve().parents[1] / "vscode"
 
 
 def another_repo(parent: Path, name: str = "repo", config: str | None = None) -> Path:
@@ -932,7 +934,22 @@ def test_ping_says_the_servers_commit(sandbox, monkeypatch):
         monkeypatch.setattr(revision, "running", lambda found=found: found)
         with TestClient(create_app(sandbox.factory()), base_url="http://localhost:8765") as client:
             assert client.get("/api/ping").json() == {"app": "software-factory", "version": __version__,
-                                                      "commit": said}
+                                                      "commit": said, "vscode_extension": vsix.fingerprint(EXTENSION)}
+
+
+def test_ping_reports_the_extension_fingerprint_from_disk(sandbox, tmp_path, monkeypatch):
+    copy = tmp_path / "ext"
+    shutil.copytree(EXTENSION, copy)
+    monkeypatch.setattr(vsix, "source_dir", lambda package_dir=None: copy)
+    with TestClient(create_app(sandbox.factory()), base_url="http://localhost:8765") as client:
+        first = client.get("/api/ping").json()["vscode_extension"]
+        assert first == vsix.fingerprint(copy) == vsix.fingerprint(EXTENSION)
+        assert client.get("/api/ping").json()["vscode_extension"] == first
+        (copy / "lib" / "cli.js").write_text((copy / "lib" / "cli.js").read_text() + "// changed\n")
+        second = client.get("/api/ping").json()["vscode_extension"]
+        assert second != first and second == vsix.fingerprint(copy)
+        monkeypatch.setattr(vsix, "source_dir", lambda package_dir=None: None)
+        assert client.get("/api/ping").json()["vscode_extension"] is None
 
 
 def test_api_is_per_repository(sandbox):

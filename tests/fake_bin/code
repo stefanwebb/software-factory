@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""Stands in for VS Code's `code`: records `{"argv", "cwd", "files", "fingerprint"}` as a JSON line in $FAKE_CODE_LOG,
+where `files` lists the zip named after --install-extension and `fingerprint` is its extension/fingerprint.json text.
+With $FAKE_CODE_EXTENSIONS set it also unpacks extension/ into <that dir>/software-factory.software-factory-<version>/,
+as VS Code does. With $FAKE_CODE_FAIL set it prints that text to stderr and exits 1."""
+import json, os, sys, zipfile
+
+argv = sys.argv[1:]
+package = argv[argv.index("--install-extension") + 1]
+with zipfile.ZipFile(package) as z:
+    files = z.namelist()
+    fingerprint = z.read("extension/fingerprint.json").decode() if "extension/fingerprint.json" in files else None
+    if into := os.environ.get("FAKE_CODE_EXTENSIONS"):
+        version = json.loads(z.read("extension/package.json"))["version"]
+        folder = os.path.join(into, f"software-factory.software-factory-{version}")
+        for name in files:
+            if name.startswith("extension/") and not name.endswith("/"):
+                path = os.path.join(folder, name[len("extension/"):])
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "wb") as f:
+                    f.write(z.read(name))
+with open(os.environ["FAKE_CODE_LOG"], "a") as f:
+    f.write(json.dumps({"argv": argv, "cwd": os.getcwd(), "files": files, "fingerprint": fingerprint}) + "\n")
+if fail := os.environ.get("FAKE_CODE_FAIL"):
+    print(fail, file=sys.stderr)
+    sys.exit(1)
+print(f"Extension '{os.path.basename(package)}' was successfully installed.")
