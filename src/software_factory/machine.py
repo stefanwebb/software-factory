@@ -14,6 +14,9 @@ repository on a list kept in the machine's factory folder, ~/.software-factory/ 
     server.log    the output of a server started with `factory serve --background`; each background start
                   begins a new one (rotate_log)
     server.log.1  the previous background start's log
+    menubar.lock  held with an OS lock by the running `factory menubar` icon (lock_menubar), which writes its
+                  {"pid"} there once its icon is in the menu bar
+    menubar.log   the menu bar icon's output, begun anew on each start
 
 Each repository keeps its own factory/config.toml and its jobs; nothing about
 a repository is stored here except where it is.
@@ -181,21 +184,19 @@ def _save_text(name: str, text: str) -> None:
 
 
 LOCK = "server.lock"
+MENUBAR_LOCK = "menubar.lock"
 
 
 def lock_path() -> Path:
     return home() / LOCK
 
 
-def lock_server() -> int | None:
-    """Take the machine's server lock: its file descriptor, or None when another process holds it.
-
-    The descriptor is close-on-exec and not inheritable, so no child process (an agent, tailscale) keeps
-    the lock after the server ends. Closing it (unlock_server), or the process ending, releases it."""
+def _lock(name: str) -> int | None:
+    """Take an OS lock on a file in the machine folder: its descriptor, or None when another process holds it."""
     folder = home()
     folder.mkdir(parents=True, exist_ok=True)
     folder.chmod(0o700)
-    fd = os.open(lock_path(), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    fd = os.open(folder / name, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
     os.set_inheritable(fd, False)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -205,21 +206,55 @@ def lock_server() -> int | None:
     return fd
 
 
-def write_server(fd: int, info: dict) -> None:
-    """Write where the server holding the lock is into the lock file."""
+def _write_lock(fd: int, info: dict) -> None:
     os.ftruncate(fd, 0)
     os.lseek(fd, 0, os.SEEK_SET)
     os.write(fd, (json.dumps(info) + "\n").encode())
     os.fsync(fd)
 
 
-def read_server() -> dict | None:
-    """What the lock file says about its server; None when it's missing, empty or not valid. May be stale."""
+def _read_lock(name: str) -> dict | None:
     try:
-        data = json.loads(lock_path().read_text(encoding="utf-8"))
+        data = json.loads((home() / name).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def lock_server() -> int | None:
+    """Take the machine's server lock: its file descriptor, or None when another process holds it.
+
+    The descriptor is close-on-exec and not inheritable, so no child process (an agent, tailscale) keeps
+    the lock after the server ends. Closing it (unlock_server), or the process ending, releases it."""
+    return _lock(LOCK)
+
+
+def write_server(fd: int, info: dict) -> None:
+    """Write where the server holding the lock is into the lock file."""
+    _write_lock(fd, info)
+
+
+def read_server() -> dict | None:
+    """What the lock file says about its server; None when it's missing, empty or not valid. May be stale."""
+    return _read_lock(LOCK)
+
+
+def lock_menubar() -> int | None:
+    """Take the machine's menu bar icon lock, as lock_server does; None when another icon holds it."""
+    return _lock(MENUBAR_LOCK)
+
+
+def write_menubar(fd: int, info: dict) -> None:
+    _write_lock(fd, info)
+
+
+def read_menubar() -> dict | None:
+    """What menubar.lock says ({"pid"} once an icon is up); None when it's missing or not valid. May be stale."""
+    return _read_lock(MENUBAR_LOCK)
+
+
+def menubar_log_path() -> Path:
+    return home() / "menubar.log"
 
 
 def unlock_server(fd: int) -> None:
