@@ -632,12 +632,23 @@ function renderStats() {
     h("div", { class: "stat tokens" }, h("b", {}, fmtN(tok)), h("span", {}, "tokens")),
     h("div", { class: "stat" }, h("b", {}, fmtUSD(total)), h("span", {}, "API-equivalent")),
     st.auto && st.auto.on
-      ? h("div", { class: "stat" }, h("b", {}, st.auto.issues_interval
-            ? `issues every ${st.auto.issues_interval}s · full check every ${st.auto.interval}s`
-            : `every ${st.auto.interval}s`),
-          h("span", {}, st.auto.checked_at ? `checked ${new Date(st.auto.checked_at).toLocaleTimeString()}` : "waiting for first check"))
+      ? autoStat(st.auto)
       : null,
   );
+}
+
+// Auto-refresh in the top bar: how often it checks and when it last did, or that GitHub's API limit holds it up.
+function autoStat(auto) {
+  const until = (auto.paused_until || 0) * 1000;
+  if (until > Date.now()) {
+    return h("div", { class: "stat" }, h("b", {}, "GitHub limit used up"),
+      h("span", {}, `checks resume ${new Date(until).toLocaleTimeString()}`));
+  }
+  const checked = auto.checked_at ? `checked ${new Date(auto.checked_at).toLocaleTimeString()}` : "waiting for first check";
+  return h("div", { class: "stat" }, h("b", {}, auto.issues_interval
+      ? `issues every ${auto.issues_interval}s · full check every ${auto.interval}s`
+      : `every ${auto.interval}s`),
+    h("span", {}, auto.slow ? `GitHub limit low · ${checked}` : checked));
 }
 
 // The top-bar pill for the base branch's own failing checks: null when nothing failed, else its tone (bad, or stale when

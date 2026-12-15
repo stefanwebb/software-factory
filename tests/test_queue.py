@@ -52,7 +52,8 @@ async def test_watch_off_polls_nothing(sandbox):
     assert f.watcher is None
     await asyncio.sleep(0.2)
     assert f.issues_at is None and not f.store.jobs
-    assert f.snapshot()["auto"] == {"on": False, "interval": 60, "issues_interval": 0, "checked_at": None}
+    assert f.snapshot()["auto"] == {"on": False, "interval": 60, "issues_interval": 0, "checked_at": None,
+                                       "slow": False, "paused_until": None}
     assert "watch" not in f.snapshot()["config"]
     await f.shutdown()
 
@@ -355,7 +356,7 @@ async def test_quick_check_starts_a_new_issue_between_full_checks(sandbox):
     calls = len(sandbox.gh_calls())
     await ticks.next()
     assert f.auto_checked_at is not None
-    assert any(c[:2] == ["pr", "view"] for c in sandbox.gh_calls()[calls:])
+    assert any("/pulls?" in " ".join(c) for c in sandbox.gh_calls()[calls:])
     assert ticks.slept[-1] == 7
     await f.shutdown()
 
@@ -375,7 +376,8 @@ async def test_quick_check_with_nothing_new_makes_one_call_and_publishes_nothing
     await ticks.next()
     unsubscribe()
     new = sandbox.gh_calls()[calls:]
-    assert len(new) == 1 and new[0][:2] == ["issue", "list"] and "--label" in new[0], new
+    assert len(new) == 1 and "/issues?" in new[0][2] and "labels=factory" in new[0][2], new
+    assert new[0][3] == "-H" and new[0][4].startswith("If-None-Match: "), new  # free while nothing changes
     assert events.empty() and f.issues_at == issues_at
     await f.shutdown()
 

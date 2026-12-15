@@ -15,6 +15,7 @@ from software_factory import cli, costs, denials, github, roles, tailnet
 from software_factory.claude import AgentSpec, build_command, view
 from software_factory import config as config_mod
 from software_factory.config import ConfigError, check_claude_extra_args, check_fallback_models, strip_fallback_model
+from software_factory.proc import CommandError
 from software_factory.server import create_app
 from software_factory.store import RUNNING, TRANSITIONS, Refused, move
 
@@ -674,7 +675,8 @@ def test_page_load_refresh_reads_queue_without_starting_jobs(sandbox):
         assert r.status_code == 200
         state = r.json()
         assert [i["number"] for i in state["issues"]] == [1] and state["issues_at"]
-        assert state["jobs"] == [] and state["auto"] == {"on": False, "interval": 60, "issues_interval": 0, "checked_at": None}
+        assert state["jobs"] == [] and state["auto"] == {
+            "on": False, "interval": 60, "issues_interval": 0, "checked_at": None, "slow": False, "paused_until": None}
 
 
 def test_queue_auto_endpoint_turns_auto_refresh_on_and_off(sandbox):
@@ -1181,6 +1183,24 @@ def test_paused_stage_and_store_pause():
     assert job["stage"] == "build" and job["pause_requested"]
     move(job, "rejected")
     assert not job["pause_requested"]
+
+
+def test_app_js_auto_stat():
+    import shutil
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    base = {"on": True, "interval": 60, "issues_interval": 0, "checked_at": None, "slow": False, "paused_until": None}
+    cases = [base, {**base, "issues_interval": 7, "checked_at": "2026-01-01T00:00:00Z"},
+             {**base, "interval": 300, "slow": True}, {**base, "paused_until": 4102444800},
+             {**base, "paused_until": 1000}, {k: base[k] for k in ("on", "interval", "issues_interval", "checked_at")}]
+    script = ("const h = (tag, attrs, ...children) => children.map((c) => Array.isArray(c) ? c.join('') : c).join(' | ');"
+              + _app_js_declarations("autoStat") + f"console.log(JSON.stringify({json.dumps(cases)}.map(autoStat)));")
+    out = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    assert out[0] == out[4] == out[5] == "every 60s | waiting for first check"  # a pause that is over isn't shown
+    assert out[1].startswith("issues every 7s · full check every 60s | checked ")
+    assert out[2] == "every 300s | GitHub limit low · waiting for first check"
+    assert out[3].startswith("GitHub limit used up | checks resume ")
 
 
 def test_app_js_base_pill():
@@ -2577,34 +2597,53 @@ def test_base_failures_match_by_exact_name():
     assert base_failures([], base) == ([], []) and base_failures(["CI / tests"], []) == ([], ["CI / tests"])
 
 
-async def test_commit_checks_maps_graphql_like_pr_checks(tmp_path, monkeypatch):
-    calls = []
-    answer = {"data": {"repository": {"object": {"oid": "a" * 40, "statusCheckRollup": {"contexts": {"nodes": [
-        {"__typename": "CheckRun", "name": "tests", "status": "COMPLETED", "conclusion": "FAILURE",
-         "detailsUrl": "https://github.com/a/b/actions/runs/7/job/1",
-         "checkSuite": {"workflowRun": {"workflow": {"name": "CI"}}}},
-        {"__typename": "CheckRun", "name": "Mintlify Deployment", "status": "IN_PROGRESS", "conclusion": None,
-         "detailsUrl": "https://mintlify.com", "checkSuite": {"workflowRun": None}},
-        {"__typename": "StatusContext", "context": "external/deploy-preview", "state": "SUCCESS",
-         "targetUrl": "https://ci.example.com/build/7"}]}}}}}}
+async def test_commit_checks_names_checks_like_pr_checks(tmp_path, monkeypatch):
+    sha = "a" * 40
+    commit = "repos/{owner}/{repo}/commits/"
+    actions = {"slug": "github-actions"}
+    lists = {
+        f"{commit}{sha}/check-runs": [
+            {"name": "tests", "status": "completed", "conclusion": "failure", "app": actions, "check_suite": {"id": 5},
+             "details_url": "https://github.com/a/b/actions/runs/7/job/1"},
+            {"name": "gone", "status": "completed", "conclusion": "success", "app": actions, "check_suite": {"id": 6},
+             "details_url": None},
+            {"name": "Mintlify Deployment", "status": "in_progress", "conclusion": None, "app": {"slug": "mintlify"},
+             "check_suite": {"id": 9}, "details_url": "https://mintlify.com"}],
+        f"{commit}{sha}/status": [{"context": "external/deploy-preview", "state": "success",
+                                   "target_url": "https://ci.example.com/build/7"}],
+        "repos/{owner}/{repo}/actions/workflows": [{"id": 1, "name": "CI"}],
+        # A run's own name is its title when the workflow sets `run-name`; a deleted workflow isn't listed.
+        f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={sha}": [
+            {"check_suite_id": 5, "workflow_id": 1, "name": "v2 / production"},
+            {"check_suite_id": 6, "workflow_id": 2, "name": "Old"}]}
+    read = []
 
-    async def fake(*args, input=None):
-        calls.append(args)
-        return json.dumps(answer)
+    async def fake_read(path):
+        read.append(path)
+        if "/gone/" in path:
+            raise CommandError(["gh"], 1, "gh: Ref not found (HTTP 404)")
+        if "/down/" in path:
+            raise CommandError(["gh"], 1, "gh: HTTP 502")
+        return {"sha": sha}
+
+    async def fake_list(path, key=None):
+        return lists[path]
     gh = github.GitHub(tmp_path)
-    monkeypatch.setattr(gh, "_gh", fake)
-    assert await gh.commit_checks("main") == {"commit": "a" * 40, "checks": [
+    monkeypatch.setattr(gh, "_read", fake_read)
+    monkeypatch.setattr(gh, "_read_list", fake_list)
+    assert await gh.commit_checks("release/1") == {"commit": sha, "checks": [
         {"name": "CI / tests", "state": "fail", "url": "https://github.com/a/b/actions/runs/7/job/1"},
+        {"name": "Old / gone", "state": "pass", "url": None},
         {"name": "Mintlify Deployment", "state": "pending", "url": "https://mintlify.com"},
         {"name": "external/deploy-preview", "state": "pass", "url": "https://ci.example.com/build/7"}]}
-    assert calls[0][:2] == ("api", "graphql") and "ref=main" in calls[0] and "-F" in calls[0]
-    assert "statusCheckRollup" in calls[0][calls[0].index("-f") + 1]
+    assert read == [f"{commit}release%2F1/status?per_page=1"]
 
-    answer["data"]["repository"]["object"]["statusCheckRollup"] = None
-    assert await gh.commit_checks("b" * 40) == {"commit": "a" * 40, "checks": []}
-    answer["data"]["repository"]["object"] = None
+    lists[f"{commit}{sha}/check-runs"] = lists[f"{commit}{sha}/status"] = []
+    assert await gh.commit_checks("main") == {"commit": sha, "checks": []}
     with pytest.raises(RuntimeError, match="gone isn't a commit"):
         await gh.commit_checks("gone")
+    with pytest.raises(CommandError, match="502"):
+        await gh.commit_checks("down")
 
 
 async def test_recording_github_refuses_commit_checks(tmp_path):
@@ -2613,6 +2652,8 @@ async def test_recording_github_refuses_commit_checks(tmp_path):
     gh.binary = str(tmp_path / "no-gh")  # running it would fail
     with pytest.raises(Refused, match="a replay doesn't read GitHub"):
         await gh.commit_checks("main")
+    with pytest.raises(Refused, match="a replay doesn't call gh"):
+        await gh._read("repos/{owner}/{repo}/pulls")
 
 
 def test_watch_interval_below_minimum_is_refused(sandbox, capsys):

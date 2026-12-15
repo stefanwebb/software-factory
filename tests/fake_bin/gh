@@ -7,7 +7,7 @@
 `issue list --state all` without `--label` lists every issue as {number, title, state, stateReason, updatedAt}:
 `stateReason` is the issue's `state_reason` (default null, or COMPLETED when closed) and `updatedAt` its
 `updated_at` (default 2026-01-01T00:00:00Z). With `issue_list_fails` set in the state, that call alone fails.
-With `queue_list_fails` set, `issue list --label` (the open queued issues) fails instead.
+With `queue_list_fails` set, the REST list of the open queued issues fails instead.
 
 `pr view --json headRefOid,statusCheckRollup` plays the PR's checks, from the state's `ci`:
   absent or "auto"  two Actions jobs, `lint` (passes) and `tests`, which passes when the pushed head has a
@@ -29,17 +29,21 @@ with `ci_rerun_error` set it fails instead. In an attempt after the first, `test
 (job 2 + 100 * (attempt - 1)), and the first `ci_rerun_stale` looks still show the previous attempt's failed `tests`
 with its old link; then the attempt plays like a fresh one (`ci_pending` looks running, then the result).
 
-`api graphql` with the commit-checks query (`commit_checks`) resolves its `ref` in the bare origin and plays that
-commit's checks from the state's `base_ci`: {"<sha>" or "*": {"<job>": "pass" | "fail" | "pending" | "skip"}},
-each job a CheckRun of workflow `CI` (named `CI / <job>`), linked to Actions run 8000; "*" is every commit not
-listed. Without `base_ci`, a commit has no checks; a ref origin doesn't have gives a null object. With
+`api -i <path> [-H "If-None-Match: <etag>"]` plays REST reads as `GitHub._read` makes them: a status line, headers
+(an ETag of the body, and `X-RateLimit-*` from the state's `core_left`, default 4999 of 5000) and the JSON body, or
+"304 Not Modified" and exit 1 when the ETag still matches. `per_page` and `page` work. The paths are the issues with
+a label (labelled open PRs come with a `pull_request` key), the open PRs, a PR's comments and reviews, and a commit's
+`status`, `check-runs`, Actions runs and the workflows. A commit's checks come from the state's `base_ci`:
+{"<sha>" or "*": {"<job>": "pass" | "fail" | "pending" | "skip"}}, each job a check run of workflow `CI` (named
+`CI / <job>`), linked to Actions run 8000, whose own name is a title ("Run for <sha>"), as with `run-name`; "*" is
+every commit not listed. Without `base_ci`, a commit has no checks; a ref origin doesn't have is a 404. With
 `base_ci_error` set, the read fails; `base_ci_pending` (a number) makes that many looks at each commit show its
 checks in progress. With `ci_from_base` set, a PR check `<job>` also fails when `base_ci` fails `<job>` on the
 base's head on origin, as it stands at the first look at each head and attempt (so a re-run sees a fixed base).
 
 `issue create` adds an OPEN issue numbered one past the highest issue or PR number, authored by the state's
 `login`, with a label event for each `--label`, and prints its URL. With `issue_create_fails` set, it fails.
-`created_unlisted` (a number) makes that many `issue list --label` reads leave the new issue out, as GitHub's
+`created_unlisted` (a number) makes that many reads of the queued issues leave the new issue out, as GitHub's
 list lags; `created_label_late` (a number) makes that many reads of the new issue's history (`api graphql`)
 show no label event yet.
 
@@ -47,14 +51,19 @@ show no label event yet.
 for "completed" (or no reason). With `issue_close_fails` set, it fails. Closing an issue that is already closed
 prints a warning and exits 0, changing nothing (its state reason stays), as the real `gh` does.
 
+`limited` (a number) refuses that many calls as GitHub does when the account's API limit is used up; `limit_reset`
+(epoch seconds) is when it resets, given in the headers of `-i` answers. The GraphQL `rateLimit` query answers with
+`graphql_left` (default 4999 of 5000), or 0 while calls are refused, and is never refused itself.
+
 $FAKE_GH_STATE is changed only while holding an exclusive `fcntl.flock` on `gh.lock` next to it, and is always
 replaced atomically (a temporary file in the same folder, then `os.replace`), so a reader sees either the old or
 the new state. Tests must change the state through `Sandbox.change_gh()` in `tests/conftest.py`, never with a plain
 write.
 """
-import fcntl, json, os, subprocess, sys
+import fcntl, hashlib, json, os, subprocess, sys, time
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import parse_qs, unquote
 
 path = Path(os.environ["FAKE_GH_STATE"])
 # Concurrent jobs (and tests, via Sandbox.change_gh) change the state: hold a lock until exit so no run overwrites
@@ -78,8 +87,31 @@ if state.get("offline"):
 def opt(name, default=None):
     return args[args.index(name) + 1] if name in args else default
 
+def http(status, data=None, *, left, resource="core", etag=None):
+    """Print an answer as `gh api -i` does."""
+    print(f"HTTP/2.0 {status}")
+    reset = state.get("limit_reset", int(time.time()) + 3600)
+    for k, v in (("X-Ratelimit-Limit", 5000), ("X-Ratelimit-Remaining", left), ("X-Ratelimit-Reset", reset),
+                 ("X-Ratelimit-Resource", resource), *([("Etag", etag)] if etag else [])):
+        print(f"{k}: {v}", end="\r\n")
+    print(end="\r\n")
+    if data is not None:
+        print(json.dumps(data))
+
 def opts(name):
     return [args[i + 1] for i, a in enumerate(args) if a == name]
+
+refusing = state.get("limited", 0) > 0
+if args[:2] == ["api", "graphql"] and "rateLimit" in opt("-f", ""):
+    http("200 OK", {"data": {}}, left=0 if refusing else state.get("graphql_left", 4999), resource="graphql")
+    sys.exit(0)
+if refusing:
+    state["limited"] -= 1
+    save()
+    if "-i" in args:
+        http("403 Forbidden", {"message": "API rate limit exceeded for user ID 1."}, left=0)
+    print("gh: API rate limit exceeded for user ID 1. (HTTP 403)", file=sys.stderr)
+    sys.exit(1)
 
 def body():
     return sys.stdin.read() if opt("--body-file") == "-" else opt("--body", "")
@@ -187,33 +219,71 @@ def base_jobs(sha):
 BASE_RUN = {"pass": ("COMPLETED", "SUCCESS"), "fail": ("COMPLETED", "FAILURE"), "skip": ("COMPLETED", "SKIPPED"),
             "pending": ("IN_PROGRESS", None)}
 
-def commit_checks(ref):
-    """The commit-checks query's answer for `ref`."""
-    sha = origin_git("rev-parse", "--verify", "-q", f"{ref}^{{commit}}")
-    if not sha:
-        return {"data": {"repository": {"object": None}}}
+class Missing(Exception):
+    pass
+
+def check_runs(sha):
     looks = state.setdefault("base_ci_looks", {})
     looks[sha] = looks.get(sha, 0) + 1
     running = looks[sha] <= state.get("base_ci_pending", 0)
-    nodes = []
+    runs = []
     for i, (name, s) in enumerate(base_jobs(sha).items(), 1):
         status, conclusion = BASE_RUN["pending" if running else s]
-        nodes.append({"__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion,
-                      "detailsUrl": f"https://github.com/acme/demo/actions/runs/8000/job/{i}",
-                      "checkSuite": {"workflowRun": {"workflow": {"name": "CI"}}}})
-    rollup = {"contexts": {"nodes": nodes}} if nodes else None
-    return {"data": {"repository": {"object": {"oid": sha, "statusCheckRollup": rollup}}}}
+        runs.append({"name": name, "status": status.lower(), "conclusion": conclusion and conclusion.lower(),
+                     "details_url": f"https://github.com/acme/demo/actions/runs/8000/job/{i}",
+                     "app": {"slug": "github-actions"}, "check_suite": {"id": 70}})
+    return runs
+
+def rest(where, query):
+    """The whole answer for a REST path below repos/{owner}/{repo}/, as (key or None, items or object)."""
+    parts = where.split("/")
+    if where == "issues":
+        if state.get("queue_list_fails"):
+            raise RuntimeError("queue list failed")
+        label, shown = query["labels"][0], []
+        for i in sorted(state["issues"].values(), key=lambda i: -i["number"]):
+            if i["state"] != "OPEN" or label not in i["labels"]:
+                continue
+            if i.get("unlisted", 0) > 0:
+                i["unlisted"] -= 1  # GitHub's list lags behind a new issue
+                continue
+            shown.append({"number": i["number"], "title": i["title"], "html_url": i["url"], "body": i["body"],
+                          "user": i["author"], "updated_at": "2026-01-01T00:00:00Z",
+                          "labels": [{"name": l} for l in i["labels"]]})
+        for p in state["prs"].values():
+            if p["state"] == "OPEN" and label in p.get("labels", []):
+                shown.append({"number": p["number"], "title": p["title"], "html_url": p["url"], "body": p["body"],
+                              "user": {"login": state["login"]}, "updated_at": p["createdAt"],
+                              "labels": [{"name": l} for l in p["labels"]], "pull_request": {"url": p["url"]}})
+        return None, shown
+    if where == "pulls":
+        return None, [{"number": p["number"], "head": {"sha": pushed(p)}} for p in state["prs"].values()
+                      if p["state"] == "OPEN"]
+    if where == "actions/workflows":
+        return "workflows", [{"id": 60, "name": "CI"}]
+    if where == "actions/runs":
+        sha = query["head_sha"][0]
+        return "workflow_runs", [{"check_suite_id": 70, "workflow_id": 60, "name": f"Run for {sha[:7]}"}]
+    if parts[0] == "commits":
+        if state.get("base_ci_error"):
+            raise RuntimeError("something went wrong (HTTP 502)")
+        sha = origin_git("rev-parse", "--verify", "-q", f"{unquote(parts[1])}^{{commit}}")
+        if not sha:
+            raise Missing
+        if parts[2] == "check-runs":
+            return "check_runs", check_runs(sha)
+        return "statuses", {"sha": sha, "statuses": []}
+    pr = state["prs"][parts[1]]
+    if parts[0] == "issues" and parts[2] == "comments":
+        return None, [{"id": c["id"], "user": {"login": c["author"]["login"]} if (c.get("author") or {}).get("login")
+                       else None, "body": c["body"], "created_at": c["createdAt"]} for c in pr["comments"]]
+    if parts[0] == "pulls" and parts[2] in ("reviews", "comments"):
+        return None, pr["reviews" if parts[2] == "reviews" else "review_comments"]
+    raise RuntimeError(f"unsupported {args}")
 
 group, cmd = args[0], args[1] if len(args) > 1 else None
 if group == "api" and cmd == "user":
     out({"login": state["login"]})
-elif group == "api" and cmd == "graphql" and "statusCheckRollup" in opt("-f", ""):
-    if state.get("base_ci_error"):
-        print("fake gh: GraphQL: Something went wrong while executing your query.", file=sys.stderr)
-        sys.exit(1)
-    answer = commit_checks([a.split("=", 1)[1] for a in opts("-f") if a.startswith("ref=")][0])
-    save()
-    out(answer)
 elif group == "api" and cmd == "graphql" and "ClosedEvent" in opt("-f", ""):
     # The issue_status query: state, labels and the last ClosedEvent's closer.
     fields = dict(f.split("=", 1) for f in opts("-F"))
@@ -245,27 +315,32 @@ elif group == "api" and cmd == "graphql":
         "userContentEdits": {"totalCount": issue.get("edits_total", len(edits)),
                              "nodes": [{"editedAt": e["at"], "editor": {"login": e["editor"]} if e["editor"] else None}
                                        for e in edits]}}}}})
-elif group == "api" and cmd.startswith("repos/{owner}/{repo}/"):
-    # REST list endpoints, printed as `--paginate --jq .[]` would: one object per line.
-    if "--paginate" not in args or opt("--jq") != ".[]":
-        print(f"fake gh: {cmd} needs --paginate --jq .[]", file=sys.stderr)
+elif group == "api" and cmd == "-i" and args[2].startswith("repos/{owner}/{repo}/"):
+    where, _, query = args[2].removeprefix("repos/{owner}/{repo}/").partition("?")
+    query = parse_qs(query)
+    left = state.get("core_left", 4999)
+    try:
+        key, data = rest(where, query)
+    except Missing:
+        http("404 Not Found", {"message": "Ref not found"}, left=left)
+        print("gh: Ref not found (HTTP 404)", file=sys.stderr)
         sys.exit(1)
-    _, _, _, kind, number, what = cmd.split("/")
-    pr = state["prs"][number]
-    if kind == "issues" and what == "comments":
-        for c in pr["comments"]:
-            login = (c.get("author") or {}).get("login")
-            out({"id": c["id"], "user": {"login": login} if login else None, "body": c["body"],
-                 "created_at": c["createdAt"]})
-    elif kind == "pulls" and what == "reviews":
-        for r in pr["reviews"]:
-            out(r)
-    elif kind == "pulls" and what == "comments":
-        for c in pr["review_comments"]:
-            out(c)
+    except RuntimeError as e:
+        print(f"fake gh: {e}", file=sys.stderr)
+        sys.exit(1)
+    size, page = int(query.get("per_page", ["30"])[0]), int(query.get("page", ["1"])[0])
+    cut = slice((page - 1) * size, page * size)
+    if isinstance(data, dict):
+        data = {**data, key: data[key][cut]}
     else:
-        print(f"fake gh: unsupported {args}", file=sys.stderr)
+        data = {key: data[cut]} if key else data[cut]
+    etag = 'W/"' + hashlib.sha256(json.dumps(data).encode()).hexdigest() + '"'
+    save()
+    if opt("-H") == f"If-None-Match: {etag}":
+        http("304 Not Modified", left=left)
+        print("gh: HTTP 304", file=sys.stderr)
         sys.exit(1)
+    http("200 OK", data, left=left, etag=etag)
 elif group == "repo":
     out({"nameWithOwner": "acme/demo", "url": "https://github.com/acme/demo", "defaultBranchRef": {"name": "main"}})
 elif group == "label":
@@ -307,22 +382,6 @@ elif group == "issue":
         log(["issue-create", number])
         save()
         print(url)
-    elif cmd == "list":
-        if state.get("queue_list_fails"):
-            print("fake gh: queue list failed", file=sys.stderr)
-            sys.exit(1)
-        label = opt("--label")
-        shown = []
-        for i in state["issues"].values():
-            if i["state"] != "OPEN" or label not in i["labels"]:
-                continue
-            if i.get("unlisted", 0) > 0:
-                i["unlisted"] -= 1  # GitHub's list lags behind a new issue
-                continue
-            shown.append(i)
-        save()
-        out([{"number": i["number"], "title": i["title"], "url": i["url"], "author": i["author"], "body": i["body"],
-              "updatedAt": "2026-01-01T00:00:00Z", "labels": [{"name": l} for l in i["labels"]]} for i in shown])
     else:
         issue = state["issues"][args[2]]
         if cmd == "view":

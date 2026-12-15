@@ -2,6 +2,11 @@
 
 Bodies go over stdin (`--body-file -`) so issue and PR text never lands on a
 command line.
+
+What is polled (the queued issues, the open PRs, their comments, the base
+branch's checks) is read over REST with conditional requests: each answer's
+ETag goes back with the next request, and "304 Not Modified" doesn't count
+against the account's API limit. See budget.py for what happens near the limit.
 """
 
 from __future__ import annotations
@@ -9,11 +14,14 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import quote as url_quote
 
-from .proc import run
+from .budget import LIMITED, Budget, RateLimited, patient
+from .proc import CommandError, Result, run
 from .sandbox import redact
 
 MARKER = "<!-- software-factory -->"
@@ -44,24 +52,8 @@ ISSUE_STATUS_QUERY = """query($owner: String!, $name: String!, $number: Int!) {
   }
 }"""
 
-COMMIT_CHECKS_QUERY = """query($owner: String!, $name: String!, $ref: String!) {
-  repository(owner: $owner, name: $name) {
-    object(expression: $ref) {
-      ... on Commit {
-        oid
-        statusCheckRollup {
-          contexts(first: 100) {
-            nodes {
-              __typename
-              ... on CheckRun { name status conclusion detailsUrl checkSuite { workflowRun { workflow { name } } } }
-              ... on StatusContext { context state targetUrl }
-            }
-          }
-        }
-      }
-    }
-  }
-}"""
+PAGE = 100  # items per page of a REST list, GitHub's maximum
+KEPT = 300  # REST answers kept for conditional requests
 
 CHANGED_HEADING = "### Factory: changed after labelling"
 QUESTION_HEADING = "### Factory intake: NEEDS-INFO"
@@ -86,21 +78,82 @@ class GitHub:
         self.binary = binary or os.environ.get("FACTORY_GH", "gh")
         self._login: str | None = None
         self.secrets: Callable[[], list[str]] = lambda: []
+        self.budget = Budget()  # the hub replaces it with the one its repositories share
+        self._answers: OrderedDict[str, tuple[str, str]] = OrderedDict()  # REST path -> its last (ETag, body)
 
     def _clean(self, text: str) -> str:
         """A backstop: no secret goes out in anything the factory writes to GitHub."""
         return redact(text, self.secrets())
 
+    async def _call(self, args: list[str], input: str | None = None) -> Result:
+        """Run gh. A call refused for the account's API limit starts a pause (budget.py); it is made again
+        after the pause when the caller is `patient`, else it fails with RateLimited."""
+        cmd = [self.binary, *args]
+        while True:
+            if patient.get():
+                await self.budget.wait()
+            res = await run(cmd, self.repo, input=input, check=False)
+            said = res.stderr or res.stdout
+            if res.code == 0 or not LIMITED.search(said):
+                self.budget.ok()
+                return res
+            headers = _http(res.stdout)[1] if "-i" in args else await self._limits()
+            until = self.budget.refused(headers)
+            if not patient.get():
+                raise RateLimited(CommandError(cmd, res.code, said), until)
+
     async def _gh(self, *args: str, input: str | None = None) -> str:
-        return (await run([self.binary, *args], self.repo, input=input)).stdout
+        res = await self._call(list(args), input)
+        if res.code != 0:
+            raise CommandError([self.binary, *args], res.code, res.stderr or res.stdout)
+        return res.stdout
 
     async def _json(self, *args: str) -> Any:
         return json.loads(await self._gh(*args))
 
-    async def _api_list(self, path: str) -> list[dict]:
-        """Every item of a REST list endpoint, across all pages."""
-        out = await self._gh("api", path, "--paginate", "--jq", ".[]")
-        return [json.loads(line) for line in out.splitlines() if line.strip()]
+    async def _limits(self) -> dict[str, str]:
+        """The headers of a GraphQL answer, which say what is left of that limit; empty when there is no answer."""
+        res = await run([self.binary, "api", "graphql", "-i", "-f", "query={rateLimit{remaining}}"], self.repo,
+                        check=False)
+        return _http(res.stdout)[1]
+
+    async def check_budget(self) -> None:
+        """Now and then, ask what is left of the GraphQL limit: `gh`'s own commands don't say."""
+        if self.budget.ask_due():
+            self.budget.seen(await self._limits())
+
+    async def _read(self, path: str) -> Any:
+        """GET a REST path, whose `{owner}/{repo}` gh fills in. An answer that hasn't changed costs nothing."""
+        known = self._answers.get(path)
+        args = ["api", "-i", path] + (["-H", f"If-None-Match: {known[0]}"] if known else [])
+        res = await self._call(args)
+        status, headers, body = _http(res.stdout)
+        self.budget.seen(headers)
+        if known and status == 304:
+            self._answers.move_to_end(path)
+            return json.loads(known[1])
+        if res.code != 0:
+            raise CommandError([self.binary, *args], res.code, res.stderr or res.stdout)
+        data = json.loads(body)
+        if etag := headers.get("etag"):
+            self._answers[path] = (etag, body)
+            self._answers.move_to_end(path)
+            while len(self._answers) > KEPT:
+                self._answers.popitem(last=False)
+        return data
+
+    async def _read_list(self, path: str, key: str | None = None) -> list[dict]:
+        """Every item of a REST list (under `key`, when the answer is an object), across all pages. A full page is
+        always followed by a look at the next one: an unchanged page doesn't say whether one was added."""
+        items: list[dict] = []
+        page = 1
+        while True:
+            data = await self._read(f"{path}{'&' if '?' in path else '?'}per_page={PAGE}&page={page}")
+            found = data[key] if key else data
+            items += found
+            if len(found) < PAGE:
+                return items
+            page += 1
 
     async def login(self) -> str:
         """The account running the factory; its comments count as trusted."""
@@ -114,8 +167,15 @@ class GitHub:
     # ---- issues ----------------------------------------------------------
 
     async def list_issues(self, label: str) -> list[dict]:
-        return await self._json("issue", "list", "--label", label, "--state", "open", "--limit", "200",
-                                "--json", "number,title,url,labels,author,updatedAt,body")
+        """The open issues with `label`, newest first."""
+        if "," in label:  # REST takes a comma as the end of one label's name
+            return await self._json("issue", "list", "--label", label, "--state", "open", "--limit", "200",
+                                    "--json", "number,title,url,labels,author,updatedAt,body")
+        found = await self._read_list(f"repos/{{owner}}/{{repo}}/issues?state=open&labels={url_quote(label, safe='')}")
+        return [{"number": i["number"], "title": i["title"], "url": i["html_url"], "body": i.get("body") or "",
+                 "labels": [{"name": x["name"]} for x in i["labels"]], "updatedAt": i["updated_at"],
+                 "author": {"login": i["user"]["login"]} if i.get("user") else None}
+                for i in found if "pull_request" not in i]  # REST lists a labelled PR as an issue too
 
     async def issue_titles(self, limit: int = 500) -> list[dict]:
         """The repository's issues in every state, newest first: what follow-ups are checked against."""
@@ -199,6 +259,10 @@ class GitHub:
                               "--title", self._clean(title), "--body-file", "-", input=self._clean(body))).strip().splitlines()[-1]
         return {"number": int(url.rstrip("/").rsplit("/", 1)[1]), "url": url}
 
+    async def open_prs(self) -> set[int]:
+        """The numbers of the repository's open pull requests."""
+        return {p["number"] for p in await self._read_list("repos/{owner}/{repo}/pulls?state=open")}
+
     async def pr(self, number: int) -> dict:
         return await self._json("pr", "view", str(number), "--json", "number,url,state,isDraft,body,createdAt")
 
@@ -231,19 +295,30 @@ class GitHub:
     async def commit_checks(self, ref: str) -> dict:
         """A branch's or commit's full sha and its checks (Actions jobs and commit statuses), as `check_state`s
         named as `pr_checks` names them. Raises when `ref` doesn't name a commit on GitHub."""
-        data = await self._json("api", "graphql", "-f", f"query={COMMIT_CHECKS_QUERY}", "-F", "owner={owner}",
-                                "-F", "name={repo}", "-f", f"ref={ref}")
-        commit = ((data.get("data") or {}).get("repository") or {}).get("object")
-        if not commit or not commit.get("oid"):
-            raise RuntimeError(f"{ref} isn't a commit on GitHub")
-        checks = []
-        for c in ((commit.get("statusCheckRollup") or {}).get("contexts") or {}).get("nodes") or []:
-            if c and c.get("__typename") == "CheckRun":
-                run = (c.get("checkSuite") or {}).get("workflowRun") or {}
-                c = {**c, "workflowName": (run.get("workflow") or {}).get("name") or ""}
-            if c:
-                checks.append(check_state(c))
-        return {"commit": commit["oid"], "checks": checks}
+        commits = "repos/{owner}/{repo}/commits/"
+        try:
+            sha = (await self._read(f"{commits}{url_quote(ref, safe='')}/status?per_page=1"))["sha"]
+        except RateLimited:
+            raise
+        except CommandError as e:
+            if re.search(r"HTTP (404|422)", e.output):
+                raise RuntimeError(f"{ref} isn't a commit on GitHub") from e
+            raise
+        statuses = await self._read_list(f"{commits}{sha}/status", "statuses")
+        runs = await self._read_list(f"{commits}{sha}/check-runs", "check_runs")
+        workflows = {}
+        if any((c.get("app") or {}).get("slug") == "github-actions" for c in runs):
+            # A job doesn't name its workflow, and a run's own `name` is its title when the workflow sets `run-name`.
+            names = {w["id"]: w["name"] for w in await self._read_list(
+                "repos/{owner}/{repo}/actions/workflows", "workflows")}
+            workflows = {r["check_suite_id"]: names.get(r["workflow_id"]) or r["name"] for r in await self._read_list(
+                f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={sha}", "workflow_runs")}
+        checks = [{"__typename": "CheckRun", "name": c["name"], "status": c["status"].upper(),
+                   "conclusion": (c.get("conclusion") or "").upper(), "detailsUrl": c.get("details_url"),
+                   "workflowName": workflows.get((c.get("check_suite") or {}).get("id"), "")} for c in runs]
+        checks += [{"__typename": "StatusContext", "context": s["context"], "state": s["state"].upper(),
+                    "targetUrl": s.get("target_url")} for s in statuses]
+        return {"commit": sha, "checks": [check_state(c) for c in checks]}
 
     async def failed_log(self, url: str | None) -> str | None:
         """The failed steps' output of the Actions run behind a check's link; None when the link isn't a run's."""
@@ -257,13 +332,23 @@ class GitHub:
         await self._gh("run", "rerun", run_id, "--failed")
 
     async def pr_comments(self, number: int) -> list[dict]:
-        return await self._api_list(f"repos/{{owner}}/{{repo}}/issues/{number}/comments")
+        return await self._read_list(f"repos/{{owner}}/{{repo}}/issues/{number}/comments")
 
     async def pr_reviews(self, number: int) -> list[dict]:
-        return await self._api_list(f"repos/{{owner}}/{{repo}}/pulls/{number}/reviews")
+        return await self._read_list(f"repos/{{owner}}/{{repo}}/pulls/{number}/reviews")
 
     async def pr_review_comments(self, number: int) -> list[dict]:
-        return await self._api_list(f"repos/{{owner}}/{{repo}}/pulls/{number}/comments")
+        return await self._read_list(f"repos/{{owner}}/{{repo}}/pulls/{number}/comments")
+
+
+def _http(output: str) -> tuple[int, dict[str, str], str]:
+    """`gh api -i`'s output as (status, headers by lower-case name, body); (0, {}, output) when it isn't one."""
+    head, _, body = output.replace("\r\n", "\n").partition("\n\n")
+    first, *lines = head.split("\n")
+    m = re.match(r"HTTP/\S+ (\d{3})", first)
+    if not m:
+        return 0, {}, output
+    return int(m.group(1)), {k.strip().lower(): v.strip() for k, _, v in (x.partition(":") for x in lines)}, body
 
 
 RUN_URL = re.compile(r"/actions/runs/(\d+)")

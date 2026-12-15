@@ -246,7 +246,8 @@ extra_args = []
 # `issues_interval` (0: off, otherwise at least 5) adds quick checks between
 # full checks while Auto-refresh is on: one call that lists the queued issues
 # and starts jobs for new ones. PRs, feedback, needs-info and on-hold jobs wait
-# for the full check, whose minimum stays 30 to spare GitHub's rate limit. A
+# for the full check, whose minimum is 30. A check that finds nothing new
+# doesn't count against GitHub's API limit. A
 # value at or above `interval` has no effect.
 [watch]
 interval = 0

@@ -28,6 +28,7 @@ src/software_factory/
 ├── pathrules.py    # protected, forbidden and escalate paths
 ├── gitops.py       # every git call that changes state
 ├── github.py       # every GitHub call, via gh, bodies on stdin
+├── budget.py       # what is left of GitHub's API limits: slower polling near them, pauses at them
 ├── costs.py        # usage totals and the PR description sections
 ├── server.py       # FastAPI: JSON API + SSE
 ├── cli.py          # init, serve, status, doctor, token
