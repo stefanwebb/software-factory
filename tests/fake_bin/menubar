@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+"""Stands in for the menu bar icon ($FACTORY_MENUBAR): records `{"argv", "pid"}` as a JSON line in $FAKE_MENUBAR_LOG,
+then says it is up in the lock file on `--lock-fd` (holding the lock) and sleeps for up to 120 s. With
+$FAKE_MENUBAR_FAIL set it prints that text to stderr and exits 3; with $FAKE_MENUBAR_IGNORE_TERM it ignores SIGTERM."""
+import json, os, signal, sys, time
+
+with open(os.environ["FAKE_MENUBAR_LOG"], "a") as f:
+    f.write(json.dumps({"argv": sys.argv[1:], "pid": os.getpid()}) + "\n")
+if fail := os.environ.get("FAKE_MENUBAR_FAIL"):
+    print(fail, file=sys.stderr)
+    sys.exit(3)
+if os.environ.get("FAKE_MENUBAR_IGNORE_TERM"):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+fd = int(sys.argv[sys.argv.index("--lock-fd") + 1])
+os.ftruncate(fd, 0)
+os.lseek(fd, 0, os.SEEK_SET)
+os.write(fd, (json.dumps({"pid": os.getpid()}) + "\n").encode())
+os.fsync(fd)
+time.sleep(120)

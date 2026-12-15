@@ -27,7 +27,9 @@ built by the factory itself. Read `DESIGN.md` for how it works and why.
   type, open a dialog), use `browser run`, e.g. `browser run goto <url> wait '<selector>' click '<selector>'
   screenshot $TMPDIR/after.png dom`. A phone-sized window (`--window-size=390,844`, also accepted by `run`)
   shows the phone layout. Stop the server when done.
-- Run the UI: `uv run factory serve`. One server serves every repository on the machine's list
+- Run the UI: `uv run factory serve`. It returns once the server is up (and starts the menu bar icon on a Mac);
+  stop both with `uv run factory stop`, or use `--foreground` to keep the server in the terminal until Ctrl-C.
+  One server serves every repository on the machine's list
   (`factory repos`); started inside a repo, it adds that repo first. Don't point a second server at a
   repo another server is running jobs for: starting up marks its running jobs as interrupted. To check
   the UI, use `scripts/demo_server.py` instead.
@@ -78,9 +80,11 @@ built by the factory itself. Read `DESIGN.md` for how it works and why.
   disconnected, already-serving or failing (`$FAKE_TAILSCALE`) for `factory serve --tailnet`; its `serve-pending`
   mode waits for Serve to be enabled (`<log>.enable`), `<log>.exit` makes a running `serve` exit, and
   `<log>.funnel` turns Funnel on in a started `serve`'s status; `fake_bin/uv` (`$FACTORY_UV`) records the menu bar
-  icon's `uv` calls and installs nothing (`$FAKE_UV_FAIL` makes it fail); `fake_bin/code` stands in for VS Code's
-  `code`, recording each `--install-extension` call and the `.vsix`'s contents (`$FAKE_CODE_EXTENSIONS` unpacks it
-  as VS Code would, `$FAKE_CODE_FAIL` makes it fail)
+  icon's `uv` calls and installs nothing (`$FAKE_UV_FAIL` makes it fail); `fake_bin/menubar` (`$FACTORY_MENUBAR`, set
+  for every test) stands in for the menu bar icon that `serve` starts: it records its starts and holds `menubar.lock`
+  (`$FAKE_MENUBAR_FAIL` makes it fail, `$FAKE_MENUBAR_IGNORE_TERM` makes it ignore SIGTERM); `fake_bin/code` stands in
+  for VS Code's `code`, recording each `--install-extension` call and the `.vsix`'s contents (`$FAKE_CODE_EXTENSIONS`
+  unpacks it as VS Code would, `$FAKE_CODE_FAIL` makes it fail)
 
 ## Conventions
 

@@ -17,8 +17,8 @@ from .proc import CommandError
 
 REPO = "stefanwebb/software-factory"
 BRANCH = "main"
-MANUAL = ("This install can't be updated from the menu. Update it the way it was made, then restart the server and "
-          "the menu bar icon.")
+MANUAL = ("This install can't be updated from the menu. Update it the way it was made, then Quit Factory from the menu "
+          "and run `factory serve` again.")
 
 
 @dataclass(frozen=True)
@@ -125,7 +125,7 @@ def dialog(check: Check, connected: bool, server_commit: str | None, installed: 
     if installed is not None and check.latest == installed:
         return Dialog("The factory is updated",
                       f"{_short(installed)} is installed; the menu bar icon still runs {_short(check.own)} until you "
-                      "quit it and run `factory menubar` again.")
+                      "Quit Factory from its menu and run `factory serve` again.")
     if applies(check, connected, server_commit):
         return Dialog("A newer commit of the factory is available", "\n".join([*_commits(check), "", MANUAL]))
     if check.own is None:

@@ -209,9 +209,6 @@ class Controller(NSObject):
         elif kind == "auto":
             repo, on = rest
             self._work(lambda: self.client.set_auto(repo, on))
-        elif kind == "stop":
-            if self._confirm("Stop the factory server?", menubar.stop_prompt(rest[0]), "Stop"):
-                self._work(menubar.stop_server)
         elif kind == "start":
             self._work(lambda: self.client.start())
         elif kind == "check_updates":  # Update to… checks again too, before asking to install
@@ -221,7 +218,26 @@ class Controller(NSObject):
         elif kind == "about":
             self._about()
         elif kind == "quit":
-            NSApplication.sharedApplication().terminate_(None)  # the server keeps running
+            self._quit(rest[0])
+
+    @objc.python_method
+    def _quit(self, running: int | None) -> None:
+        """Quit Factory: stop the connected server (asking first when jobs are running), then exit. A stop that
+        failed leaves the icon up, saying why."""
+        app = NSApplication.sharedApplication()
+        if running is None:
+            app.terminate_(None)
+            return
+        if running and not self._confirm("Quit the factory?", menubar.stop_prompt(running), "Quit"):
+            return
+
+        def stop() -> None:
+            error = menubar.quit_factory(True)
+            if error:
+                AppHelper.callAfter(self._alert, error)
+            else:
+                AppHelper.callAfter(app.terminate_, None)
+        threading.Thread(target=stop, daemon=True, name="menubar-quit").start()
 
     @objc.python_method
     def _checked(self, check: updates.Check) -> None:

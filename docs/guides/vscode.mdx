@@ -97,10 +97,11 @@ browser's.
 With no server running, the tab says so, lists the repositories on the machine's list, and offers two buttons:
 
 - **Start server** runs `factory serve --background`. The server keeps running after VS Code closes; stop it with
-  `factory stop`. If it doesn't start, the tab shows what the command printed, with **Try again** and **Show log**
+  `factory stop`. On a Mac it also brings up the [menu bar icon](/reference/cli#factory-menubar). If it doesn't start, the tab shows what the command printed, with **Try again** and **Show log**
   (`server.log` in the machine folder).
-- **Start in a terminal** runs `factory serve` in an editor terminal named "Factory server". That server stops
-  when you close the terminal.
+- **Start in a terminal** runs `factory serve --foreground` in an editor terminal named "Factory server". That
+  server stops when you close the terminal. A factory older than `--foreground` prints a usage error there: update
+  the factory.
 
 Both run from `/`, so starting the server never adds the window's folder to the list. Neither the extension nor
 closing VS Code ever stops a server, and two windows pressing Start at once still give one server.

@@ -10,7 +10,8 @@ mode (`?embed=vscode`), so the board takes the editor's theme and outside links 
   **Open Board in Browser** and, while the server is off, **Start server** (also **Factory: Start Server**).
 - The status bar shows **Factory** while the server runs and **Factory off** while it doesn't.
 - With no server running, the tab offers **Start server** (`factory serve --background`, which keeps running after
-  VS Code closes) and **Start in a terminal** (`factory serve` in an editor terminal). The extension never stops a
+  VS Code closes, and on a Mac also brings up the menu bar icon) and **Start in a terminal**
+  (`factory serve --foreground` in an editor terminal). The extension never stops a
   server: use `factory stop`.
 - The tab's title bar has a button to open the board in your browser.
 - Choosing a job on the board opens it in one job tab beside the board, without the side list of jobs or the link
