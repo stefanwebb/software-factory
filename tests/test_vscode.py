@@ -1,0 +1,595 @@
+"""The VS Code extension in vscode/: its modules run under node, with a stand-in `vscode` module for extension.js."""
+
+from __future__ import annotations
+
+import contextlib
+import html
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+EXT = ROOT / "vscode"
+APP_JS = ROOT / "src" / "software_factory" / "static" / "app.js"
+FACTORY = Path(sys.executable).parent / "factory"
+
+pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="Node isn't installed")
+
+
+def run_node(script: str, env: dict | None = None, cwd: Path | None = None, timeout: float = 90):
+    """Run a node script and return the JSON it prints last."""
+    proc = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True, timeout=timeout,
+                          env={**os.environ, **(env or {})}, cwd=cwd or EXT)
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+def lib(name: str) -> str:
+    return f"require({json.dumps(str(EXT / 'lib' / name))})"
+
+
+def node_value(expr: str, env: dict | None = None, setup: str = ""):
+    """The JSON of an (awaited) expression over the lib modules: server, cli, repos and view."""
+    script = (f"const server = {lib('server.js')}, cli = {lib('cli.js')}, repos = {lib('repos.js')}, "
+              f"view = {lib('view.js')};\n{setup}\n"
+              f"(async () => console.log(JSON.stringify(await ({expr}))))()"
+              ".catch((e) => { console.error(e && e.stack || e); process.exit(1); });")
+    return run_node(script, env)
+
+
+# The vscode API, as far as extension.js uses it, recording what was asked of it in `rec`. CONFIG gives the
+# settings, workspace folders and the file showOpenDialog picks.
+STAND_IN = r"""
+const Module = require("module");
+const rec = { commands: {}, serializers: {}, panels: [], statusItems: [], opened: [], terminals: [], info: [],
+              dialogs: 0, updates: [], documents: [] };
+const settings = Object.assign({}, CONFIG.settings || {});
+function event() {
+  const listeners = [];
+  const on = (listener) => { listeners.push(listener); return { dispose() {} }; };
+  on.fire = (value) => listeners.forEach((l) => l(value));
+  return on;
+}
+const Uri = {
+  file: (p) => ({ scheme: "file", fsPath: p, toString: () => "file://" + p }),
+  parse: (s) => ({ value: s, toString: () => s }),
+};
+function createWebviewPanel(viewType, title, column, options) {
+  const onMessage = event(), onDispose = event();
+  const panel = {
+    viewType, title, column, options, reveals: 0, htmls: [], disposed: false,
+    webview: {
+      options: {}, current: "",
+      get html() { return this.current; },
+      set html(value) { this.current = value; panel.htmls.push(value); },
+      onDidReceiveMessage: onMessage,
+      postMessage: async () => true,
+    },
+    reveal() { panel.reveals++; },
+    onDidDispose: onDispose,
+    dispose() { panel.disposed = true; onDispose.fire(); },
+    send: (message) => onMessage.fire(message),
+  };
+  rec.panels.push(panel);
+  return panel;
+}
+const vscode = {
+  StatusBarAlignment: { Left: 1, Right: 2 },
+  ViewColumn: { Active: -1, Beside: -2, One: 1 },
+  ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
+  Uri,
+  commands: {
+    registerCommand(id, fn) { rec.commands[id] = fn; return { dispose() {} }; },
+    executeCommand(id, ...args) { return rec.commands[id](...args); },
+  },
+  window: {
+    createStatusBarItem(alignment) {
+      const item = { alignment, text: "", tooltip: "", command: null, shown: false,
+                     show() { item.shown = true; }, hide() { item.shown = false; }, dispose() {} };
+      rec.statusItems.push(item);
+      return item;
+    },
+    createWebviewPanel,
+    registerWebviewPanelSerializer(viewType, serializer) { rec.serializers[viewType] = serializer; return { dispose() {} }; },
+    createTerminal(options) { const t = { options, shown: false, show() { t.shown = true; } }; rec.terminals.push(t); return t; },
+    async showOpenDialog() { rec.dialogs++; return CONFIG.pick ? [Uri.file(CONFIG.pick)] : undefined; },
+    showInformationMessage(message) { rec.info.push(message); return Promise.resolve(); },
+    async showTextDocument(doc) { rec.documents.push(doc.uri.fsPath); },
+  },
+  workspace: {
+    workspaceFolders: (CONFIG.folders || []).map((p) => ({ uri: Uri.file(p) })),
+    getConfiguration(section) {
+      return {
+        get: (key) => settings[section + "." + key],
+        update: async (key, value, target) => { settings[section + "." + key] = value; rec.updates.push([section + "." + key, value, target]); },
+      };
+    },
+    async openTextDocument(uri) { return { uri }; },
+  },
+  env: { openExternal: async (uri) => { rec.opened.push(uri.toString()); return true; } },
+};
+const resolveFilename = Module._resolveFilename;
+Module._resolveFilename = function (request, ...rest) {
+  return request === "vscode" ? "vscode" : resolveFilename.call(this, request, ...rest);
+};
+require.cache["vscode"] = { id: "vscode", filename: "vscode", loaded: true, exports: vscode };
+const ext = require(EXTENSION);
+const context = { subscriptions: [] };
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function until(check, ms = 15000) {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error("timed out waiting for " + check);
+    await sleep(20);
+  }
+}
+const panel = () => rec.panels[rec.panels.length - 1];
+const status = () => rec.statusItems[0];
+function done(value) {
+  ext.deactivate();
+  for (const d of context.subscriptions) d.dispose();
+  console.log(JSON.stringify(value));
+  process.exit(0);
+}
+"""
+
+
+def in_vscode(body: str, config: dict | None = None, env: dict | None = None):
+    """Activate the extension with the stand-in, run `body` (which ends with done(value)) and return the value."""
+    script = (f"const CONFIG = {json.dumps(config or {})};\nconst EXTENSION = {json.dumps(str(EXT / 'extension.js'))};\n"
+              f"{STAND_IN}\n(async () => {{\next.activate(context);\n{body}\n}})()"
+              ".catch((e) => { console.error(e && e.stack || e); process.exit(1); });")
+    return run_node(script, env)
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@contextlib.contextmanager
+def http_server(status: int, body: str, content_type: str = "application/json"):
+    """A small HTTP server that answers every GET with `status` and `body`; yields its base URL."""
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            data = body.encode()
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{srv.server_address[1]}/"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+FACTORY_PING = json.dumps({"app": "software-factory", "version": "0"})
+
+
+def write_lock(home: Path, url: str) -> None:
+    (home / "server.lock").write_text(json.dumps({"pid": 1, "host": "127.0.0.1", "port": 1, "url": url}))
+
+
+def executable(path: Path, text: str, mode: int = 0o755) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(mode)
+    return path
+
+
+# ---- package.json and activation ------------------------------------------------------------------------------
+
+
+def test_package_json_and_activation():
+    pkg = json.loads((EXT / "package.json").read_text())
+    assert "dependencies" not in pkg and "devDependencies" not in pkg
+    assert pkg["license"] == "MIT" and pkg["main"] == "./extension.js" and pkg["engines"] == {"vscode": "^1.74.0"}
+    assert pkg["activationEvents"] == ["onStartupFinished", "onWebviewPanel:softwareFactory.board"]
+    contributes = pkg["contributes"]
+    assert not {"keybindings", "viewsContainers", "views"} & set(contributes)
+    setting = contributes["configuration"]["properties"]["softwareFactory.path"]
+    assert setting["type"] == "string" and setting["default"] == "" and setting["scope"] == "machine"
+    assert (EXT / "LICENSE").read_text() == (ROOT / "LICENSE").read_text()
+
+    commands = {c["command"] for c in contributes["commands"]}
+    commands |= {m["command"] for menu in contributes["menus"].values() for m in menu}
+    assert commands == {"softwareFactory.openBoard", "softwareFactory.openInBrowser"}
+    out = in_vscode("done({ commands: Object.keys(rec.commands), serializers: Object.keys(rec.serializers) });")
+    assert set(out["commands"]) >= commands
+    assert out["serializers"] == ["softwareFactory.board"]
+
+
+def test_theme_ids_cover_the_pages_theme_map():
+    block = re.search(r"const THEME_MAP = (\{.*?\n\});", APP_JS.read_text(), re.S).group(1)
+    ids = run_node(f"console.log(JSON.stringify(Object.values({block}).flat()))")
+    assert ids and set(ids) <= set(node_value("view.THEME_COLOR_IDS"))
+
+
+# ---- finding the server ---------------------------------------------------------------------------------------
+
+
+def test_find_server(machine_home):
+    find = "server.findServer(process.env.FACTORY_HOME)"
+    assert node_value(find) == {"running": False}  # no server.lock
+    for garbage in ("", "not json", "[]", '{"url": 3}', '{"url": "ftp://localhost/"}', '{"url": "nonsense"}'):
+        (machine_home / "server.lock").write_text(garbage)
+        assert node_value(find) == {"running": False}, garbage
+    write_lock(machine_home, f"http://127.0.0.1:{free_port()}/")  # nothing listens there
+    assert node_value(find) == {"running": False}
+    for status, body, kind in ((200, json.dumps({"app": "something-else"}), "application/json"),
+                               (200, "<html>hello</html>", "text/html"), (200, "[]", "application/json"),
+                               (404, FACTORY_PING, "application/json")):
+        with http_server(status, body, kind) as url:
+            write_lock(machine_home, url)
+            assert node_value(find) == {"running": False}, body
+    with http_server(200, FACTORY_PING) as url:
+        write_lock(machine_home, url)
+        assert node_value(find) == {"running": True, "url": url, "origin": url.rstrip("/")}
+
+
+def test_ping_times_out():
+    with socket.socket() as s:  # accepts connections but never answers
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        started = time.monotonic()
+        assert node_value(f"server.ping('http://127.0.0.1:{s.getsockname()[1]}/', 300)") is False
+        assert time.monotonic() - started < 10
+
+
+def test_factory_home():
+    assert node_value("server.factoryHome({FACTORY_HOME: '/x'}, '/home/a')") == "/x"
+    assert node_value("[server.factoryHome({FACTORY_HOME: ''}, '/home/a'), server.factoryHome({}, '/home/a')]") == [
+        "/home/a/.software-factory"] * 2
+
+
+# ---- the factory command --------------------------------------------------------------------------------------
+
+
+def test_find_factory(tmp_path):
+    home = tmp_path / "home"
+    chosen = executable(tmp_path / "chosen" / "factory", "#!/bin/sh\n")
+    on_path = executable(tmp_path / "bin2" / "factory", "#!/bin/sh\n")
+    local = executable(home / ".local" / "bin" / "factory", "#!/bin/sh\n")
+    executable(tmp_path / "bin1" / "factory", "#!/bin/sh\n", mode=0o644)  # not executable: skipped
+    (tmp_path / "bin0" / "factory").mkdir(parents=True)  # a directory: skipped
+    path = os.pathsep.join(str(tmp_path / d) for d in ("bin0", "bin1", "bin2"))
+
+    def find(setting: str, path_var: str):
+        return node_value(f"cli.findFactory({json.dumps(setting)}, {{PATH: {json.dumps(path_var)}}}, "
+                          f"{json.dumps(str(home))})")
+
+    assert find(str(chosen), path) == {"path": str(chosen)}
+    assert find("", path) == {"path": str(on_path)}
+    assert find(str(tmp_path / "missing"), path) == {"path": str(on_path)}
+    assert find("", str(tmp_path / "bin1")) == {"path": str(local)}
+    assert node_value(f"cli.findFactory('~/.local/bin/factory', {{PATH: ''}}, {json.dumps(str(home))})") == {
+        "path": str(local)}
+    local.unlink()
+    on_path.unlink()
+    assert find(str(tmp_path / "missing"), path) == {"looked": [
+        str(tmp_path / "missing"), *path.split(os.pathsep), str(home / ".local" / "bin")]}
+
+
+# ---- starting the server --------------------------------------------------------------------------------------
+
+
+def start(factory: Path | str):
+    return node_value(f"cli.startServer({json.dumps(str(factory))}, {{env: cli.cleanEnv(process.env), cwd: '/'}})")
+
+
+def test_start_server_results(tmp_path):
+    ok = executable(tmp_path / "ok", "#!/bin/sh\necho started\nexit 0\n")
+    assert start(ok) == {"ok": True, "output": "started\n"}
+    fail = executable(tmp_path / "fail", "#!/bin/sh\necho out\necho boom >&2\nexit 1\n")
+    result = start(fail)
+    assert result["ok"] is False and result["output"] == "out\nboom\n"
+    for missing in (tmp_path / "missing", executable(tmp_path / "plain", "", mode=0o644)):
+        result = start(missing)
+        assert result["ok"] is False and result["output"], missing  # the spawn error's message
+
+
+RECORDER = """#!/bin/sh
+env > {record}.env
+pwd > {record}.cwd
+echo "$@" > {record}.args
+echo '<b>{say}</b>'
+exit {code}
+"""
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_start_button_spawns_with_a_clean_environment_from_the_root(tmp_path, code):
+    record = tmp_path / "record"
+    factory = executable(tmp_path / "factory", RECORDER.format(record=record, say="boom", code=code))
+    out = in_vscode("""
+        rec.commands["softwareFactory.openBoard"]();
+        await until(() => panel().webview.html.includes("isn't running"));
+        panel().send({ command: "start" });
+        panel().send({ command: "start" });  // a second press while it runs does nothing
+        await until(() => !panel().webview.html.includes("Starting") && panel().htmls.some((h) => h.includes("Starting")));
+        done({ htmls: panel().htmls });
+    """, config={"settings": {"softwareFactory.path": str(factory)}},
+        env={"ELECTRON_RUN_AS_NODE": "1", "VSCODE_PID": "123", "VSCODE_IPC_HOOK": "x", "KEEP_ME": "yes"})
+    env = dict(line.split("=", 1) for line in Path(f"{record}.env").read_text().splitlines() if "=" in line)
+    assert not [k for k in env if k.startswith(("ELECTRON_", "VSCODE_"))]
+    assert env["KEEP_ME"] == "yes"
+    assert Path(f"{record}.cwd").read_text().strip() == "/"
+    assert Path(f"{record}.args").read_text().strip() == "serve --background"
+    starting = [h for h in out["htmls"] if "Starting the factory server…" in h]
+    assert len(starting) == 1 and "Show log" in starting[0]
+    last = out["htmls"][-1]
+    if code == 0:
+        assert "The factory server isn't running" in last  # no server answers here: back to the start screen
+    else:
+        assert "The factory server didn't start" in last and "Try again" in last and "Show log" in last
+        assert "&lt;b&gt;boom&lt;/b&gt;" in last and "<b>boom" not in last
+
+
+def test_missing_factory_shows_where_it_looked_and_a_chosen_one_is_saved(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    picked = executable(tmp_path / "picked" / "factory", "#!/bin/sh\n")
+    out = in_vscode("""
+        rec.commands["softwareFactory.openBoard"]();
+        await until(() => panel().webview.html.includes("Couldn't find"));
+        const notFound = panel().webview.html;
+        panel().send({ command: "start" });
+        panel().send({ command: "terminal" });
+        panel().send({ command: "install" });
+        panel().send({ command: "choosePath" });
+        await until(() => panel().webview.html.includes("isn't running"));
+        done({ notFound, terminals: rec.terminals.length, opened: rec.opened, updates: rec.updates });
+    """, config={"settings": {"softwareFactory.path": "/nowhere/<factory>"}, "pick": str(picked)},
+        env={"PATH": str(tmp_path / "empty"), "HOME": str(home)})
+    assert "<code>factory</code> command" in out["notFound"]
+    assert "/nowhere/&lt;factory&gt;" in out["notFound"] and str(tmp_path / "empty") in out["notFound"]
+    assert str(home / ".local" / "bin") in out["notFound"]
+    assert "Choose the factory command…" in out["notFound"] and "Install instructions" in out["notFound"]
+    assert out["terminals"] == 0
+    assert out["opened"] == ["https://github.com/stefanwebb/software-factory#install-into-a-project"]
+    assert out["updates"] == [["softwareFactory.path", str(picked), 1]]  # ConfigurationTarget.Global
+
+
+def test_start_in_a_terminal(tmp_path):
+    factory = executable(tmp_path / "factory", "#!/bin/sh\n")
+    out = in_vscode("""
+        rec.commands["softwareFactory.openBoard"]();
+        await until(() => panel().webview.html.includes("isn't running"));
+        panel().send({ command: "terminal" });
+        done(rec.terminals);
+    """, config={"settings": {"softwareFactory.path": str(factory)}}, env={"VSCODE_PID": "1", "KEEP_ME": "yes"})
+    [terminal] = out
+    options = terminal["options"]
+    assert terminal["shown"] and options["name"] == "Factory server" and options["shellPath"] == str(factory)
+    assert options["shellArgs"] == ["serve"] and options["cwd"] == "/" and options["strictEnv"] is True
+    assert options["env"]["KEEP_ME"] == "yes" and not [k for k in options["env"] if k.startswith(("VSCODE_", "ELECTRON_"))]
+
+
+def test_show_log(machine_home):
+    body = """
+        rec.commands["softwareFactory.openBoard"]();
+        await until(() => panel().webview.html.includes("isn't running"));
+        panel().send({ command: "showLog" });
+        await sleep(100);
+        done({ info: rec.info, documents: rec.documents });
+    """
+    log = machine_home / "server.log"
+    assert in_vscode(body) == {"info": [f"There's no server log yet at {log}"], "documents": []}
+    log.write_text("hello\n")
+    assert in_vscode(body) == {"info": [], "documents": [str(log)]}
+
+
+# ---- the real CLI ---------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def real_server(machine_home, tmp_path):
+    """A free port in the machine's config.toml; afterwards the server server.lock names is stopped."""
+    if not FACTORY.exists():
+        pytest.skip(f"{FACTORY} isn't installed")
+    port = free_port()
+    (machine_home / "config.toml").write_text(f"[server]\nport = {port}\n")
+    try:
+        yield port
+    finally:
+        with contextlib.suppress(Exception):
+            subprocess.run([str(FACTORY), "stop"], capture_output=True, timeout=30, cwd=tmp_path)
+        with contextlib.suppress(Exception):
+            pid = json.loads((machine_home / "server.lock").read_text())["pid"]
+            if isinstance(pid, int) and pid > 1:
+                os.killpg(pid, signal.SIGKILL)
+
+
+def answers(port: int) -> bool:
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/ping", timeout=5) as r:
+            return json.load(r).get("app") == "software-factory"
+    except OSError:
+        return False
+
+
+def test_two_starts_at_once_give_one_server(real_server, machine_home, tmp_path):
+    out = node_value(f"Promise.all([1, 2].map(() => cli.startServer({json.dumps(str(FACTORY))}, "
+                     "{env: cli.cleanEnv(process.env), cwd: '/'})))")
+    assert [r["ok"] for r in out] == [True, True], out
+    assert answers(real_server)
+    assert (machine_home / "server.log").read_text().count("Started server process") == 1
+    assert node_value("server.findServer(process.env.FACTORY_HOME)")["running"] is True
+
+
+def test_server_outlives_the_process_that_started_it(real_server, tmp_path):
+    out = node_value(f"cli.startServer({json.dumps(str(FACTORY))}, {{env: cli.cleanEnv(process.env), cwd: '/'}})")
+    assert out["ok"] is True, out
+    # node_value's node process has exited by now
+    time.sleep(1)
+    assert answers(real_server)
+
+
+# ---- choosing the repository ----------------------------------------------------------------------------------
+
+
+def test_choose_repo(tmp_path, machine_home):
+    outer, inner, other = tmp_path / "outer", tmp_path / "outer" / "inner", tmp_path / "other"
+    for d in (inner / "src", other, tmp_path / "outerx"):
+        d.mkdir(parents=True)
+    (tmp_path / "link").symlink_to(inner)
+    listed = [{"name": "outer", "path": str(outer)}, {"name": "inner one", "path": str(inner)},
+              {"name": "gone", "path": str(tmp_path / "gone")}, {"name": 3, "path": str(other)}, {"name": "x"}]
+    (machine_home / "repos.json").write_text(json.dumps({"repos": listed}))
+
+    def choose(*folders):
+        return node_value(f"repos.chooseRepo(repos.readRepos(process.env.FACTORY_HOME), {json.dumps(list(map(str, folders)))})")
+
+    assert node_value("repos.readRepos(process.env.FACTORY_HOME)") == listed[:3]
+    assert choose(outer) == "outer"  # exact
+    assert choose(outer / "inner" / "src") == "inner one"  # subfolder, nested: the longest wins
+    assert choose(tmp_path / "link") == "inner one"  # symlink resolves to a listed repo
+    assert choose(tmp_path / "outerx") is None  # a sibling sharing the prefix isn't inside
+    assert choose(other) is None and choose() is None
+    assert choose(tmp_path / "missing", other, outer) == "outer"  # the first folder that matches decides
+    assert node_value("repos.boardUrl('http://localhost:8765/', 'inner one', true)") == (
+        "http://localhost:8765/?embed=vscode#/r/inner%20one")
+    assert node_value("repos.boardUrl('http://localhost:8765/', null, false)") == "http://localhost:8765/"
+    for broken in (None, "not json", "[]", '{"repos": 3}'):
+        path = machine_home / "repos.json"
+        path.unlink(missing_ok=True)
+        if broken is not None:
+            path.write_text(broken)
+        assert choose(outer) is None
+
+
+# ---- the webview's HTML ---------------------------------------------------------------------------------------
+
+
+def policy(page: str) -> str:
+    return html.unescape(re.search(r'<meta http-equiv="Content-Security-Policy" content="([^"]*)">', page).group(1))
+
+
+def test_board_html():
+    nonces = []
+    for _ in range(2):
+        page = node_value("view.boardHtml('http://localhost:8765/?embed=vscode#/r/a%20b', 'http://localhost:8765', "
+                          "require('crypto').randomBytes(18).toString('base64'))")
+        csp = policy(page)
+        nonce = re.search(r"'nonce-([^']+)'", csp).group(1)
+        nonces.append(nonce)
+        assert csp == (f"default-src 'none'; frame-src http://localhost:8765; script-src 'nonce-{nonce}'; "
+                       f"style-src 'nonce-{nonce}'")
+        assert "*" not in csp and not re.search(r"(^|\s)https?:(\s|;|$)", csp)
+        assert page.count("<iframe") == 1
+        assert 'src="http://localhost:8765/?embed=vscode#/r/a%20b"' in page
+        assert '"*"' not in page and 'postMessage({ type: "theme"' in page
+        assert "<script src" not in page and "<link" not in page and "<img" not in page
+    assert nonces[0] != nonces[1]
+
+
+def test_screens_escape_text_and_use_no_frames():
+    evil = "<img src=x onerror=alert(1)>"
+    pages = node_value(f"[view.notRunningHtml([{{name: {json.dumps(evil)}, path: '/a/\"&'}}], 'n'), "
+                       f"view.notRunningHtml([], 'n'), view.failedHtml({json.dumps(evil)}, 'n'), "
+                       f"view.notFoundHtml([{json.dumps(evil)}], 'n'), view.startingHtml('n')]")
+    for page in pages:
+        assert policy(page) == "default-src 'none'; script-src 'nonce-n'; style-src 'nonce-n'"
+        assert "<img" not in page and "<iframe" not in page
+    listed, empty, failed, not_found, starting = pages
+    assert "&lt;img src=x onerror=alert(1)&gt;" in listed and "/a/&quot;&amp;" in listed
+    assert "The factory server isn't running" in listed and "Start server" in listed and "Start in a terminal" in listed
+    assert "No repositories are on this machine's list yet." in empty
+    assert "&lt;img" in failed and "&lt;img" in not_found
+    assert "Starting the factory server…" in starting
+
+
+def test_safe_external():
+    urls = ["https://example.com/x", "http://example.com/", "javascript:alert(1)", "file:///etc/passwd",
+            "vscode://foo", "", "not a url", 3, None, {"href": "https://example.com"}]
+    assert node_value(f"{json.dumps(urls)}.map(view.safeExternal)") == ["https://example.com/x"] + [None] * 9
+
+
+def test_status_text():
+    assert node_value("[view.statusText(true), view.statusText(false)]") == ["Factory", "Factory off"]
+
+
+# ---- the tab, through the stand-in ----------------------------------------------------------------------------
+
+
+def test_open_board_follows_the_server(machine_home, tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "sub").mkdir(parents=True)
+    (machine_home / "repos.json").write_text(json.dumps({"repos": [{"name": "my repo", "path": str(repo)}]}))
+    with http_server(200, FACTORY_PING) as url:
+        out = in_vscode(f"""
+            const before = {{ text: status().text, tooltip: status().tooltip, command: status().command,
+                             shown: status().shown }};
+            rec.commands["softwareFactory.openBoard"]();
+            rec.commands["softwareFactory.openBoard"]();
+            await until(() => panel().webview.html.includes("isn't running"));
+            rec.commands["softwareFactory.openInBrowser"]();
+            const off = {{ html: panel().webview.html, count: panel().htmls.length }};
+            require("fs").writeFileSync(process.env.FACTORY_HOME + "/server.lock", JSON.stringify({{ url: {json.dumps(url)} }}));
+            await until(() => panel().webview.html.includes("<iframe"));
+            const on = {{ text: status().text, tooltip: status().tooltip }};
+            await sleep(3500);  // a poll that finds nothing new leaves the HTML alone
+            const unchanged = panel().htmls.length;
+            rec.commands["softwareFactory.openInBrowser"]();
+            panel().send({{ type: "open", url: "http://example.com/" }});
+            panel().send({{ type: "open", url: "javascript:alert(1)" }});
+            panel().send({{ type: "open", url: 3 }});
+            panel().send({{ type: "open", url: "https://example.com/page" }});
+            panel().send({{ command: "nonsense" }});
+            panel().send("start");
+            const board = panel().webview.html;
+            require("fs").writeFileSync(process.env.FACTORY_HOME + "/server.lock", "garbage");
+            await until(() => panel().webview.html.includes("isn't running"));
+            done({{ before, on, off, board, unchanged, panels: rec.panels.length, title: panel().title,
+                    viewType: panel().viewType, options: panel().options, reveals: panel().reveals,
+                    webviewOptions: panel().webview.options, after: status().text, info: rec.info,
+                    opened: rec.opened, starts: panel().htmls.filter((h) => h.includes("Starting")).length }});
+        """, config={"folders": [str(repo / "sub")]})
+    origin = url.rstrip("/")
+    assert out["before"] == {"text": "Factory off", "tooltip": "The factory server isn't running",
+                             "command": "softwareFactory.openBoard", "shown": True}
+    assert out["panels"] == 1 and out["reveals"] == 1
+    assert out["title"] == "Factory" and out["viewType"] == "softwareFactory.board"
+    assert out["options"] == {"enableScripts": True, "retainContextWhenHidden": True, "localResourceRoots": []}
+    assert out["webviewOptions"] == {"enableScripts": True, "localResourceRoots": []}
+    assert "my repo" in out["off"]["html"]
+    assert out["on"] == {"text": "Factory", "tooltip": "Open the factory board"}
+    assert f'src="{url}?embed=vscode#/r/my%20repo"' in out["board"] and f"frame-src {origin};" in policy(out["board"])
+    assert out["unchanged"] == out["off"]["count"] + 1
+    assert out["after"] == "Factory off"
+    assert out["info"] == ["The factory server isn't running"]
+    assert out["opened"] == [f"{url}#/r/my%20repo", "https://example.com/page"]
+    assert out["starts"] == 0
+
+
+def test_restored_panel_is_adopted(machine_home):
+    out = in_vscode("""
+        const restored = createWebviewPanel("softwareFactory.board", "Factory", 1, {});
+        await rec.serializers["softwareFactory.board"].deserializeWebviewPanel(restored, undefined);
+        await until(() => restored.webview.html.includes("isn't running"));
+        rec.commands["softwareFactory.openBoard"]();
+        done({ panels: rec.panels.length, reveals: restored.reveals, options: restored.webview.options });
+    """)
+    assert out == {"panels": 1, "reveals": 1, "options": {"enableScripts": True, "localResourceRoots": []}}

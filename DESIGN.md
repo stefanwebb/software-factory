@@ -15,6 +15,7 @@
 | Leftovers | `reap.py` | ends the processes a run left running, when it ends or at the next startup |
 | State | `factory/jobs/<job>/` in the target repo | `job.json`, every step's Markdown file, every run's raw log |
 | UI | `static/` | board, live console per run, files, usage, human actions; installable as an app; notifications |
+| Editor | `vscode/` | the VS Code extension: the board in an editor tab, and a button that starts the server |
 | Exit | the PR | one per issue; its description carries the usage table |
 
 Stages: `intake → spec → build → review → approve → merging → merged`,
@@ -774,6 +775,26 @@ signals only the process that holds the lock, by the pid it wrote, never a pid
 from a file nobody holds; it sends SIGINT, as Ctrl+C would, waits until the
 lock is free and the process gone, and never kills.
 
+**The menu bar icon is a client, in its own process.** `factory menubar` puts
+an icon in the macOS menu bar that says whether the server is up, how many jobs
+have a step running, and whether a job needs a person (amber) or something is
+broken (red). It is a separate, detached process, not part of the server, so
+it can say "off" when the server is stopped or has crashed, and start it
+again. It knows only the server's HTTP API: it finds the port in
+`server.lock`, confirms it with `/api/ping`, follows `/api/events` and keeps
+its own copy of the hub snapshot, and acts through the same routes as the page
+(merge, Auto-refresh) or by running `factory serve --background` and
+`factory stop --yes`. It follows the stream without `notify=1`, so it never
+counts as an open page: the server keeps sending its own desktop notifications,
+and the icon sends none. When the stream ends, or is silent for 15 seconds
+(the server pings every 5), it goes off and reads `server.lock` again, so a
+server that comes back on another port is found. One icon runs per machine,
+held by its own `flock` on `menubar.lock`, passed to the detached child as the
+server's lock is; the child writes its pid there once the icon is up, which is
+what `factory menubar` waits for. PyObjC is an optional extra, imported only by
+`menubar_app.py`, the thin AppKit layer; what the icon and menu say is worked
+out in `menubar.py`, which imports no PyObjC and is tested anywhere.
+
 **Installable, and only as a window.** A manifest, icons and a service worker
 make the page installable as a desktop app. The service worker does one thing:
 when a navigation fails because the server isn't running, it answers with a
@@ -796,6 +817,9 @@ over `postMessage`. That channel is narrow on purpose: the page accepts messages
 `vscode-webview://` origin, reads them only as checked colours, and posts back (an outside link to open) only to the
 origin of the last message it accepted. The browser and the editor run the same code, so a fix to one is a fix to
 both. Questions are asked in the page rather than with `confirm`, which a webview silently answers "no".
+The frame is the extension in `vscode/`: it points the iframe straight at the server found through `server.lock` and
+`/api/ping`, with no proxy, and starts the server with `factory serve --background` only when someone presses Start,
+so the server never lives and dies with the editor.
 
 **Someone is told when a job needs them, once.** A job "needs you" when it
 enters `needs-info`, `needs-human` or `approved`, or stops with an error

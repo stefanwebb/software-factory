@@ -62,6 +62,13 @@ There is one server per machine. `factory init` puts the repository on its
 list, and every repository on the list shows up in the same page, which you
 can install as a desktop app. It notifies you when a job needs you.
 
+On a Mac, `factory menubar` adds an icon to the menu bar that shows whether the server is up, how many jobs are
+running and whether one needs you. It needs the `menubar` extra:
+
+```bash
+uv tool install --reinstall 'software-factory[menubar] @ git+https://github.com/stefanwebb/software-factory'
+```
+
 `factory init` guesses your checks from `pyproject.toml`, `package.json`,
 `Cargo.toml`, `go.mod` or a `Makefile` and writes them into a starter GitHub
 Actions workflow, `.github/workflows/ci.yml`. A repository that already has a
@@ -81,6 +88,7 @@ prompt.
 factory init [--agents] [--force] [--no-labels]   set up the current repo
 factory serve [--port N] [--open] [--tailnet]     this machine's one server and its web UI
 factory add [PATH] | remove NAME | repos          the repositories that server serves
+factory menubar                                   an icon in the macOS menu bar with the factory's state
 factory status                                    jobs, stages, tokens and cost
 factory queue-pr N [--wait] [--remove]            merge a PR made outside the factory in its merge queue
 factory doctor                                    check claude, gh, origin, config, PR checks, sandbox
@@ -124,6 +132,9 @@ the PR on GitHub yourself: the factory notices on the next queue refresh and
 marks the job merged; closing the PR without merging rejects the job. You can also give feedback on the PR itself: comments,
 reviews and inline comments from your own `gh` login start another round on
 the next refresh, and the factory replies on the PR once it's pushed.
+
+To see the board in a VS Code editor tab, and start the server from there, install the
+VS Code extension in [`vscode/`](vscode/README.md).
 
 ## Configuration
 

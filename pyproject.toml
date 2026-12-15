@@ -10,6 +10,9 @@ dependencies = [
     "uvicorn>=0.30",
 ]
 
+[project.optional-dependencies]
+menubar = ["pyobjc-framework-Cocoa>=10; sys_platform == 'darwin'"]
+
 [project.scripts]
 factory = "software_factory.cli:main"
 

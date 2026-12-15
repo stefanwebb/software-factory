@@ -45,6 +45,9 @@ built by the factory itself. Read `DESIGN.md` for how it works and why.
   browser for the roles in `[sandbox] loopback`
 - `pathrules.py`: protected, forbidden and escalate paths
 - `machine.py`: what belongs to the machine, not a repo: the list of repositories and the server's settings
+- `menubar.py`: `factory menubar`, the macOS menu bar icon, a client of the server in its own process: the icon
+  and menu worked out from the server's state, following its events, the actions (no PyObjC); `menubar_app.py`:
+  its thin AppKit layer, the only module that imports PyObjC
 - `hub.py`: one `Factory` per listed repository, on one event bus; `notify.py`: desktop notifications
 - `deps.py`: `Depends on #N` declarations between queued issues, cycles, start order
 - `followups.py`: agents' suggested follow-ups: recording, de-duplication, `follow-ups.md`, the filed issue's body and the new-issue link
@@ -53,6 +56,9 @@ built by the factory itself. Read `DESIGN.md` for how it works and why.
 - `scripts/demo_server.py`: the web UI on throwaway data, for looking at a UI change
 - `static/`: the vanilla-JS UI (no build step, no frameworks), installable as an app: `manifest.webmanifest`,
   `sw.js` (only ever serves `offline.html` when the server is down) and `icons/` (drawn by `scripts/make_icons.py`)
+- `vscode/`: the VS Code extension that shows the board in an editor tab (plain CommonJS, no dependencies, no build
+  step); `extension.js` is the only module that uses the `vscode` API, and `tests/test_vscode.py` runs it under node
+  with a stand-in `vscode` module
 - `templates/`: what `factory init` writes into a target repo (its config, and a starter CI workflow)
 - `docs/`: the Mintlify documentation site (`cd docs && npx mint dev` to preview);
   update it when behaviour it describes changes
@@ -70,6 +76,8 @@ built by the factory itself. Read `DESIGN.md` for how it works and why.
 
 - Python 3.11+, standard library plus FastAPI/uvicorn only. Type hints,
   `from __future__ import annotations`, f-strings, line length about 120.
+  Exception, approved by the operator: the optional `menubar` extra (`pyobjc-framework-Cocoa`, macOS only),
+  imported only by `menubar_app.py`.
 - Every GitHub call goes through `github.py` (bodies via stdin). Every git
   call that changes state goes through `gitops.py`. Agents never push:
   `roles.DENY` denies `git push` and `gh` in every permission mode.

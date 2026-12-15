@@ -1,7 +1,8 @@
 """Draw the conveyor logo as PNG icons, with no dependencies: scanline fill at 4x, then average down.
 
 Small sizes use a bolder version of the same drawing, in a 32-unit box: `docs/favicon.svg`, the docs logos,
-and inline in `static/index.html` (the tab icon and the top bar) and `static/offline.html`. Change them together.
+and inline in `static/index.html` (the tab icon and the top bar) and `static/offline.html`; `menubar_app.py` draws it
+without its tile for the menu bar. Change them together.
 Run as `python scripts/make_icons.py src/software_factory/static/icons`.
 """
 import struct, sys, zlib

@@ -610,6 +610,14 @@ another job, not for you.
 A job that is already waiting when the server starts or the page loads is not
 announced again. A page counts as closed a few seconds after its window goes.
 
+## Without the page: the menu bar icon
+
+On a Mac, `factory menubar` puts an icon in the menu bar that shows the factory's state while no page is open:
+`off` when no server is running, otherwise the number of jobs running and a dot, amber when a job needs you and
+red when a repository couldn't be loaded or its base branch's checks fail. Its menu opens the jobs that need you,
+merges an approved PR, switches Auto-refresh, and starts or stops the server. It needs the `menubar` extra; see
+[`factory menubar`](/reference/cli#factory-menubar).
+
 ## Install it as an app
 
 The page can be installed as a desktop app with its own window and Dock icon.
@@ -657,7 +665,8 @@ use **Add to Home Screen** in Safari's share menu.
 The same page can be shown inside a VS Code editor tab, framed by a webview. Open it with `embed=vscode` in the
 query, before the `#`: `http://127.0.0.1:8765/?embed=vscode#/r/<repo>`. Every link in the page changes only the
 part after the `#`, so the mode stays on as you move between views, jobs, repositories and Settings, and after a
-reload. Any other value of `embed`, or none, gives the normal page.
+reload. Any other value of `embed`, or none, gives the normal page. The [VS Code extension](/guides/vscode) opens it
+this way.
 
 Embedded, the page differs from the normal one in these ways:
 
