@@ -37,7 +37,7 @@ from .github import (CHANGED_HEADING, MARKER, QUESTION_HEADING, RUN_URL, GitHub,
                      replied_since_question, unapproved_edits)
 from .pathrules import escalated_paths, forbidden_changes, protected_changes
 from .sandbox import REDACTED, WRITERS, Launch, Sandbox, redact, redact_data
-from .store import RUNNING, TERMINAL, WAITING, Refused, Store, cancel, move, next_round, now
+from .store import RUNNING, TERMINAL, WAITING, Refused, Store, cancel, move, next_round, now, pause
 
 log = logging.getLogger("software_factory")
 
@@ -45,6 +45,7 @@ PORT_OFFSETS = {"builder": 0, "reviewer-ux": 1, "reviewer-ui": 2}
 GUIDANCE_FILES = ("AGENTS.md", "CLAUDE.md")  # repo guidance at the root, in order of preference
 MERGE_ATTEMPTS = 3  # syncs per merge step before a base that keeps moving under the checks goes to a human
 HOLD_KINDS = ("waiting", "approved", "not-queued")  # the `_blocker` kinds that can still end in a merge
+PAUSABLE = ("intake", "spec", "build", "review", "approve")  # steps a pause may follow (not merging)
 MAX_WAITS = 3  # times intake may put one job on hold before the factory asks a person instead
 BEHIND_SHOWN = 20  # commits the main checkout lacks that intake is told about
 SYNCED_KINDS = ("initial", "changes", "feedback")  # build rounds that start by merging the latest base
@@ -727,7 +728,9 @@ class Factory:
                  "review": self._review, "approve": self._approve, "merging": self._merge}
         try:
             while job["stage"] in RUNNING:
-                await steps[job["stage"]](job)
+                step = job["stage"]
+                await steps[step](job)
+                self._after_step(job, step)
         except asyncio.CancelledError:
             if job["stage"] in RUNNING:
                 cancel(job)
@@ -737,6 +740,20 @@ class Factory:
             log.exception("%s failed in %s", job_id, job["stage"])
             job["error"] = redact(str(e) or type(e).__name__, self.sandbox.secrets())
             self.note(job, f"stopped in {job['stage']}: {job['error'][:300]}")
+            if job.get("pause_requested"):
+                job["pause_requested"] = False
+                self.note(job, "pause request dropped: the step stopped with an error")
+
+    def _after_step(self, job: dict, step: str) -> None:
+        """A step that ran in `step` has returned: hold the job if a pause was asked for and it moved on."""
+        if not job.get("pause_requested") or job["stage"] == step:  # a build's fixup pass isn't the step's end
+            return
+        if job["stage"] in RUNNING:
+            pause(job, step)
+            self.note(job, f"paused before {job['resume_stage']}")
+        else:
+            job["pause_requested"] = False
+            self.note(job, f"pause request dropped: the step ended in {job['stage']}")
 
     def _header(self, job: dict, cwd: Path, role: str) -> str:
         lines = [
@@ -1969,7 +1986,7 @@ class Factory:
 
     async def _mark_closed(self, job: dict) -> None:
         """The PR was closed on GitHub without merging: the job ends as rejected."""
-        stage = job["resume_stage"] if job["stage"] == "cancelled" else job["stage"]
+        stage = job["resume_stage"] if job["stage"] in ("cancelled", "paused") else job["stage"]
         task = self.tasks.get(job["id"])
         if task and task is not asyncio.current_task():
             task.cancel()
@@ -2156,13 +2173,46 @@ class Factory:
             self.note(job, f"cancelled during {job['resume_stage']}")
         else:
             raise Refused(f"{job_id} isn't running")
+        if job.get("pause_requested"):
+            job["pause_requested"] = False
+            self.note(job, "pause request dropped: cancelled")
         self._acted(job, "cancel", by)
         return job
 
+    def _pausable(self, job_id: str) -> dict:
+        job = self.store.get(job_id)
+        if job_id not in self.tasks:
+            raise Refused(f"{job_id} isn't running a step")
+        if job["stage"] == "merging":
+            raise Refused(f"{job_id} is merging; it can't be paused")
+        if job["stage"] not in PAUSABLE:
+            raise Refused(f"{job_id} is {job['stage']}; it can't be paused")
+        return job
+
+    def pause(self, job_id: str, *, by: str | None = None) -> dict:
+        """Ask a running job to stop once its current step ends; `_after_step` holds it in `paused`."""
+        job = self._pausable(job_id)
+        if job.get("pause_requested"):
+            raise Refused(f"{job_id} is already pausing")
+        job["pause_requested"] = True
+        self.note(job, f"pause requested: pausing after {job['stage']}")
+        self._acted(job, "pause", by)
+        return job
+
+    def unpause(self, job_id: str, *, by: str | None = None) -> dict:
+        """Withdraw a pause request: the job carries on after its current step."""
+        job = self._pausable(job_id)
+        if not job.get("pause_requested"):
+            raise Refused(f"{job_id} has no pause request")
+        job["pause_requested"] = False
+        self.note(job, "pause request withdrawn")
+        self._acted(job, "unpause", by)
+        return job
+
     async def resume(self, job_id: str, *, by: str | None = None, action: str = "resume") -> dict:
-        """Start a cancelled or stopped job again; `action` is what gets recorded (run_issue records `run`)."""
+        """Start a cancelled, paused or stopped job again; `action` is what gets recorded (run_issue: `run`)."""
         job = self._idle(job_id)
-        if job["stage"] == "cancelled":
+        if job["stage"] in ("cancelled", "paused"):
             move(job, job["resume_stage"])
         elif job["stage"] == "on-hold":  # Run on its issue: the operator doesn't want to wait
             waits = ", ".join(f"#{x}" for x in job.get("requires") or []) or "other work"
