@@ -70,7 +70,8 @@ const BOARD_STYLE = "html, body { margin: 0; padding: 0; width: 100%; height: 10
   + " iframe { display: block; border: 0; width: 100%; height: 100%; }";
 
 // Sends the frame the editor's theme ({ type: "theme", kind, colors }, as the page's acceptMessage takes it) on
-// load and on every theme change, and relays the page's { type: "open", url } to the extension.
+// load and on every theme change, and relays the page's { type: "open", url } and { type: "review", repo, job,
+// path? } to the extension, each as a new object with only those fields.
 function boardScript(origin) {
   return `(function () {
   const vscode = acquireVsCodeApi();
@@ -102,8 +103,15 @@ function boardScript(origin) {
   window.addEventListener("message", (event) => {
     if (event.source !== frame.contentWindow || event.origin !== ORIGIN) return;
     const data = event.data;
-    if (!data || typeof data !== "object" || data.type !== "open" || typeof data.url !== "string") return;
-    vscode.postMessage({ type: "open", url: data.url });
+    if (!data || typeof data !== "object") return;
+    if (data.type === "open" && typeof data.url === "string") {
+      vscode.postMessage({ type: "open", url: data.url });
+    } else if (data.type === "review" && typeof data.repo === "string" && typeof data.job === "string"
+               && (data.path === undefined || typeof data.path === "string")) {
+      const review = { type: "review", repo: data.repo, job: data.job };
+      if (typeof data.path === "string") review.path = data.path;
+      vscode.postMessage(review);
+    }
   });
 })();`;
 }

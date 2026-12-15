@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -41,9 +42,9 @@ def lib(name: str) -> str:
 
 
 def node_value(expr: str, env: dict | None = None, setup: str = ""):
-    """The JSON of an (awaited) expression over the lib modules: server, cli, repos and view."""
+    """The JSON of an (awaited) expression over the lib modules: server, cli, repos, view and review."""
     script = (f"const server = {lib('server.js')}, cli = {lib('cli.js')}, repos = {lib('repos.js')}, "
-              f"view = {lib('view.js')};\n{setup}\n"
+              f"view = {lib('view.js')}, review = {lib('review.js')};\n{setup}\n"
               f"(async () => console.log(JSON.stringify(await ({expr}))))()"
               ".catch((e) => { console.error(e && e.stack || e); process.exit(1); });")
     return run_node(script, env)
@@ -54,7 +55,7 @@ def node_value(expr: str, env: dict | None = None, setup: str = ""):
 STAND_IN = r"""
 const Module = require("module");
 const rec = { commands: {}, serializers: {}, panels: [], statusItems: [], opened: [], terminals: [], info: [],
-              dialogs: 0, updates: [], documents: [] };
+              dialogs: 0, updates: [], documents: [], executed: [], providers: [], warnings: [] };
 const settings = Object.assign({}, CONFIG.settings || {});
 function event() {
   const listeners = [];
@@ -65,6 +66,7 @@ function event() {
 const Uri = {
   file: (p) => ({ scheme: "file", fsPath: p, toString: () => "file://" + p }),
   parse: (s) => ({ value: s, toString: () => s }),
+  from: ({ scheme, path, query }) => ({ scheme, path, query, toString: () => scheme + ":" + path + "?" + query }),
 };
 function createWebviewPanel(viewType, title, column, options) {
   const onMessage = event(), onDispose = event();
@@ -92,7 +94,13 @@ const vscode = {
   Uri,
   commands: {
     registerCommand(id, fn) { rec.commands[id] = fn; return { dispose() {} }; },
-    executeCommand(id, ...args) { return rec.commands[id](...args); },
+    executeCommand(id, ...args) {
+      if (id === "vscode.changes" || id === "vscode.diff") { rec.executed.push([id, ...args]); return Promise.resolve(); }
+      return rec.commands[id](...args);
+    },
+    async getCommands() {
+      return [...Object.keys(rec.commands), "vscode.diff", ...(CONFIG.noChanges ? [] : ["vscode.changes"])];
+    },
   },
   window: {
     createStatusBarItem(alignment) {
@@ -106,6 +114,7 @@ const vscode = {
     createTerminal(options) { const t = { options, shown: false, show() { t.shown = true; } }; rec.terminals.push(t); return t; },
     async showOpenDialog() { rec.dialogs++; return CONFIG.pick ? [Uri.file(CONFIG.pick)] : undefined; },
     showInformationMessage(message) { rec.info.push(message); return Promise.resolve(); },
+    showWarningMessage(message, ...items) { rec.warnings.push({ message, items }); return Promise.resolve(CONFIG.choose); },
     async showTextDocument(doc) { rec.documents.push(doc.uri.fsPath); },
   },
   workspace: {
@@ -117,6 +126,7 @@ const vscode = {
       };
     },
     async openTextDocument(uri) { return { uri }; },
+    registerTextDocumentContentProvider(scheme, provider) { rec.providers.push({ scheme, provider }); return { dispose() {} }; },
   },
   env: { openExternal: async (uri) => { rec.opened.push(uri.toString()); return true; } },
 };
@@ -126,6 +136,7 @@ Module._resolveFilename = function (request, ...rest) {
 };
 require.cache["vscode"] = { id: "vscode", filename: "vscode", loaded: true, exports: vscode };
 const ext = require(EXTENSION);
+const reviewLib = require(require("path").join(require("path").dirname(EXTENSION), "lib", "review.js"));
 const context = { subscriptions: [] };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(check, ms = 15000) {
@@ -137,6 +148,9 @@ async function until(check, ms = 15000) {
 }
 const panel = () => rec.panels[rec.panels.length - 1];
 const status = () => rec.statusItems[0];
+const provider = () => rec.providers[0].provider;
+// The provider's text for a URI, or { refused: <its error's message> }.
+const content = (uri) => provider().provideTextDocumentContent(uri).then((text) => text, (e) => ({ refused: e.message }));
 function done(value) {
   ext.deactivate();
   for (const d of context.subscriptions) d.dispose();
@@ -180,6 +194,36 @@ def http_server(status: int, body: str, content_type: str = "application/json"):
     thread.start()
     try:
         yield f"http://127.0.0.1:{srv.server_address[1]}/"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+@contextlib.contextmanager
+def routed_server(routes: dict[str, tuple[int, str]]):
+    """A small HTTP server that answers GET <path> with routes[path]'s (status, JSON body), and 404 for any other
+    path; yields its base URL and the list of paths it was asked for."""
+    requested: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requested.append(self.path)
+            status, body = routes.get(self.path, (404, '{"detail": "Not Found"}'))
+            data = body.encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{srv.server_address[1]}/", requested
     finally:
         srv.shutdown()
         srv.server_close()
@@ -501,6 +545,11 @@ def test_board_html():
         assert page.count("<iframe") == 1
         assert 'src="http://localhost:8765/?embed=vscode#/r/a%20b"' in page
         assert '"*"' not in page and 'postMessage({ type: "theme"' in page
+        # the page's review is relayed as a new object with only its repo, job and path
+        assert 'data.type === "review"' in page
+        assert 'const review = { type: "review", repo: data.repo, job: data.job };' in page
+        assert 'if (typeof data.path === "string") review.path = data.path;' in page
+        assert "vscode.postMessage(review)" in page and "vscode.postMessage(data)" not in page
         assert "<script src" not in page and "<link" not in page and "<img" not in page
     assert nonces[0] != nonces[1]
 
@@ -593,3 +642,282 @@ def test_restored_panel_is_adopted(machine_home):
         done({ panels: rec.panels.length, reveals: restored.reveals, options: restored.webview.options });
     """)
     assert out == {"panels": 1, "reveals": 1, "options": {"enableScripts": True, "localResourceRoots": []}}
+
+
+# ---- reviewing a job's changes --------------------------------------------------------------------------------
+
+
+REPO = "my repo+1"
+JOB = "7-add-things"
+
+
+def git(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c",
+                           "commit.gpgsign=false", *args], cwd=repo, capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
+def scratch_repo(tmp_path: Path) -> tuple[Path, str, str]:
+    """A repository whose head commit adds, modifies, deletes and renames a file and changes a binary one."""
+    repo = tmp_path / "scratch"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    (repo / "mod.txt").write_text("before\n")
+    (repo / "del.txt").write_text("deleted soon\n")
+    (repo / "old.txt").write_text("".join(f"line {i}\n" for i in range(10)))
+    (repo / "img.bin").write_bytes(b"\x00\x01\x02")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "base")
+    base = git(repo, "rev-parse", "HEAD")
+    (repo / "new.txt").write_text("brand new\n")
+    (repo / "mod.txt").write_text("after\n")
+    (repo / "del.txt").unlink()
+    (repo / "old.txt").rename(repo / "renamed.txt")
+    (repo / "img.bin").write_bytes(b"\x00\x03")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "head")
+    return repo, base, git(repo, "rev-parse", "HEAD")
+
+
+def changes_answer(base: str, head: str) -> dict:
+    """/changes' answer for scratch_repo's commits."""
+    def f(path, status, old_path=None, binary=False):
+        return {"path": path, "old_path": old_path, "status": status, "binary": binary, "additions": 1, "deletions": 1}
+    files = [f("new.txt", "added"), f("mod.txt", "modified"), f("del.txt", "deleted"),
+             f("renamed.txt", "renamed", "old.txt"), f("img.bin", "modified", binary=True)]
+    return {"available": True, "reason": None, "message": None, "base": {"ref": "origin/main", "sha": base},
+            "head": {"ref": "factory/x", "sha": head}, "files": files,
+            "totals": {"files": 5, "additions": 4, "deletions": 4}}
+
+
+def job_path(repo: str, job: str) -> str:
+    return f"/api/repos/{urllib.parse.quote(repo, safe='')}/jobs/{urllib.parse.quote(job, safe='')}"
+
+
+def list_repos(home: Path, *entries: tuple[str, Path]) -> None:
+    (home / "repos.json").write_text(json.dumps({"repos": [{"name": n, "path": str(p)} for n, p in entries]}))
+
+
+def git_logger(tmp_path: Path) -> tuple[dict, Path]:
+    """A `git` on PATH that logs each call's arguments, then runs the real git; the env for it, and the log."""
+    log = tmp_path / "git.log"
+    log.write_text("")
+    executable(tmp_path / "logbin" / "git", f'#!/bin/sh\necho "$@" >> "{log}"\nexec {shutil.which("git")} "$@"\n')
+    return {"PATH": f"{tmp_path / 'logbin'}{os.pathsep}{os.environ['PATH']}"}, log
+
+
+OPEN_BOARD = """
+    rec.commands["softwareFactory.openBoard"]();
+    await until(() => panel().webview.html.includes("<iframe"));
+"""
+
+
+def side(uri: dict) -> tuple | None:
+    """A diff URI as (sha, path, repo), or None for the empty side."""
+    query = urllib.parse.parse_qs(uri["query"])
+    if query.get("empty") == ["1"]:
+        return None
+    return query["sha"][0], uri["path"][1:], query["repo"][0]
+
+
+def test_review_message_parsing():
+    good = [{"type": "review", "repo": "r", "job": "1-x"},
+            {"type": "review", "repo": "my repo", "job": "a.B_c-1", "path": "src/a b.py"},
+            {"type": "review", "repo": "r", "job": "1", "path": "x", "sha": "f" * 40, "url": "https://x"}]
+    assert node_value(f"{json.dumps(good)}.map(review.parseMessage)") == [
+        {"repo": "r", "job": "1-x", "path": None}, {"repo": "my repo", "job": "a.B_c-1", "path": "src/a b.py"},
+        {"repo": "r", "job": "1", "path": "x"}]  # extra fields aren't passed on
+    ok = {"type": "review", "repo": "r", "job": "1"}
+    bad = [None, "review", 3, [ok], {**ok, "type": "open"}, {**ok, "repo": 3}, {**ok, "repo": ""},
+           {**ok, "repo": "x" * 201}, {**ok, "repo": "a\nb"}, {**ok, "repo": "a\u0085b"}, {**ok, "job": 1},
+           {**ok, "job": "a/b"}, {**ok, "job": "a b"}, {**ok, "job": ""}, {**ok, "job": "x" * 201},
+           {**ok, "job": "../x/y"}, {**ok, "path": ""}, {**ok, "path": "a\u0000b"}, {**ok, "path": "a\tb"},
+           {**ok, "path": 3}, {**ok, "path": None}, {**ok, "path": "x" * 4097}]
+    assert node_value(f"{json.dumps(bad)}.map(review.parseMessage)") == [None] * len(bad)
+    assert node_value("review.parseMessage({ type: 'review', repo: 'x'.repeat(200), job: 'j', path: 'p'.repeat(4096) })")
+    assert node_value("[review.isSha('a'.repeat(40)), review.isSha('A'.repeat(40)), review.isSha('a'.repeat(39)),"
+                      " review.isSha('g'.repeat(40)), review.isSha(null)]") == [True, False, False, False, False]
+
+
+def test_review_opens_multi_file_diff(machine_home, tmp_path):
+    repo, base, head = scratch_repo(tmp_path)
+    list_repos(machine_home, (REPO, repo))
+    routes = {"/api/ping": (200, FACTORY_PING), f"{job_path(REPO, JOB)}/changes": (200, json.dumps(changes_answer(base, head)))}
+    with routed_server(routes) as (url, requested):
+        write_lock(machine_home, url)
+        out = in_vscode(OPEN_BOARD + f"""
+            panel().send({{ type: "review", repo: {json.dumps(REPO)}, job: {json.dumps(JOB)} }});
+            await until(() => rec.executed.length);
+            await sleep(200);
+            const [[, title, entries]] = rec.executed;
+            const texts = [];
+            for (const [, left, right] of entries) texts.push([await content(left), await content(right)]);
+            done({{ executed: rec.executed, texts, scheme: rec.providers.map((p) => p.scheme), warnings: rec.warnings }});
+        """)
+    assert f"{job_path(REPO, JOB)}/changes" in requested
+    assert out["scheme"] == ["software-factory-git"] and out["warnings"] == []
+    [(command, title, entries)] = out["executed"]
+    assert command == "vscode.changes" and title == f"Changes in {JOB}"
+    expected = [(None, (head, "new.txt")), ((base, "mod.txt"), (head, "mod.txt")), ((base, "del.txt"), None),
+                ((base, "old.txt"), (head, "renamed.txt"))]
+    assert len(entries) == 4  # the binary file is left out
+    for (resource, left, right), (want_left, want_right) in zip(entries, expected):
+        assert [s and s[:2] for s in (side(left), side(right))] == [want_left, want_right]
+        assert {s[2] for s in (side(left), side(right)) if s} == {REPO}
+        assert resource == (left if want_right is None else right)
+    assert out["texts"] == [["", "brand new\n"], ["before\n", "after\n"], ["deleted soon\n", ""],
+                            ["".join(f"line {i}\n" for i in range(10))] * 2]
+
+
+def test_review_one_file_and_refused_path(machine_home, tmp_path):
+    repo, base, head = scratch_repo(tmp_path)
+    list_repos(machine_home, (REPO, repo))
+    env, log = git_logger(tmp_path)
+    routes = {"/api/ping": (200, FACTORY_PING), f"{job_path(REPO, JOB)}/changes": (200, json.dumps(changes_answer(base, head)))}
+    with routed_server(routes) as (url, requested):
+        write_lock(machine_home, url)
+        out = in_vscode(OPEN_BOARD + f"""
+            const send = (path) => panel().send({{ type: "review", repo: {json.dumps(REPO)}, job: {json.dumps(JOB)}, path }});
+            send("renamed.txt");
+            await until(() => rec.executed.length);
+            const [[, left, right]] = rec.executed;
+            const texts = [await content(left), await content(right)];
+            require("fs").writeFileSync({json.dumps(str(log))}, "");
+            for (const path of ["../secret", "README.md", "img.bin", "old.txt"]) {{
+              const seen = rec.warnings.length;
+              send(path);
+              await until(() => rec.warnings.length > seen);
+            }}
+            await sleep(200);
+            done({{ executed: rec.executed, texts, warnings: rec.warnings, opened: rec.opened }});
+        """, config={"choose": "Open on GitHub"}, env=env)
+    [(command, left, right, title)] = out["executed"]
+    assert command == "vscode.diff" and title == f"{JOB}: renamed.txt"
+    assert side(left)[:2] == (base, "old.txt") and side(right)[:2] == (head, "renamed.txt")
+    assert out["texts"] == ["".join(f"line {i}\n" for i in range(10))] * 2
+    assert out["warnings"] == [{"message": f"{p} isn't one of the job's changed files", "items": []}
+                               for p in ("../secret", "README.md", "img.bin", "old.txt")]
+    assert out["opened"] == [] and log.read_text() == ""  # refused before any git call
+    assert not [p for p in requested if p == job_path(REPO, JOB)]  # nor a look for the PR
+
+
+def test_content_provider_refuses_unregistered(machine_home, tmp_path):
+    repo, base, head = scratch_repo(tmp_path)
+    list_repos(machine_home, (REPO, repo), ("other", repo))
+    env, log = git_logger(tmp_path)
+    routes = {"/api/ping": (200, FACTORY_PING), f"{job_path(REPO, JOB)}/changes": (200, json.dumps(changes_answer(base, head)))}
+    with routed_server(routes) as (url, _):
+        write_lock(machine_home, url)
+        out = in_vscode(OPEN_BOARD + f"""
+            panel().send({{ type: "review", repo: {json.dumps(REPO)}, job: {json.dumps(JOB)} }});
+            await until(() => rec.executed.length);
+            require("fs").writeFileSync({json.dumps(str(log))}, "");
+            const R = {json.dumps(REPO)}, base = {json.dumps(base)}, head = {json.dumps(head)};
+            const uri = (repo, sha, path) => vscode.Uri.from(reviewLib.sideUri(repo, sha, path));
+            const refused = [];
+            for (const u of [uri(R, "0".repeat(40), "mod.txt"), uri(R, head, "README.md"), uri(R, head, "new.txt/../mod.txt"),
+                             uri(R, base, "new.txt"), uri(R, head, "del.txt"), uri(R, head.slice(0, 39), "mod.txt"),
+                             uri(R, "z".repeat(40), "mod.txt"), uri("other", head, "mod.txt"),
+                             vscode.Uri.from({{ scheme: "software-factory-git", path: "/mod.txt", query: "sha=" + head }}),
+                             vscode.Uri.from({{ scheme: "file", path: "/mod.txt", query: "" }})]) {{
+              refused.push(await content(u));
+            }}
+            const logAfterRefused = require("fs").readFileSync({json.dumps(str(log))}, "utf8");
+            const allowed = await content(uri(R, head, "mod.txt"));
+            done({{ refused, logAfterRefused, allowed }});
+        """, env=env)
+    assert out["refused"] == [{"refused": "Not part of a review the extension opened"}] * 10
+    assert out["logAfterRefused"] == ""
+    assert out["allowed"] == "after\n" and log.read_text().startswith(f"show {head}:mod.txt")
+
+
+def test_review_falls_back_to_github(machine_home, tmp_path):
+    repo, base, head = scratch_repo(tmp_path)
+    list_repos(machine_home, (REPO, repo), ("gone", tmp_path / "gone"))
+    pr = "https://github.com/o/r/pull/7/"
+    unknown = "0123456789abcdef0123456789abcdef01234567"
+    routes = {"/api/ping": (200, FACTORY_PING),
+              f"{job_path(REPO, 'unavailable')}/changes": (200, json.dumps(
+                  {"available": False, "message": "The job's branch is gone", "files": []})),
+              f"{job_path(REPO, 'broken')}/changes": (500, '{"detail": "boom"}'),
+              f"{job_path(REPO, 'missing')}/changes": (200, json.dumps(changes_answer(base, unknown))),
+              f"{job_path(REPO, JOB)}/changes": (200, json.dumps(changes_answer(base, head)))}
+    for name, job in (("ghost", "j"), ("gone", "j"), (REPO, "unavailable"), (REPO, "broken"), (REPO, "missing"),
+                      (REPO, JOB), ("ghost", "nopr"), ("ghost", "http"), ("ghost", "js")):
+        pr_url = {"nopr": None, "http": "http://github.com/o/r/pull/7", "js": "javascript:alert(1)//"}.get(job, pr)
+        routes[job_path(name, job)] = (200, json.dumps({"id": job, "pr_url": pr_url}))
+    cases = [("ghost", "j"), ("gone", "j"), (REPO, "unavailable"), (REPO, "broken"), (REPO, "missing"), (REPO, JOB),
+             ("ghost", "nopr"), ("ghost", "http"), ("ghost", "js")]
+    with routed_server(routes) as (url, _):
+        write_lock(machine_home, url)
+        out = in_vscode(OPEN_BOARD + f"""
+            const results = [];
+            for (const [repo, job] of {json.dumps(cases)}) {{
+              CONFIG.noChanges = job === {json.dumps(JOB)};
+              const seen = rec.warnings.length;
+              rec.opened.length = 0;
+              panel().send({{ type: "review", repo, job }});
+              await until(() => rec.warnings.length > seen);
+              await sleep(100);
+              results.push({{ warning: rec.warnings[seen], opened: rec.opened.slice() }});
+            }}
+            done({{ results, executed: rec.executed }});
+        """, config={"choose": "Open on GitHub"})
+    files = "https://github.com/o/r/pull/7/files"
+    reasons = ["ghost isn't on this machine's list of repositories",
+               f"gone's folder {tmp_path / 'gone'} is missing",
+               "The job's branch is gone",
+               "Couldn't load the job's changes: the server answered 500",
+               f"The commit {unknown[:7]} isn't in {repo}",
+               "This version of VS Code can't show a multi-file diff"]
+    assert out["results"][:6] == [{"warning": {"message": r, "items": ["Open on GitHub"]}, "opened": [files]}
+                                  for r in reasons]
+    assert out["results"][6:] == [{"warning": {"message": "ghost isn't on this machine's list of repositories",
+                                               "items": []}, "opened": []}] * 3
+    assert out["executed"] == []
+
+
+def test_review_without_a_server_falls_back(machine_home, tmp_path):
+    out = in_vscode("""
+        rec.commands["softwareFactory.openBoard"]();
+        await until(() => panel().webview.html.includes("isn't running"));
+        panel().send({ type: "review", repo: "r", job: "j" });
+        await until(() => rec.warnings.length);
+        done(rec.warnings);
+    """, config={"choose": "Open on GitHub"})
+    assert out == [{"message": "The factory server isn't running", "items": []}]
+
+
+def test_malformed_review_messages_are_ignored(machine_home, tmp_path):
+    repo, base, head = scratch_repo(tmp_path)
+    list_repos(machine_home, (REPO, repo))
+    env, log = git_logger(tmp_path)
+    routes = {"/api/ping": (200, FACTORY_PING), f"{job_path(REPO, JOB)}/changes": (200, json.dumps(changes_answer(base, head)))}
+    ok = {"type": "review", "repo": REPO, "job": JOB}
+    bad = [{"type": "review"}, {**ok, "repo": 3}, {**ok, "job": "a/b"}, {**ok, "job": "a b"}, {**ok, "path": ""},
+           {**ok, "path": "a\u0000b"}, {**ok, "path": 3}, {**ok, "repo": "x" * 201}, {**ok, "repo": "a\nb"},
+           [ok], "review"]
+    with routed_server(routes) as (url, requested):
+        write_lock(machine_home, url)
+        out = in_vscode(OPEN_BOARD + f"""
+            const before = {{ requests: 0 }};
+            for (const message of {json.dumps(bad)}) panel().send(message);
+            await sleep(500);
+            done({{ executed: rec.executed, warnings: rec.warnings, info: rec.info, opened: rec.opened }});
+        """, env=env)
+    assert out == {"executed": [], "warnings": [], "info": [], "opened": []}
+    assert set(requested) == {"/api/ping"} and log.read_text() == ""
+
+
+def test_get_json():
+    with routed_server({"/ok": (200, '{"a": 1}'), "/list": (200, "[1]"), "/text": (200, "nope"),
+                        "/big": (200, json.dumps({"x": "y" * (4 * 1024 * 1024)}))}) as (url, _):
+        out = node_value(f"Promise.all(['ok', 'list', 'text', 'big', 'gone'].map((p) => server.getJson({json.dumps(url)} + p)))")
+    assert out[0] == {"ok": True, "data": {"a": 1}}
+    assert [r["ok"] for r in out[1:]] == [False] * 4 and all(r["error"] for r in out[1:])
+    assert out[4]["error"] == "the server answered 404"
+    with socket.socket() as s:  # accepts connections but never answers
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        assert node_value(f"server.getJson('http://127.0.0.1:{s.getsockname()[1]}/', 300)") == {
+            "ok": False, "error": "no answer in time"}
