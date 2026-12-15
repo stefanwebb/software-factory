@@ -145,6 +145,40 @@ It asks the server holding the machine's lock to shut down, as Ctrl+C does, prin
   Don't ask when jobs are running; stop anyway.
 </ParamField>
 
+## factory menubar
+
+Put an icon in the macOS menu bar that shows how this machine's factory is doing.
+
+```bash
+factory menubar
+```
+
+It needs macOS and the `menubar` extra (PyObjC):
+
+```bash
+uv tool install --reinstall 'software-factory[menubar] @ git+https://github.com/stefanwebb/software-factory'
+uv sync --extra menubar   # in a checkout of this repository
+```
+
+The icon runs as its own detached process, writing to `menubar.log` in the machine's folder, and keeps running
+after the terminal closes; `factory menubar` returns once it is in the menu bar
+(`The factory's menu bar icon is running. Quit it from its menu.`). There is one per machine: a second
+`factory menubar` prints `The factory's menu bar icon is already running.` and exits with status 0. On another
+system, or without the extra, it says so and exits with status 1. If the icon doesn't come up within 15 seconds it
+prints `the menu bar icon didn't start (<reason>)` with the last lines of `menubar.log` and exits with status 1.
+
+The icon only talks to the server's HTTP API, found through `server.lock`, so it works with a server started any
+way, and says `off` (dimmed) while there is none. With a server it shows the mark, the number of jobs with a step
+running, and a dot: red when a repository couldn't be loaded or its base branch's checks fail, otherwise amber
+when a job needs you. Its menu lists the jobs that need you (each with **Open job in browser**, **Open PR on
+GitHub** and, for an approved job, **Merge PR #N…**), the running jobs, the queued issues, and has an
+**Auto-refresh** switch per repository, **Open the board** and **Stop server…**. With no server it has
+**Start server** (`factory serve --background`, run from the machine's folder so no repository is added) and
+**Show log** (`server.log`). **Quit menu bar icon** ends only the icon; the server keeps running.
+
+The icon never sends notifications and doesn't count as an open page, so the server's own
+[notifications](/guides/web-ui#notifications) are unchanged.
+
 ## factory add
 
 Put a repository on the list the server serves. `factory init` does this for
