@@ -19,6 +19,7 @@ Everything about one repository is under /api/repos/{repo}:
     GET  …/tests                              the checks, path rules, reviewers and every wait for a PR's checks
     GET  …/usage?period=all|7d|30d            tokens, cost and time by step, model, round and job
     GET  …/jobs/{id}                          one job, with its files
+    GET  …/jobs/{id}/changes                  the files the job's branch changes since its merge-base with the base
     GET  …/jobs/{id}/runs/{run}/stream        SSE: one run's output, replayed then live
     GET  …/jobs/{id}/files/{path}             a file the job wrote
     POST …/queue/refresh | …/issues/{n}/run
@@ -416,6 +417,10 @@ def create_app(target: Hub | Factory) -> FastAPI:
     async def job(job_id: str, factory: Factory = Depends(repository)):
         j = factory.store.get(job_id)
         return factory.public(j) | {"files": factory.files(j)}
+
+    @one.get("/jobs/{job_id}/changes")
+    async def job_changes(job_id: str, factory: Factory = Depends(repository)):
+        return await factory.changes(factory.store.get(job_id))
 
     @one.get("/jobs/{job_id}/files/{path:path}")
     async def job_file(job_id: str, path: str, factory: Factory = Depends(repository)):
