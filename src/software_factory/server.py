@@ -1,6 +1,6 @@
 """The machine's one web server: a JSON API, two SSE streams, the static UI and what makes it installable.
 
-    GET  /api/ping                            is this a factory server, its version and commit
+    GET  /api/ping                            is this a factory server, version, commit, its VS Code extension fingerprint
     GET  /api/state                           every repository on the list, with its jobs, queue and totals
     GET  /api/events                          SSE: every repository's job, run, issues and notice events
     POST /api/repos/sync                      re-read the machine's list of repositories
@@ -76,7 +76,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, input_requests, machine, pipeline, revision
+from . import __version__, input_requests, machine, pipeline, revision, vsix
 from .budget import RateLimited
 from .config import ConfigError
 from .factory import Factory
@@ -315,7 +315,8 @@ def create_app(target: Hub | Factory) -> FastAPI:
 
     @app.get("/api/ping")
     async def ping():
-        return {"app": "software-factory", "version": __version__, "commit": app.state.commit}
+        return {"app": "software-factory", "version": __version__, "commit": app.state.commit,
+                "vscode_extension": await asyncio.to_thread(vsix.current_fingerprint)}
 
     @app.get("/api/state")
     async def state():

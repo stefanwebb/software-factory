@@ -375,7 +375,7 @@ class Client:
     def __init__(self, on_change: Callable[[Status], None], transport: Transport | None = None,
                  read_server: Callable[[], dict | None] = machine.read_server, sleep: Callable[[float], None] = time.sleep,
                  own: str | None = None, check: Callable[[str | None, str | None, bool], updates.Check] | None = None,
-                 kind: selfupdate.Kind = "other", checkout: Path | None = None):
+                 kind: selfupdate.Kind = "other", checkout: Path | None = None, lock_fd: int | None = None):
         self.on_change = on_change
         self.transport = transport or Transport()
         self.read_server = read_server
@@ -384,6 +384,7 @@ class Client:
         self.check = check
         self.kind = kind
         self.checkout = checkout
+        self.lock_fd = lock_fd  # the icon's locked menubar.lock, handed on to a new icon after an update
         self.installable = kind in selfupdate.UPDATABLE
         self.status = Status(installable=self.installable)
         self._lock = threading.Lock()
@@ -473,7 +474,9 @@ class Client:
 
     def update(self, run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> selfupdate.Outcome | None:
         """Install the last check's newest commit and, when a server was connected, restart it with the flags it was
-        started with. Blocks; one at a time (None when another is running)."""
+        started with. Then, when it installed and the icon's lock descriptor is known, start a new icon on the new
+        code and hand it the lock (`relaunched`: this icon should exit now). Blocks; one at a time (None when another
+        is running)."""
         with self._lock:
             if self._updating:
                 return None
@@ -491,6 +494,15 @@ class Client:
                   file=sys.stderr, flush=True)
             if outcome.installed.ok:
                 self._set(installed=outcome.installed.commit)
+            if outcome.installed.ok and self.lock_fd is not None:
+                notice = selfupdate.outcome_dialog(replace(outcome, relaunched=True), self.own)
+                error = relaunch(self.lock_fd, notice)
+                outcome = replace(outcome, relaunched=error is None, relaunch_error=error)
+                if error is None:
+                    line = f"the icon restarted as pid {(machine.read_menubar() or {}).get('pid')}"
+                else:
+                    line = f"the icon didn't restart: {error}"
+                print(f"menubar: update: {line}", file=sys.stderr, flush=True)
             return outcome
         finally:
             self._set(updating=False)
@@ -590,28 +602,28 @@ def command() -> int:
     return _await(proc)
 
 
-def _child_argv(fd: int) -> list[str]:
-    return [sys.executable, "-m", "software_factory.menubar", "--lock-fd", str(fd)]
+def _child_argv(fd: int, *extra: str) -> list[str]:
+    return [sys.executable, "-m", "software_factory.menubar", "--lock-fd", str(fd), *extra]
 
 
-def _spawn(fd: int) -> subprocess.Popen:
+def _spawn(fd: int, *extra: str) -> subprocess.Popen:
     """Start the icon in its own session, writing to a new menubar.log, and hand it the locked descriptor."""
     log = os.open(machine.menubar_log_path(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND, 0o600)
     try:
-        return subprocess.Popen(_child_argv(fd), stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True, pass_fds=(fd,),
+        return subprocess.Popen(_child_argv(fd, *extra), stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True, pass_fds=(fd,),
                                 start_new_session=True, cwd=machine.home(),
                                 env={**os.environ, "PYTHONUNBUFFERED": "1"})
     finally:
         os.close(log)
 
 
-def _await(proc: subprocess.Popen) -> int:
-    log = machine.menubar_log_path()
+def _wait_up(proc: subprocess.Popen) -> str | None:
+    """Wait for a started icon to write its pid to menubar.lock: None once it has, otherwise (having ended it) why
+    it didn't."""
     deadline = time.monotonic() + READY_WAIT
     while True:
         if (machine.read_menubar() or {}).get("pid") == proc.pid:
-            print("The factory's menu bar icon is running. Quit it from its menu.")
-            return 0
+            return None
         if (code := proc.poll()) is not None:
             reason = f"it exited with status {code}"
             break
@@ -620,6 +632,15 @@ def _await(proc: subprocess.Popen) -> int:
             break
         time.sleep(READY_POLL)
     _end(proc)
+    return reason
+
+
+def _await(proc: subprocess.Popen) -> int:
+    log = machine.menubar_log_path()
+    reason = _wait_up(proc)
+    if reason is None:
+        print("The factory's menu bar icon is running. Quit it from its menu.")
+        return 0
     print(f"factory: the menu bar icon didn't start ({reason}); the end of {log}:", file=sys.stderr)
     try:
         lines = log.read_text(encoding="utf-8", errors="replace").splitlines()[-LOG_TAIL:]
@@ -644,14 +665,34 @@ def _end(proc: subprocess.Popen) -> None:
         proc.wait()
 
 
+def relaunch(fd: int, notice: updates.Dialog) -> str | None:
+    """After an update, start a new icon on the installed code with this icon's locked menubar.lock (`fd`), so the
+    lock is never free, and wait until it is up; it shows `notice` once it is. None when it is up and this icon
+    should exit; otherwise (having ended the new icon and named this one in menubar.lock again) why not."""
+    try:
+        proc = _spawn(fd, "--notice-title", notice.title, "--notice-text", notice.text)
+    except OSError as e:
+        return f"it couldn't be started: {e.strerror or e}"
+    reason = _wait_up(proc)
+    if reason is not None:
+        machine.write_menubar(fd, {"pid": os.getpid()})
+    return reason
+
+
 def main(argv: list[str] | None = None) -> int:
-    """The detached child `factory menubar` starts: it holds the lock on `--lock-fd` for as long as it runs."""
+    """The detached child `factory menubar` starts: it holds the lock on `--lock-fd` for as long as it runs. After an
+    update the icon before it passes the dialog to show once it is up (`--notice-title`, `--notice-text`)."""
     parser = argparse.ArgumentParser(prog="software_factory.menubar")
     parser.add_argument("--lock-fd", type=int, required=True)
+    parser.add_argument("--notice-title")
+    parser.add_argument("--notice-text")
     args = parser.parse_args(argv)
+    if (args.notice_title is None) != (args.notice_text is None):
+        parser.error("--notice-title and --notice-text go together")
     os.set_inheritable(args.lock_fd, False)  # Start and Stop's processes never keep it
     from . import menubar_app
-    menubar_app.run(args.lock_fd)
+    notice = updates.Dialog(args.notice_title, args.notice_text) if args.notice_title is not None else None
+    menubar_app.run(args.lock_fd, notice=notice)
     return 0
 
 

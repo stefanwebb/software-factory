@@ -270,4 +270,28 @@ function pipelineEdgeName(edge, steps, groups) {
   return `${name(edge.from)} to ${name(edge.to)}: ${edge.label}`;
 }
 
-if (typeof module === "object" && module.exports) module.exports = { pipelineLayout, pipelineLines, pipelineRows, pipelineWrap, pipelineEdgeName };
+// ---- zoom: the view's scale, kept within PIPE_ZOOM_MIN..PIPE_ZOOM_MAX ----
+const PIPE_ZOOM_MIN = 0.25;
+const PIPE_ZOOM_MAX = 3;
+const PIPE_ZOOM_STEP = 1.25;  // a click on Zoom in or Zoom out
+
+const pipelineZoomClamp = (s) => Math.min(PIPE_ZOOM_MAX, Math.max(PIPE_ZOOM_MIN, s));
+
+// The scale after a wheel event: continuous, about 20% a mouse notch (100px). A pinch arrives as ctrl+wheel with
+// small deltas, so it counts for more. deltaMode 1 is lines, 2 pages.
+function pipelineWheelScale(scale, deltaY, deltaMode, ctrlKey) {
+  const px = deltaY * (deltaMode === 1 ? 16 : deltaMode === 2 ? 400 : 1);
+  return pipelineZoomClamp(scale * Math.exp(-px * (ctrlKey ? 0.01 : 0.002)));
+}
+
+// The scroll offsets that keep the point (x, y), relative to the scroller's visible top-left, still while the scale
+// goes from `scale` to `next`. (ox, oy) is where the scaled stage starts in the scroller's content.
+function pipelineZoomScroll(scale, next, x, y, left, top, ox, oy) {
+  if (next === scale) return { left, top };
+  return { left: ox + (left + x - ox) * next / scale - x, top: oy + (top + y - oy) * next / scale - y };
+}
+
+if (typeof module === "object" && module.exports) module.exports = {
+  pipelineLayout, pipelineLines, pipelineRows, pipelineWrap, pipelineEdgeName,
+  PIPE_ZOOM_MIN, PIPE_ZOOM_MAX, PIPE_ZOOM_STEP, pipelineZoomClamp, pipelineWheelScale, pipelineZoomScroll,
+};

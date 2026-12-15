@@ -66,7 +66,7 @@ On a Mac, `factory menubar` adds an icon to the menu bar that shows whether the 
 running and whether one needs you. It also checks GitHub for a newer commit of the factory, at start and when it
 connects to a server, and its menu shows **Update to `<hash>`…** when there is one, or **Check for updates…**.
 On a `uv tool` install like the one below, or a checkout of `main`, it installs the update after you confirm and
-restarts a running server in the background. It needs the `menubar` extra:
+restarts a running server in the background, and restarts itself. It needs the `menubar` extra:
 
 ```bash
 uv tool install --reinstall 'software-factory[menubar] @ git+https://github.com/stefanwebb/software-factory'
@@ -137,7 +137,7 @@ reviews and inline comments from your own `gh` login start another round on
 the next refresh, and the factory replies on the PR once it's pushed.
 
 To see the board in a VS Code editor tab, and start the server from there, install the
-VS Code extension in [`vscode/`](vscode/README.md).
+VS Code extension with `factory vscode` (see [`vscode/`](vscode/README.md)).
 
 ## Configuration
 

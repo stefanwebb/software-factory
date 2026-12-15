@@ -43,9 +43,9 @@ def lib(name: str) -> str:
 
 
 def node_value(expr: str, env: dict | None = None, setup: str = ""):
-    """The JSON of an (awaited) expression over the lib modules: server, cli, repos, view and review."""
+    """The JSON of an (awaited) expression over the lib modules: server, cli, repos, view, review and update."""
     script = (f"const server = {lib('server.js')}, cli = {lib('cli.js')}, repos = {lib('repos.js')}, "
-              f"view = {lib('view.js')}, review = {lib('review.js')};\n{setup}\n"
+              f"view = {lib('view.js')}, review = {lib('review.js')}, update = {lib('update.js')};\n{setup}\n"
               f"(async () => console.log(JSON.stringify(await ({expr}))))()"
               ".catch((e) => { console.error(e && e.stack || e); process.exit(1); });")
     return run_node(script, env)
@@ -57,7 +57,7 @@ STAND_IN = r"""
 const Module = require("module");
 const rec = { commands: {}, serializers: {}, panels: [], statusItems: [], opened: [], terminals: [], info: [],
               dialogs: 0, updates: [], documents: [], executed: [], providers: [], warnings: [], controllers: [],
-              threads: [], treeViews: [], contexts: [] };
+              threads: [], infoItems: [], treeViews: [], contexts: [] };
 const settings = Object.assign({}, CONFIG.settings || {});
 function event() {
   const listeners = [];
@@ -130,8 +130,8 @@ const vscode = {
   commands: {
     registerCommand(id, fn) { rec.commands[id] = fn; return { dispose() {} }; },
     executeCommand(id, ...args) {
-      if (id === "vscode.changes" || id === "vscode.diff") { rec.executed.push([id, ...args]); return Promise.resolve(); }
       if (id === "setContext") { rec.contexts.push([id, ...args]); return Promise.resolve(); }
+      if (!rec.commands[id]) { rec.executed.push([id, ...args]); return Promise.resolve(); }
       return rec.commands[id](...args);
     },
     async getCommands() {
@@ -154,7 +154,12 @@ const vscode = {
     registerWebviewPanelSerializer(viewType, serializer) { rec.serializers[viewType] = serializer; return { dispose() {} }; },
     createTerminal(options) { const t = { options, shown: false, show() { t.shown = true; } }; rec.terminals.push(t); return t; },
     async showOpenDialog() { rec.dialogs++; return CONFIG.pick ? [Uri.file(CONFIG.pick)] : undefined; },
-    showInformationMessage(message) { rec.info.push(message); return Promise.resolve(); },
+    // resolves to the first of its buttons that CONFIG.chooseInfo (a list of labels) presses, else undefined
+    showInformationMessage(message, ...items) {
+      rec.info.push(message);
+      rec.infoItems.push({ message, items });
+      return Promise.resolve(items.find((item) => (CONFIG.chooseInfo || []).includes(item)));
+    },
     showWarningMessage(message, ...items) { rec.warnings.push({ message, items }); return Promise.resolve(CONFIG.choose); },
     async showTextDocument(doc) { rec.documents.push(doc.uri.fsPath); },
   },
@@ -202,9 +207,10 @@ function done(value) {
 """
 
 
-def in_vscode(body: str, config: dict | None = None, env: dict | None = None):
-    """Activate the extension with the stand-in, run `body` (which ends with done(value)) and return the value."""
-    script = (f"const CONFIG = {json.dumps(config or {})};\nconst EXTENSION = {json.dumps(str(EXT / 'extension.js'))};\n"
+def in_vscode(body: str, config: dict | None = None, env: dict | None = None, ext: Path = EXT):
+    """Activate the extension (in `ext`, vscode/ by default) with the stand-in, run `body` (which ends with
+    done(value)) and return the value."""
+    script = (f"const CONFIG = {json.dumps(config or {})};\nconst EXTENSION = {json.dumps(str(ext / 'extension.js'))};\n"
               f"{STAND_IN}\n(async () => {{\next.activate(context);\n{body}\n}})()"
               ".catch((e) => { console.error(e && e.stack || e); process.exit(1); });")
     return run_node(script, env)
@@ -364,7 +370,14 @@ def test_find_server(machine_home):
             assert node_value(find) == {"running": False}, body
     with http_server(200, FACTORY_PING) as url:
         write_lock(machine_home, url)
-        assert node_value(find) == {"running": True, "url": url, "origin": url.rstrip("/")}
+        assert node_value(find) == {"running": True, "url": url, "origin": url.rstrip("/"), "extension": None}
+    for given, extension in (("0123456789abcdef", "0123456789abcdef"), ("0123456789ABCDEF", None), ("abc", None),
+                             (12, None), (None, None)):
+        ping = json.dumps({"app": "software-factory", "version": "0", "vscode_extension": given})
+        with http_server(200, ping) as url:
+            write_lock(machine_home, url)
+            assert node_value(find)["extension"] == extension, given
+            assert node_value(f"server.ping({json.dumps(url)}, 2000)") is True
 
 
 def test_ping_times_out():
@@ -788,6 +801,145 @@ def test_activity_bar_icon_svg():
     tags = {el.tag.rsplit("}", 1)[-1] for el in elements}
     assert not tags & {"image", "linearGradient", "radialGradient"}
     assert "data:" not in text
+
+
+# ---- updating the extension -----------------------------------------------------------------------------------
+
+
+OWN = "0123456789abcdef"
+SERVED = "fedcba9876543210"
+OFFER = "A newer Software Factory extension is available"
+UPDATED = "The Software Factory extension was updated. Reload the window to use it."
+
+
+def extension_copy(tmp_path: Path, fingerprint: str | None = OWN) -> Path:
+    """A copy of vscode/ as `factory vscode` installs it: with a fingerprint.json, unless `fingerprint` is None."""
+    ext = tmp_path / "ext"
+    shutil.copytree(EXT, ext, ignore=shutil.ignore_patterns("node_modules", ".*", "*.vsix", "fingerprint.json"))
+    if fingerprint:
+        (ext / "fingerprint.json").write_text(json.dumps({"fingerprint": fingerprint}))
+    return ext
+
+
+def ping_with(extension: str | None) -> str:
+    """A factory's ping, carrying `extension` as its vscode_extension unless that is None."""
+    return json.dumps({"app": "software-factory", "version": "0",
+                       **({"vscode_extension": extension} if extension else {})})
+
+
+def test_update_helpers(tmp_path):
+    assert node_value("[OWN, 'abc', OWN.toUpperCase(), 3, null, OWN + '0'].map(update.validFingerprint)",
+                      setup=f"const OWN = {json.dumps(OWN)};") == [True, False, False, False, False, False]
+    (tmp_path / "good").mkdir()
+    (tmp_path / "good" / "fingerprint.json").write_text(json.dumps({"fingerprint": OWN}))
+    (tmp_path / "bad").mkdir()
+    (tmp_path / "bad" / "fingerprint.json").write_text(json.dumps({"fingerprint": "nope"}))
+    (tmp_path / "junk").mkdir()
+    (tmp_path / "junk" / "fingerprint.json").write_text("not json")
+    dirs = [str(tmp_path / d) for d in ("good", "bad", "junk", "missing")]
+    assert node_value(f"{json.dumps(dirs)}.map(update.readFingerprint)") == [OWN, None, None, None]
+    cases = [(OWN, SERVED, None, True), (OWN, SERVED, SERVED, False), (OWN, SERVED, OWN, True), (OWN, OWN, None, False),
+             (None, SERVED, None, False), (OWN, None, None, False), (OWN, "abc", None, False)]
+    got = node_value(f"{json.dumps([c[:3] for c in cases])}.map(([o, s, d]) => update.shouldOffer(o, s, d))")
+    assert got == [c[3] for c in cases]
+    assert node_value("['a\\nlast \\n\\n', '', null, 'one'].map(update.lastLine)") == ["last", "", "", "one"]
+
+
+def run_update(factory: Path | str, timeout_ms: int = 10000):
+    return node_value(f"update.runUpdate({json.dumps(str(factory))}, "
+                      f"{{env: cli.cleanEnv(process.env), cwd: '/', timeoutMs: {timeout_ms}}})")
+
+
+def test_run_update_results(tmp_path):
+    ok = executable(tmp_path / "ok", '#!/bin/sh\necho "$@"\n')
+    assert run_update(ok) == {"ok": True, "output": "vscode\n"}
+    assert run_update(executable(tmp_path / "fail", "#!/bin/sh\necho out\necho boom >&2\nexit 1\n")) == {
+        "ok": False, "output": "out\nboom\n"}
+    assert run_update(executable(tmp_path / "quiet", "#!/bin/sh\nexit 3\n")) == {"ok": False, "output": "exit 3"}
+    started = time.monotonic()
+    slow = run_update(executable(tmp_path / "slow", "#!/bin/sh\nexec sleep 30\n"), timeout_ms=300)
+    assert slow == {"ok": False, "output": "timed out after 0.3 s"} and time.monotonic() - started < 20
+    missing = run_update(tmp_path / "missing")
+    assert missing["ok"] is False and missing["output"]
+
+
+def test_update_notification_when_fingerprints_differ(machine_home, tmp_path):
+    with routed_server({"/api/ping": (200, ping_with(SERVED))}) as (url, requested):
+        write_lock(machine_home, url)
+        out = in_vscode("""
+            await until(() => rec.infoItems.length);
+            await sleep(3500);  // another poll finds the same build: not offered again
+            done({ infoItems: rec.infoItems, warnings: rec.warnings });
+        """, ext=extension_copy(tmp_path))
+    assert out == {"infoItems": [{"message": OFFER, "items": ["Update"]}], "warnings": []}
+    assert requested.count("/api/ping") >= 2
+
+
+@pytest.mark.parametrize("own,served", [(OWN, OWN), (OWN, None), (None, SERVED)])
+def test_no_update_notification_when_unknown_or_equal(machine_home, tmp_path, own, served):
+    with routed_server({"/api/ping": (200, ping_with(served))}) as (url, requested):
+        write_lock(machine_home, url)
+        out = in_vscode("""
+            await until(() => status().text === "Factory");
+            await sleep(300);
+            done(rec.infoItems);
+        """, ext=extension_copy(tmp_path, own))
+    assert out == [] and requested
+
+
+def test_dismissed_update_not_offered_again(machine_home, tmp_path):
+    other = "1111111111111111"
+    with routed_server({"/api/ping": (200, ping_with(SERVED))}) as (first, _), \
+         routed_server({"/api/ping": (200, ping_with(other))}) as (second, _):
+        write_lock(machine_home, first)
+        out = in_vscode(f"""
+            await until(() => rec.infoItems.length);
+            await sleep(3500);
+            const afterDismissal = rec.infoItems.length;
+            require("fs").writeFileSync(process.env.FACTORY_HOME + "/server.lock", JSON.stringify({{ url: {json.dumps(second)} }}));
+            await until(() => rec.infoItems.length > 1);
+            await sleep(3500);
+            done({{ afterDismissal, infoItems: rec.infoItems, warnings: rec.warnings }});
+        """, ext=extension_copy(tmp_path))
+    assert out == {"afterDismissal": 1, "infoItems": [{"message": OFFER, "items": ["Update"]}] * 2, "warnings": []}
+
+
+def test_update_runs_factory_vscode_then_offers_reload(machine_home, tmp_path):
+    record = tmp_path / "record"
+    factory = executable(tmp_path / "factory", RECORDER.format(record=record, say="installed", code=0))
+    with routed_server({"/api/ping": (200, ping_with(SERVED))}) as (url, _):
+        write_lock(machine_home, url)
+        out = in_vscode("""
+            await until(() => rec.executed.length);
+            done({ infoItems: rec.infoItems, executed: rec.executed, warnings: rec.warnings });
+        """, config={"settings": {"softwareFactory.path": str(factory)}, "chooseInfo": ["Update", "Reload Window"]},
+            env={"VSCODE_PID": "1", "KEEP_ME": "yes"}, ext=extension_copy(tmp_path))
+    assert Path(f"{record}.args").read_text().strip() == "vscode"
+    assert Path(f"{record}.cwd").read_text().strip() == "/"
+    env = dict(line.split("=", 1) for line in Path(f"{record}.env").read_text().splitlines() if "=" in line)
+    assert env["KEEP_ME"] == "yes" and not [k for k in env if k.startswith(("ELECTRON_", "VSCODE_"))]
+    assert out == {"infoItems": [{"message": OFFER, "items": ["Update"]}, {"message": UPDATED, "items": ["Reload Window"]}],
+                   "executed": [["workbench.action.reloadWindow"]], "warnings": []}
+
+
+@pytest.mark.parametrize("script,expected", [
+    ("#!/bin/sh\necho working\necho 'factory: code failed: boom' >&2\nexit 1\n", "factory: code failed: boom"),
+    ("#!/bin/sh\nexit 3\n", "exit 3"),
+    (None, "the factory command wasn't found"),
+])
+def test_update_failure_shows_last_line(machine_home, tmp_path, script, expected):
+    factory = executable(tmp_path / "factory", script) if script else tmp_path / "missing"
+    with routed_server({"/api/ping": (200, ping_with(SERVED))}) as (url, _):
+        write_lock(machine_home, url)
+        out = in_vscode("""
+            await until(() => rec.warnings.length);
+            require("fs").writeFileSync(process.env.FACTORY_HOME + "/server.lock", "garbage");
+            await until(() => status().text === "Factory off");  // polling carries on
+            done({ infoItems: rec.infoItems, warnings: rec.warnings, executed: rec.executed });
+        """, config={"settings": {"softwareFactory.path": str(factory)}, "chooseInfo": ["Update"]},
+            env={"PATH": str(tmp_path / "empty"), "HOME": str(tmp_path)}, ext=extension_copy(tmp_path))
+    assert out == {"infoItems": [{"message": OFFER, "items": ["Update"]}],
+                   "warnings": [{"message": f"Couldn't update the extension: {expected}", "items": []}], "executed": []}
 
 
 # ---- reviewing a job's changes --------------------------------------------------------------------------------
