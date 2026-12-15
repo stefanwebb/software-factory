@@ -15,7 +15,7 @@
   },
   "categories": ["Other"],
   "main": "./extension.js",
-  "activationEvents": ["onStartupFinished", "onWebviewPanel:softwareFactory.board"],
+  "activationEvents": ["onStartupFinished", "onWebviewPanel:softwareFactory.board", "onWebviewPanel:softwareFactory.job"],
   "contributes": {
     "commands": [
       {

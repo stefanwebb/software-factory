@@ -51,4 +51,35 @@ function boardUrl(serverUrl, name, embed) {
   return serverUrl + (embed ? "?embed=vscode" : "") + (name ? "#/r/" + encodeURIComponent(name) : "");
 }
 
-module.exports = { readRepos, chooseRepo, boardUrl };
+// A job's tab: the job alone, beside the board.
+function jobUrl(serverUrl, repo, job) {
+  return serverUrl + "?embed=vscode&tab=job#/r/" + encodeURIComponent(repo) + "/job/" + encodeURIComponent(job);
+}
+
+// What the page's openJob message may name: a job id, a repository name, an issue number; and the tab title's length.
+const JOB_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
+const MAX_REPO = 100;
+const MAX_ISSUE = 1e9;
+const MAX_LABEL = 60;
+const CONTROL = /\p{Cc}/u;
+
+// The job tab's title: "#<issue> <title>" on one line, cut to MAX_LABEL characters.
+function jobLabel(issue, title) {
+  const chars = Array.from(`#${issue} ${title.replace(/\p{Cc}/gu, " ")}`.trim());  // whole characters, not halves
+  return chars.length > MAX_LABEL ? chars.slice(0, MAX_LABEL - 1).join("") + "…" : chars.join("");
+}
+
+// An openJob message's (or a restored job tab's state's) { repo, job, issue, title, label }, or null unless the
+// repository is one of `listedNames` and every field has its shape. It never reads an address: the caller builds it.
+function jobTarget(message, listedNames) {
+  if (!message || typeof message !== "object") return null;
+  const { repo, job, issue, title } = message;
+  if (typeof repo !== "string" || repo.length < 1 || repo.length > MAX_REPO || CONTROL.test(repo)) return null;
+  if (!listedNames.includes(repo)) return null;
+  if (typeof job !== "string" || !JOB_ID.test(job)) return null;
+  if (!Number.isSafeInteger(issue) || issue < 1 || issue > MAX_ISSUE) return null;
+  if (typeof title !== "string") return null;
+  return { repo, job, issue, title, label: jobLabel(issue, title) };
+}
+
+module.exports = { readRepos, chooseRepo, boardUrl, jobUrl, jobTarget, JOB_ID, MAX_REPO, MAX_ISSUE, MAX_LABEL };
