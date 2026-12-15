@@ -1,0 +1,69 @@
+---
+title: "VS Code"
+description: "See the factory's board in a VS Code editor tab, and start the server from there."
+icon: "code"
+---
+
+The VS Code extension in the repository's [`vscode/`](https://github.com/stefanwebb/software-factory/tree/main/vscode)
+folder shows the factory's board in an editor tab, so you don't have to switch to a browser. It frames the same
+page the browser shows, in its [embedded mode](/guides/web-ui#in-vs-code-embedded-mode): the editor's theme
+colours, no top bar, and outside links open in your browser.
+
+It works in desktop VS Code on macOS and Linux, in windows on local folders. It isn't on the Marketplace.
+
+## Install
+
+The extension is plain JavaScript with no dependencies. Package it and install the file:
+
+```bash
+cd vscode
+npx @vscode/vsce package
+code --install-extension software-factory-*.vsix
+```
+
+Or, in VS Code, run **Extensions: Install from VSIX…** and pick the `.vsix` file.
+
+## Open the board
+
+Run **Factory: Open Board** from the command palette, or click **Factory** in the status bar at the bottom of the
+window. A window has one Factory tab; opening it again brings it to the front. It comes back after a window
+reload.
+
+When the window's folder is in a repository on the machine's list (`factory repos`), the board opens on that
+repository. The tab's title bar has a button that opens the same board in your browser.
+
+The status bar shows **Factory** while a server is running and **Factory off** while none is. The extension checks
+every 3 seconds: it reads `server.lock` in the machine folder (`~/.software-factory`, or `$FACTORY_HOME`) and asks
+the address there for `/api/ping`. When a server starts or stops elsewhere, the tab follows within a few seconds.
+
+## Starting the server
+
+With no server running, the tab says so, lists the repositories on the machine's list, and offers two buttons:
+
+- **Start server** runs `factory serve --background`. The server keeps running after VS Code closes; stop it with
+  `factory stop`. If it doesn't start, the tab shows what the command printed, with **Try again** and **Show log**
+  (`server.log` in the machine folder).
+- **Start in a terminal** runs `factory serve` in an editor terminal named "Factory server". That server stops
+  when you close the terminal.
+
+Both run from `/`, so starting the server never adds the window's folder to the list. Neither the extension nor
+closing VS Code ever stops a server, and two windows pressing Start at once still give one server.
+
+## Finding the `factory` command
+
+The extension looks for `factory` in this order:
+
+1. the `softwareFactory.path` setting, the full path to the command (`~` is allowed)
+2. each folder on `PATH`
+3. `~/.local/bin`
+
+VS Code started from the Dock or a desktop launcher often has a shorter `PATH` than your shell. When the command
+isn't found, the tab lists the places it looked and offers **Choose the factory command…**, which saves your
+choice in the setting, and **Install instructions**. The setting applies to the machine, so a workspace's settings
+can't change it.
+
+## Not yet
+
+The extension doesn't show counts of running jobs or jobs that need you, can't add a repository to the list, and
+has no command to stop the server. Use the board's Settings view or `factory add` for repositories, and
+`factory stop` to stop the server.

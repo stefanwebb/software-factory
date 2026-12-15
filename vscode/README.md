@@ -1,0 +1,36 @@
+# Software Factory for VS Code
+
+The software factory's board in a VS Code editor tab. It frames the factory server's own page in its embedded
+mode (`?embed=vscode`), so the board takes the editor's theme and outside links open in your browser.
+
+- **Factory: Open Board** (or click **Factory** in the status bar) opens the board in one tab per window, on the
+  repository the window's folder belongs to when it is on the machine's list.
+- The status bar shows **Factory** while the server runs and **Factory off** while it doesn't.
+- With no server running, the tab offers **Start server** (`factory serve --background`, which keeps running after
+  VS Code closes) and **Start in a terminal** (`factory serve` in an editor terminal). The extension never stops a
+  server: use `factory stop`.
+- The tab's title bar has a button to open the board in your browser.
+
+It works in desktop VS Code on macOS and Linux, in windows on local folders. It isn't published to the Marketplace.
+
+## Settings
+
+`softwareFactory.path`: the full path to the `factory` command, for when VS Code's `PATH` doesn't include it.
+Empty by default: the extension then looks on `PATH` and in `~/.local/bin`. It is a machine setting, so a
+workspace's settings can't change it.
+
+## Build and install
+
+Plain JavaScript, no dependencies and no build step. From this folder:
+
+```bash
+npx @vscode/vsce package
+code --install-extension software-factory-*.vsix
+```
+
+Or run **Extensions: Install from VSIX…** in VS Code and pick the `.vsix` file.
+
+## Development
+
+`extension.js` is the only module that uses the `vscode` API; the logic is in `lib/`. `tests/test_vscode.py` in the
+repository runs it under node with a stand-in `vscode` module (`uv run pytest -q tests/test_vscode.py`).
