@@ -124,6 +124,9 @@ marks the job merged; closing the PR without merging rejects the job. You can al
 reviews and inline comments from your own `gh` login start another round on
 the next refresh, and the factory replies on the PR once it's pushed.
 
+To see the board in a VS Code editor tab, and start the server from there, install the
+VS Code extension in [`vscode/`](vscode/README.md).
+
 ## Configuration
 
 `factory/config.toml` (all keys optional; defaults shown in the file `init` writes):

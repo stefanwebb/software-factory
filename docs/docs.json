@@ -38,6 +38,7 @@
             "pages": [
               "guides/writing-checks",
               "guides/web-ui",
+              "guides/vscode",
               "guides/human-in-the-loop",
               "guides/customizing-agents",
               "guides/mcp",
