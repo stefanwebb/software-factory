@@ -177,6 +177,9 @@ class GitHub:
         if len(args) > 3:
             await self._gh(*args)
 
+    async def close_issue(self, number: int, reason: str = "not planned") -> None:
+        await self._gh("issue", "close", str(number), "--reason", reason)
+
     async def create_label(self, name: str, color: str, description: str) -> None:
         await self._gh("label", "create", name, "--color", color, "--description", description, "--force")
 
