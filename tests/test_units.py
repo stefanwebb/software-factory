@@ -2178,6 +2178,38 @@ def _pipeline_js(node, script: str):
         return json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
 
 
+def test_pipeline_zoom():
+    import shutil
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    scroll_cases = [[1, 2, 300, 200, 0, 0, 20, 40], [1, 0.5, 100, 50, 400, 120, 20, 40],
+                    [2.5, 3, 640, 380, 1200, 900, 20, 40], [0.25, 1.7, 0, 0, 0, 0, 16, 30], [1.3, 1.3, 10, 20, 30, 40, 5, 6]]
+    out = _pipeline_js(node, f"""
+        const W = P.pipelineWheelScale;
+        console.log(JSON.stringify({{
+          clamp: [0.1, 5, 1].map(P.pipelineZoomClamp),
+          up: W(1, -100, 0, false), down: W(1, 100, 0, false),
+          pinch: W(1, -10, 0, true), plain: W(1, -10, 0, false),
+          lines: W(1, -3, 1, false), px: W(1, -48, 0, false),
+          huge: [W(1, 1e6, 0, false), W(1, -1e6, 0, false), W(1, 1e6, 2, true), W(1, -1e6, 1, true)],
+          scroll: {json.dumps(scroll_cases)}.map((a) => P.pipelineZoomScroll(...a)),
+        }}));""")
+    assert out["clamp"] == [0.25, 3, 1]
+    assert out["up"] > 1 > out["down"]
+    assert abs(out["up"] * out["down"] - 1) < 1e-9
+    assert 1.15 < out["up"] < 1.25  # about 20% a mouse notch
+    assert out["pinch"] > out["plain"] > 1
+    assert abs(out["lines"] - out["px"]) < 1e-12
+    assert out["huge"] == [0.25, 3, 0.25, 3]
+    for (scale, nxt, x, y, left, top, ox, oy), got in zip(scroll_cases, out["scroll"]):
+        if nxt == scale:
+            assert got == {"left": left, "top": top}
+            continue
+        assert abs((left + x - ox) / scale - (got["left"] + x - ox) / nxt) < 1e-6
+        assert abs((top + y - oy) / scale - (got["top"] + y - oy) / nxt) < 1e-6
+
+
 def test_pipeline_wrap():
     import shutil
     node = shutil.which("node")
