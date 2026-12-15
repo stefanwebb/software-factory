@@ -199,8 +199,10 @@ not `ps`, which is setuid there and refused by some sandboxes. macOS lets the fa
 own user's environments, and a process an Apple binary starts and detaches within one sample, with
 an environment that can't be read, can be missed. On Linux, srt runs bwrap with `--unshare-pid
 --die-with-parent`: when a sandboxed run exits, the kernel kills everything left in its PID
-namespace (SIGKILL, with no SIGTERM first), so sandboxed runs there are neither sampled nor swept
-(`Sandbox.pid_namespace`). Unsandboxed runs on Linux and all runs on macOS are.
+namespace (SIGKILL, with no SIGTERM first), so sandboxed runs there aren't sampled
+(`Sandbox.pid_namespace`). They still carry the mark and are swept by it when they end and at
+startup, as a backstop in case srt or a configured `[sandbox] binary` stops using a PID namespace.
+Unsandboxed runs on Linux and all runs on macOS are sampled too.
 
 **MCP servers are opt-in per role.** An agent's `--agents` definition lists
 its tools, and Claude Code drops every tool not in that list, MCP tools

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import kill_left, settle
+from conftest import settle
 from software_factory import claude, reap
 from software_factory.sandbox import REDACTED, Sandbox
 
@@ -214,21 +214,60 @@ async def test_old_runs_without_a_record_are_left_alone(sandbox):
     assert again["runs"][0]["status"] == "interrupted" and "ended_processes" not in again["runs"][0]
 
 
-async def test_a_sandbox_with_a_pid_namespace_is_not_swept(sandbox):
-    assert reap.sweeps(sandboxed=True, pid_namespace=True) is False
-    assert reap.sweeps(sandboxed=False, pid_namespace=True) is True
-    assert reap.sweeps(sandboxed=True, pid_namespace=False) is True
+async def test_a_sandbox_with_a_pid_namespace_is_swept_by_its_mark_only(sandbox):
+    assert reap.samples(sandboxed=True, pid_namespace=True) is False
+    assert reap.samples(sandboxed=False, pid_namespace=True) is True
+    assert reap.samples(sandboxed=True, pid_namespace=False) is True
     f = sandbox.factory()  # the default follows the platform: Linux's srt runs bwrap --unshare-pid
     assert Sandbox(f.config).pid_namespace is sys.platform.startswith("linux")
 
-    f.sandbox.pid_namespace = True
-    _, job = await run_builder(sandbox, 9, {"_leave": {"name": "server"}, "_sleep": 0.3}, factory=f)
+    f.sandbox.pid_namespace = True  # the fake srt has no namespace: only the mark can find what's left
+    _, job = await run_builder(sandbox, 9, {"_leave": {"name": "server"}, "_sleep": 0.5}, factory=f)
+    assert job["stage"] == "approved", job.get("error")
     run = next(r for r in job["runs"] if r["agent"] == "builder")
-    assert "processes" not in run and "ended_processes" not in run
+    assert len(run["processes"]["mark"]) == 32 and run["processes"]["seen"] == []
+    assert not alive(left_pid(sandbox, "server"))
+    assert len(run["ended_processes"]) == 1
+    lines = [a["text"] for a in job["activity"] if a["text"].startswith("ended ")]
+    assert lines == [f"ended 1 process the builder left running: {run['ended_processes'][0]}"]
+
+
+async def test_startup_ends_what_an_interrupted_mark_only_run_left(sandbox, bystander, monkeypatch):
+    sandbox.add_issue(10, "Crashes while a server runs, in a PID namespace")
+    sandbox.scenario(builder=[{"_leave": {"name": "server"}, "_sleep": 30}])
+    f = sandbox.factory()
+    f.sandbox.pid_namespace = True
+
+    async def no_sweep(tracking, outcome) -> None:  # as if the server died: nothing after the run is done
+        pass
+
+    monkeypatch.setattr(claude, "_sweep", no_sweep)
+    job = await f.run_issue(10)
+    await until(lambda: (sandbox.claude_dir / "left-server.pid").exists())
+    mine = bystander(Path(job["worktree"]))
+    await asyncio.sleep(0.3)
+    await f.cancel(job["id"])
     pid = left_pid(sandbox, "server")
-    assert alive(pid)  # the fake srt has no namespace: the left process is still there…
-    kill_left(sandbox.claude_dir)
-    await until(lambda: not alive(pid))  # …until the tests' own cleanup kills it
+    assert alive(pid)
+
+    path = f.job_dir(job) / "job.json"
+    stored = json.loads(path.read_text())
+    stored["stage"] = "build"
+    run = next(r for r in stored["runs"] if r["agent"] == "builder")
+    assert run["processes"]["seen"] == []
+    run["status"] = "running"
+    run.pop("ended_processes", None)
+    path.write_text(json.dumps(stored))
+    monkeypatch.undo()
+
+    g = sandbox.factory()
+    again = g.store.get(job["id"])
+    run = next(r for r in again["runs"] if r["agent"] == "builder")
+    assert run["status"] == "interrupted"
+    assert not alive(pid)
+    assert len(run["ended_processes"]) == 1 and "python" in run["ended_processes"][0].lower()
+    assert any(a["text"].startswith("ended 1 process the builder left running: ") for a in again["activity"])
+    assert mine.poll() is None and alive(mine.pid)
 
 
 def test_a_reused_pid_is_not_signalled():

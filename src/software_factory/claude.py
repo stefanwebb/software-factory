@@ -89,6 +89,7 @@ class Tracking:
     label: str  # the run id, for warnings
     secrets: Callable[[], list[str]]  # redacted from the commands reported
     on_sample: Callable[[list[dict]], None] = lambda new: None  # called with newly sampled members
+    sample: bool = True  # False: found by its mark only (a sandbox that kills its PID namespace)
     grace: float = reap.GRACE
 
 
@@ -170,8 +171,9 @@ async def run_agent(
     Raises AgentError when the run fails, and lets CancelledError through when
     the job is cancelled; `outcome` then holds whatever usage was seen. With a
     `launch`, the run happens inside the sandbox runtime with its environment.
-    With `tracking`, the run's process tree is sampled while it runs, and
-    whatever it left running is ended however it ends (see reap.py).
+    With `tracking`, the run's process tree is sampled while it runs (unless
+    `tracking.sample` is False), and whatever it left running is ended
+    however it ends (see reap.py).
     """
     try:
         return await _run(binary=binary, spec=spec, prompt=prompt, cwd=cwd, session_id=session_id, resume=resume,
@@ -234,7 +236,8 @@ async def _run(
         stderr=asyncio.subprocess.PIPE, env=env, limit=STREAM_LIMIT, start_new_session=True,
     )
     procs.add(proc)
-    sampler = asyncio.create_task(_sample(proc.pid, tracking, outcome)) if tracking is not None else None
+    sampler = (asyncio.create_task(_sample(proc.pid, tracking, outcome))
+               if tracking is not None and tracking.sample else None)
     result: dict | None = None
     message_usage: dict[str, tuple[str, dict]] = {}
     stderr_tail: list[str] = []
