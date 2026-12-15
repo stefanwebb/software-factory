@@ -27,9 +27,9 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from . import costs, deps, denials, followups, gitops, roles, verifications
+from . import costs, deps, denials, followups, gitops, reap, roles, verifications
 from .bus import Bus
-from .claude import SETTING_SOURCES, AgentError, RunOutcome, run_agent, view
+from .claude import SETTING_SOURCES, AgentError, RunOutcome, Tracking, run_agent, view
 from .config import Config, check_watch_interval
 from .github import (CHANGED_HEADING, MARKER, QUESTION_HEADING, RUN_URL, GitHub, _time, after_marker, author_login,
                      base_failures, checks_verdict,
@@ -136,6 +136,7 @@ class Factory:
         self.package_dir = Path(__file__).resolve().parent  # the code this server runs
         self.claude_bin = os.environ.get("FACTORY_CLAUDE") or config["claude"]["binary"]
         self.sandbox = Sandbox(config)
+        self.reap_grace = reap.GRACE  # seconds what an ended run left running gets after SIGTERM
         self.gh.secrets = self.sandbox.secrets
         self.browser_status = self.sandbox.browser_status()  # for the page's banner; prompts work it out per run
 
@@ -144,11 +145,14 @@ class Factory:
     def startup(self) -> None:
         """Load jobs; anything that was mid-step when the server stopped is marked interrupted."""
         self.store.load_all()
+        interrupted = []
         for job in self.store.jobs.values():
             changed = False
             for run in job["runs"]:
                 if run.get("status") == "running":
                     run["status"], run["ended"], changed = "interrupted", now(), True
+                    if isinstance(run.get("processes"), dict):
+                        interrupted.append((job, run))
             if job.get("build_reason") and job["build_reason"].get("kind") in ("gate", "conflict"):
                 job["build_reason"], changed = {"kind": "resume"}, True  # rounds the factory no longer has
             if job["stage"] in RUNNING and not job.get("error"):
@@ -156,6 +160,35 @@ class Factory:
                 changed = True
             if changed:
                 self.store.save(job)
+        self._end_interrupted(interrupted)
+
+    def _end_interrupted(self, interrupted: list[tuple[dict, dict]]) -> None:
+        """End what runs the server stopped in the middle of left running, with one grace period for them all."""
+        if not interrupted:
+            return
+        label = ", ".join(f"{job['id']}/{run['id']}" for job, run in interrupted)
+        try:
+            procs = reap.list_processes()
+        except Exception as e:
+            log.warning("run %s: couldn't look for the processes it left running: %s", label, e)
+            return
+        owner: dict[int, tuple[dict, dict]] = {}
+        found: list[reap.Proc] = []
+        for job, run in interrupted:
+            tracked = run["processes"]
+            for p in reap.find(tracked.get("mark"), tracked.get("seen") or [], run["id"], procs):
+                if p.pid not in owner:
+                    owner[p.pid] = (job, run)
+                    found.append(p)
+        if not found:
+            return
+        ended = reap.end_sync(found, label, self.reap_grace)
+        secrets = self.sandbox.secrets()
+        for job, run in interrupted:
+            commands = [reap.describe(p.command, secrets) for p in ended if owner[p.pid][1] is run]
+            if commands:
+                run["ended_processes"] = commands
+                self.note(job, reap.summary(run.get("agent") or "agent", commands))
 
     def public(self, job: dict) -> dict:
         queue = self.config.labels["queue"]
@@ -919,7 +952,7 @@ class Factory:
                             session_id=session, resume=resume, add_dirs=[self.job_dir(job)],
                             extra_args=extra_args, emit=emit,
                             procs=self.procs[job["id"]], outcome=outcome, previous_cumulative=previous,
-                            launch=launch)
+                            launch=launch, tracking=self._tracking(job, run, launch))
             output, leaked = redact_data(outcome.output or {}, self.sandbox.secrets())
             run["status"] = "ok"
             if suggests and isinstance(output, dict) and isinstance(items := output.get("follow_ups") or [], list):
@@ -932,6 +965,9 @@ class Factory:
             run["status"], run["error"], leaked = "error", error, leaked or error != str(e)
             raise
         finally:
+            if outcome.ended:
+                run["ended_processes"] = outcome.ended
+                self.note(job, reap.summary(role, outcome.ended))
             run.update(ended=now(), usage=outcome.usage, cumulative=outcome.cumulative,
                        cost_usd=outcome.cost_usd, turns=outcome.turns,
                        denials=[denials.record(d.get("tool_name"), d.get("tool_input"), spec.permission_mode,
@@ -943,6 +979,20 @@ class Factory:
                 self._token_leak(job, run)
             await self._update_pr(job)
         return output
+
+    def _tracking(self, job: dict, run: dict, launch: Launch | None) -> Tracking | None:
+        """How the run's processes are found when it ends (reap.py); None where the sandbox ends them itself.
+        The mark and the sampled tree are kept on the run, so a startup after a crash can end them too."""
+        if not reap.sweeps(launch is not None, self.sandbox.pid_namespace):
+            return None
+        tracked = run["processes"] = {"mark": reap.new_mark(), "seen": []}
+        self.save(job)
+
+        def on_sample(new: list[dict]) -> None:
+            tracked["seen"] += new
+            self.save(job)
+
+        return Tracking(tracked["mark"], run["id"], self.sandbox.secrets, on_sample, self.reap_grace)
 
     async def _existing_issues(self, job: dict, run: dict) -> list[dict] | None:
         """The issues that count as existing work, read afresh for each run; None when GitHub can't be read."""
