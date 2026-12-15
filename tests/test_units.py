@@ -3,13 +3,14 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import settle
+from conftest import FAKE_BIN, settle
 from software_factory import cli, costs, denials, github, roles, tailnet
 from software_factory.claude import AgentSpec, build_command, view
 from software_factory import config as config_mod
@@ -2532,3 +2533,27 @@ def test_app_js_shows_a_held_job_as_its_issue_in_the_queue():
     card = js[js.index("function issueCard("):js.index("// ---- queue order ----")]
     assert "issue.held ?" in card and "Intake's decision" in card
     assert 'btn("Run now, without waiting", "resume", "primary")' in js
+
+
+def test_fake_gh_state_survives_concurrent_changes(sandbox):
+    """A test changing the fake gh's state while gh runs never shows gh an empty file, and no change or call is lost."""
+    args = ["issue", "list", "--state", "all", "--json", "number"]
+    stop, passes = threading.Event(), [0]
+
+    def bump():
+        while not stop.is_set():
+            with sandbox.change_gh() as state:
+                state["bumps"] = state.get("bumps", 0) + 1
+            passes[0] += 1
+
+    thread = threading.Thread(target=bump)
+    thread.start()
+    try:
+        runs = [subprocess.run([str(FAKE_BIN / "gh"), *args], capture_output=True, text=True) for _ in range(40)]
+    finally:
+        stop.set()
+        thread.join()
+    for run in runs:
+        assert run.returncode == 0, run.stderr
+    assert sandbox.gh()["bumps"] == passes[0]
+    assert sandbox.gh_calls() == [args] * 40

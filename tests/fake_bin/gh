@@ -44,19 +44,31 @@ show no label event yet.
 `issue close <n> --reason <reason>` closes the issue, with state_reason NOT_PLANNED for "not planned" and COMPLETED
 for "completed" (or no reason). With `issue_close_fails` set, it fails. Closing an issue that is already closed
 prints a warning and exits 0, changing nothing (its state reason stays), as the real `gh` does.
+
+$FAKE_GH_STATE is changed only while holding an exclusive `fcntl.flock` on `gh.lock` next to it, and is always
+replaced atomically (a temporary file in the same folder, then `os.replace`), so a reader sees either the old or
+the new state. Tests must change the state through `Sandbox.change_gh()` in `tests/conftest.py`, never with a plain
+write.
 """
 import fcntl, json, os, subprocess, sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 path = Path(os.environ["FAKE_GH_STATE"])
-# Concurrent jobs run gh at the same time: hold a lock until exit so no run overwrites another's state.
+# Concurrent jobs (and tests, via Sandbox.change_gh) change the state: hold a lock until exit so no run overwrites
+# another's state, and replace the file atomically so nobody reads it half-written.
 lock = open(path.with_suffix(".lock"), "w")
 fcntl.flock(lock, fcntl.LOCK_EX)
 state = json.loads(path.read_text())
 args = sys.argv[1:]
+
+def save():
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(state, indent=1))
+    os.replace(tmp, path)
+
 state.setdefault("calls", []).append(args)
-path.write_text(json.dumps(state, indent=1))
+save()
 if state.get("offline"):
     print("fake gh: offline", file=sys.stderr)
     sys.exit(1)
@@ -73,9 +85,6 @@ def body():
 def stamp():
     state["clock"] = state.get("clock", 0) + 1
     return datetime.fromtimestamp(1_700_000_000 + state["clock"], timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-def save():
-    path.write_text(json.dumps(state, indent=1))
 
 def out(obj):
     print(json.dumps(obj))

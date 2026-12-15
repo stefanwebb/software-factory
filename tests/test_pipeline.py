@@ -602,9 +602,8 @@ async def test_reject_at_intake(sandbox):
 
 async def test_reject_at_intake_when_close_fails(sandbox):
     sandbox.add_issue(13, "Mine crypto")
-    state = sandbox.gh()
-    state["issue_close_fails"] = True
-    sandbox.gh_state.write_text(json.dumps(state))
+    with sandbox.change_gh() as state:
+        state["issue_close_fails"] = True
     sandbox.scenario(intake=[{"decision": "REJECT", "why": "Not this project."}])
     f = sandbox.factory()
     notices, unsubscribe = f.bus.subscribe(lambda e: e["type"] == "notice")
