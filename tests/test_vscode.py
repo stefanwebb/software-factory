@@ -1479,6 +1479,29 @@ def test_long_title_is_cut(job_server):
         "#7 " + "😀" * 56 + "…")
 
 
+def test_job_tab_state_title_is_bounded(job_server):
+    long = "Fix " + "x" * 296
+    target = node_value(f"repos.jobTarget({{ repo: 'r', job: 'j', issue: 7, title: {json.dumps(long)} }}, ['r'])")
+    assert target["title"] == long[:200]
+    assert target["label"] == ("#7 " + long)[:59] + "…"  # the uncut title's label
+    # opened from the board, and restored from VS Code's saved state
+    out = in_vscode(OPEN_BOARD + f"""
+        board.send({json.dumps({**FIX_IT, "title": long})});
+        await until(() => jobPanel() && jobPanel().webview.html.includes("<iframe"));
+        done({{ title: jobPanel().title, html: jobPanel().webview.html }});
+    """)
+    assert len(out["title"]) == 60 and out["title"].endswith("…")
+    assert run_frame_script(out["html"], "console.log(JSON.stringify(state))")["title"] == long[:200]
+    state = {k: v for k, v in FIX_IT.items() if k != "type"}
+    out = in_vscode(f"""
+        const restored = createWebviewPanel("softwareFactory.job", "old title", 1, {{}});
+        await rec.serializers["softwareFactory.job"].deserializeWebviewPanel(restored, {json.dumps({**state, "title": long})});
+        await until(() => restored.webview.html.includes("<iframe"));
+        done({{ html: restored.webview.html }});
+    """)
+    assert run_frame_script(out["html"], "console.log(JSON.stringify(state))")["title"] == long[:200]
+
+
 def test_job_tab_is_restored(job_server):
     state = {k: v for k, v in FIX_IT.items() if k != "type"}
     out = in_vscode(f"""
@@ -1547,9 +1570,11 @@ global.acquireVsCodeApi = () => ({ postMessage: (m) => sent.push(m), setState: (
 global.document = { getElementById: () => frame, body: { classList: { contains: () => false } }, documentElement: {} };
 global.getComputedStyle = () => ({ getPropertyValue: () => "" });
 global.MutationObserver = class { observe() {} };
-global.window = { addEventListener: (type, fn) => { listeners[type] = fn; } };
+const parentWindow = {};
+global.window = { parent: parentWindow, addEventListener: (type, fn) => { listeners[type] = fn; } };
 const fromFrame = (data, origin = "http://localhost:8765") => listeners.message({ source: frameWindow, origin, data });
-const fromExtension = (data) => listeners.message({ source: null, origin: "vscode-webview://x", data });
+const fromExtension = (data) => listeners.message({ source: parentWindow, origin: "vscode-webview://x", data });
+const fromOther = (data, source = {}) => listeners.message({ source, origin: "vscode-webview://x", data });
 """
 
 
@@ -1600,3 +1625,36 @@ def test_frame_script_relays_and_forwards():
     job = node_value(f"view.jobHtml('http://localhost:8765/?embed=vscode&tab=job#/r/r/job/j', 'http://localhost:8765', "
                      f"'n', {json.dumps({**target, 'label': '#3 t'})})")
     assert run_frame_script(job, "console.log(JSON.stringify(state))") == target
+
+
+def test_frame_script_ignores_other_senders():
+    board = node_value("view.boardHtml('http://localhost:8765/?embed=vscode', 'http://localhost:8765', 'n')")
+    c = {"id": "c-1", "path": "a.py", "line": 2, "end_line": None, "side": "new", "commit": "a" * 40, "text": "x"}
+    comments = {"type": "comments", "repo": "r", "job": "012-j", "comments": [c]}
+    out = run_frame_script(board, f"""
+        const nested = {{ postMessage: () => {{}} }};
+        for (const source of [nested, null, undefined]) {{
+            fromOther({{ type: "jobTab", repo: "r", job: "012-j" }}, source);
+            fromOther({json.dumps(comments)}, source);
+        }}
+        loads.forEach((fn) => fn());
+        const before = {{ sent: sent.slice(), toFrame: toFrame.filter(([d]) => d.type !== "theme") }};
+        fromExtension({{ type: "jobTab", repo: "r", job: "012-j" }});
+        fromOther({{ type: "jobTab", repo: "r", job: "013-other" }});
+        loads.forEach((fn) => fn());
+        console.log(JSON.stringify({{ before, sent, toFrame: toFrame.filter(([d]) => d.type !== "theme") }}));
+    """)
+    assert out["before"] == {"sent": [], "toFrame": []}
+    tab = [{"type": "jobTab", "repo": "r", "job": "012-j"}, "http://localhost:8765"]
+    assert out["sent"] == [] and out["toFrame"] == [tab, tab]  # on receipt, and again on load
+
+
+def test_frame_script_cuts_open_job_title():
+    board = node_value("view.boardHtml('http://localhost:8765/?embed=vscode', 'http://localhost:8765', 'n')")
+    titles = ["a" * 250, "b" * 200, "😀" * 250]
+    out = run_frame_script(board, f"""
+        for (const title of {json.dumps(titles)}) fromFrame({{ type: "openJob", repo: "r", job: "j", issue: 3, title }});
+        console.log(JSON.stringify(sent.map((m) => m.title)));
+    """)
+    assert out == ["a" * 200, "b" * 200, "😀" * 200]
+    assert len(out[2].encode("utf-16-le")) // 2 == 400 and "…" not in "".join(out)
