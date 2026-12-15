@@ -1051,9 +1051,31 @@ def test_app_js_board_has_a_merging_column():
     assert "queue:" not in captions
     assert all(key in captions for key in ("running:", "done:"))
     start = css.index("\n.kanban {")
-    assert "repeat(6, minmax(250px, 1fr))" in css[start:css.index("}", start)]
+    assert "repeat(6, minmax(0, 1fr))" in css[start:css.index("}", start)]
     start = css.index(".kanban.no-done {")
-    assert "repeat(5, minmax(250px, 1fr)) auto" in css[start:css.index("}", start)]
+    assert "repeat(5, minmax(0, 1fr)) auto" in css[start:css.index("}", start)]
+    assert "minmax(250px" not in css
+    start = css.index("@media (max-width: 1100px) {")
+    tablet = css[start:css.index("\n}\n", start)]
+    assert "grid-auto-columns: minmax(270px, 78vw)" in tablet
+    assert ".kanban.no-done { grid-template-columns: repeat(5, minmax(270px, 78vw)) auto; }" in tablet
+
+
+def test_board_cards_fit_narrow_desktop_columns():
+    from importlib import resources
+    css = resources.files("software_factory").joinpath("static").joinpath("app.css").read_text()
+
+    def rule(selector: str) -> str:
+        start = css.index(f"\n{selector} {{") + 1
+        return css[start:css.index("}", start)]
+
+    assert "min-width: 0" in rule(".column")
+    assert ".column.done.collapsed { min-width: max-content; }" in css  # the strip keeps its width below 1100px
+    assert "flex-wrap: wrap" in rule(".column-head")
+    assert "overflow-wrap: anywhere" in rule(".card")
+    assert "flex-wrap: wrap" in rule(".card .line1")
+    pill = rule(".card .pill")
+    assert "white-space: normal" in pill and "max-width: 100%" in pill
 
 
 def test_top_bar_wraps_on_narrow_screens():
