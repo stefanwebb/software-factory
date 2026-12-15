@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from conftest import TOKEN, settle, sh
 from software_factory import cli, costs
+from software_factory.factory import REJECT_CLOSING_LINE
 from software_factory.github import MARKER
 from software_factory.server import create_app
 from software_factory.store import Refused
@@ -589,8 +590,67 @@ async def test_reject_at_intake(sandbox):
     job = await f.run_issue(11)
     await settle(f)
     assert job["stage"] == "rejected"
-    assert "factory" not in sandbox.gh()["issues"]["11"]["labels"]
+    issue = sandbox.gh()["issues"]["11"]
+    assert "factory" not in issue["labels"]
+    assert (issue["state"], issue["state_reason"]) == ("CLOSED", "NOT_PLANNED")
+    comment = issue["comments"][-1]["body"]
+    assert comment.startswith(f"{MARKER}\n### Factory intake: REJECT")
+    assert comment.endswith(REJECT_CLOSING_LINE)
+    assert ["issue", "close", "11", "--reason", "not planned"] in sandbox.gh_calls()
     assert [c["role"] for c in sandbox.calls()] == ["intake"]
+
+
+async def test_reject_at_intake_when_close_fails(sandbox):
+    sandbox.add_issue(13, "Mine crypto")
+    with sandbox.change_gh() as state:
+        state["issue_close_fails"] = True
+    sandbox.scenario(intake=[{"decision": "REJECT", "why": "Not this project."}])
+    f = sandbox.factory()
+    notices, unsubscribe = f.bus.subscribe(lambda e: e["type"] == "notice")
+    job = await f.run_issue(13)
+    await settle(f)
+    unsubscribe()
+
+    assert job["stage"] == "rejected" and not job.get("error")
+    assert [a for a in job["activity"] if "couldn't close issue #13" in a["text"]]
+    assert notices.qsize() == 1
+    assert notices.get_nowait()["text"].startswith(f"{job['id']}: couldn't close issue #13 on GitHub: ")
+    issue = sandbox.gh()["issues"]["13"]
+    assert issue["comments"][-1]["body"].startswith(f"{MARKER}\n### Factory intake: REJECT")
+    assert "factory" not in issue["labels"]
+    assert issue["state"] == "OPEN"
+
+
+async def test_reject_at_intake_when_issue_already_closed(sandbox):
+    sandbox.add_issue(14, "Mine crypto")
+    sandbox.scenario(intake=[{"_sleep": 1, "decision": "REJECT"}])
+    f = sandbox.factory()
+    notices, unsubscribe = f.bus.subscribe(lambda e: e["type"] == "notice")
+    job = await f.run_issue(14)
+    sandbox.close_issue(14)
+    await settle(f)
+    unsubscribe()
+
+    assert job["stage"] == "rejected" and not job.get("error")
+    assert notices.qsize() == 0
+    assert not [a for a in job["activity"] if "couldn't close" in a["text"]]
+    issue = sandbox.gh()["issues"]["14"]
+    assert (issue["state"], issue["state_reason"]) == ("CLOSED", "COMPLETED")
+
+
+async def test_operator_reject_leaves_issue_open(sandbox):
+    sandbox.add_issue(15, "Vague")
+    sandbox.scenario(intake=[{"decision": "NEEDS-INFO", "questions": ["Which?"]}])
+    f = sandbox.factory()
+    job = await f.run_issue(15)
+    await settle(f)
+    assert job["stage"] == "needs-info"
+    await f.reject(job["id"], "No.")
+    await settle(f)
+
+    assert job["stage"] == "rejected"
+    assert sandbox.gh()["issues"]["15"]["state"] == "OPEN"
+    assert not [c for c in sandbox.gh_calls() if c[:2] == ["issue", "close"]]
 
 
 async def test_unlabelled_issue_is_refused(sandbox):
