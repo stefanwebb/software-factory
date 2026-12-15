@@ -290,6 +290,8 @@ function applyTheme({ scheme, tokens: values }) {
 //       this page shows that job: send its comments now and whenever they change
 //       { type: "deleteComment", repo, job, id }  /  { type: "commentsSent", repo, job, ids: [id, …] }
 //       drop that comment / the comments that went with the feedback just accepted
+//       { type: "zoomKey", action: "in" | "out" | "reset" }
+//       a zoom key (Ctrl/Cmd +, -, 0) was pressed in the page, which the editor's keybindings can't see
 // Only a vscode-webview:// parent is listened to, and the page posts only to the origin of the last message it
 // accepted, never to "*" and never before one: it can't read its parent's origin otherwise.
 function acceptMessage(event, parent, self) {
@@ -378,6 +380,18 @@ function editorJob(hash, parentOrigin, repos, shown) {
   const job = r && r.jobs && Object.hasOwn(r.jobs, at.job) ? r.jobs[at.job] : null;
   if (!job) return null;
   return { type: "openJob", repo: at.repo, job: at.job, issue: job.issue, title: job.title };
+}
+
+// The zoom action a key press asks for ("in", "out" or "reset"), or null: Ctrl (Cmd on a Mac) with =, +, - or 0, and
+// no other of Ctrl, Cmd and Alt.
+function zoomKey(e, mac) {
+  const primary = mac ? e.metaKey : e.ctrlKey;
+  const other = mac ? e.ctrlKey : e.metaKey;
+  if (!primary || other || e.altKey) return null;
+  if (e.key === "=" || e.key === "+") return "in";
+  if (e.key === "-") return "out";
+  if (e.key === "0") return "reset";
+  return null;
 }
 
 let parentOrigin = null;  // the origin of the last message accepted from the parent: an accepted parent once set
@@ -2897,6 +2911,14 @@ if (EMBED) {
       delete $("d-changes").dataset.key;
       renderChanges(job);
     }
+  });
+  // the zoom keys go to the editor, which zooms the tab: its keybindings don't see keys pressed in this frame
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+  document.addEventListener("keydown", (e) => {
+    const action = zoomKey(e, mac);
+    if (!action) return;
+    e.preventDefault();
+    postToParent({ type: "zoomKey", action });
   });
   // outside links go to the editor; propagation goes on, so a card's own link handlers still keep it shut
   document.addEventListener("click", (e) => {

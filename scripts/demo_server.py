@@ -177,7 +177,8 @@ def main() -> int:
     home.mkdir()
     (home / "config.toml").write_text(f"[server]\nport = {args.port}\n")
     os.environ.update(FACTORY_HOME=str(home), FACTORY_NOTIFY=str(FAKE_BIN / "notify"),
-                      FAKE_NOTIFY_LOG=str(folder / "notifications.jsonl"))
+                      FAKE_NOTIFY_LOG=str(folder / "notifications.jsonl"), FACTORY_MENUBAR=str(FAKE_BIN / "menubar"),
+                      FAKE_MENUBAR_LOG=str(folder / "menubar.jsonl"))
     sandbox = build_sandbox(folder, os.environ.__setitem__)
     served = {"watch": {"interval": 0, "issues_interval": args.issues_interval}} if args.issues_interval else {}
     if args.no_browser:

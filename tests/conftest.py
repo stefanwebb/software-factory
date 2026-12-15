@@ -319,16 +319,32 @@ def pytest_collection_modifyitems(config, items) -> None:
 
 
 @pytest.fixture(autouse=True)
-def machine_home(tmp_path: Path, monkeypatch) -> Path:
+def machine_home(tmp_path: Path, monkeypatch) -> Iterator[Path]:
     """Each test gets its own machine folder (the list of repositories lives there), a server port
-    nothing listens on, and a notifier that only records what it was asked to show."""
+    nothing listens on, a notifier that only records what it was asked to show, and a stand-in menu bar
+    icon (fake_bin/menubar), never a real one; an icon still up afterwards is killed."""
     home = tmp_path / "factory-home"
     home.mkdir()
     (home / "config.toml").write_text("[server]\nport = 1\n")
     monkeypatch.setenv("FACTORY_HOME", str(home))
     monkeypatch.setenv("FACTORY_NOTIFY", str(FAKE_BIN / "notify"))
     monkeypatch.setenv("FAKE_NOTIFY_LOG", str(tmp_path / "notifications.jsonl"))
-    return home
+    monkeypatch.setenv("FACTORY_MENUBAR", str(FAKE_BIN / "menubar"))
+    monkeypatch.setenv("FAKE_MENUBAR_LOG", str(tmp_path / "menubar.jsonl"))
+    yield home
+    lock = home / "menubar.lock"
+    if not lock.exists():
+        return
+    fd = os.open(lock, os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:  # an icon still holds it
+        with suppress(ValueError, OSError):
+            pid = json.loads(lock.read_text()).get("pid")
+            if isinstance(pid, int) and not isinstance(pid, bool) and pid > 1:
+                os.kill(pid, signal.SIGKILL)
+    finally:
+        os.close(fd)
 
 
 def identify(repo: Path) -> None:

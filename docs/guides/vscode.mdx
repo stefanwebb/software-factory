@@ -75,15 +75,33 @@ The page asks the extension for a job by repository name and job id only. The ex
 repository on the machine's list and builds the job's address itself, so the page can't make the editor show
 anything else.
 
+## Zoom
+
+The Factory tabs have a zoom level of their own, so you can zoom the editors in without the board's columns
+overflowing. It is the `softwareFactory.zoom` setting, a percentage from 50 to 200 (100 by default), and one level
+applies to the board and the job tab.
+
+While a Factory tab has focus, Ctrl `+`, `-` and `0` (Cmd on macOS) zoom it in, out and back to 100% in steps of 10,
+whether you clicked inside the page or on the tab's title. So do the commands **Factory: Zoom In**, **Factory: Zoom
+Out** and **Factory: Reset Zoom**. The status bar shows the new level for a few seconds. With a text editor, the
+terminal, a side bar or the panel focused, the same keys zoom the window as usual.
+
+The page lays itself out for the zoomed size: at 80%, the board has room for more columns. The level is the tab's
+own size, compensated for the window's zoom in the `window.zoomLevel` setting: at 100%, a Factory tab looks as it
+does at the window's normal zoom, however far the window is zoomed. A per-window zoom (`window.zoomPerWindow`)
+isn't compensated, so the level applies on top of it. The board in a browser has no zoom control of its own: use the
+browser's.
+
 ## Starting the server
 
 With no server running, the tab says so, lists the repositories on the machine's list, and offers two buttons:
 
 - **Start server** runs `factory serve --background`. The server keeps running after VS Code closes; stop it with
-  `factory stop`. If it doesn't start, the tab shows what the command printed, with **Try again** and **Show log**
+  `factory stop`. On a Mac it also brings up the [menu bar icon](/reference/cli#factory-menubar). If it doesn't start, the tab shows what the command printed, with **Try again** and **Show log**
   (`server.log` in the machine folder).
-- **Start in a terminal** runs `factory serve` in an editor terminal named "Factory server". That server stops
-  when you close the terminal.
+- **Start in a terminal** runs `factory serve --foreground` in an editor terminal named "Factory server". That
+  server stops when you close the terminal. A factory older than `--foreground` prints a usage error there: update
+  the factory.
 
 Both run from `/`, so starting the server never adds the window's folder to the list. Neither the extension nor
 closing VS Code ever stops a server, and two windows pressing Start at once still give one server.

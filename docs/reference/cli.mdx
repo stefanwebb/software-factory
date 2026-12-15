@@ -48,8 +48,13 @@ machine: it serves every repository on [the machine's list](#factory-add), and
 you can run it from anywhere.
 
 ```bash
-factory serve [--repo PATH] [--host HOST] [--port N] [--open] [--tailnet] [--watch [SECONDS]] [--background]
+factory serve [--repo PATH] [--host HOST] [--port N] [--open] [--tailnet] [--watch [SECONDS]]
+              [--foreground | --background] [--no-menubar]
 ```
+
+By default it starts the server as a detached process, returns once the server answers, and then starts the
+[menu bar icon](#factory-menubar) on a Mac: to you, the icon is the factory, and its **Quit Factory** stops both.
+`--foreground` runs the server in the terminal instead, until Ctrl+C.
 
 - Run inside a repository that has a `factory/` folder (or with `--repo`), it
   puts that repository on the list first.
@@ -65,10 +70,18 @@ factory serve [--repo PATH] [--host HOST] [--port N] [--open] [--tailnet] [--wat
 - A repository whose sandbox isn't set up (`srt` or the agents' login is
   missing) or whose config is broken is not loaded: `serve` says why for each
   one and the page shows it, while the other repositories carry on.
-- Stopping it (Ctrl+C, or [`factory stop`](#factory-stop)) waits at most a few seconds for open pages.
-- `factory serve --background` starts the server as a detached process and returns
-  once the server answers. The server's output goes to `server.log` in the
-  machine folder (`~/.software-factory/`).
+- Stopping it ([`factory stop`](#factory-stop), or Ctrl+C with `--foreground`) waits at most a few seconds for open
+  pages.
+- The detached server's output goes to `server.log` in the machine folder (`~/.software-factory/`).
+- Once the server answers (or when one is already running), it starts the menu bar icon unless `--no-menubar` is
+  given, and prints `The factory's menu bar icon is running. Quit Factory in its menu stops it and the server.` An icon
+  that is already running is left alone (`The factory's menu bar icon is already running.`). With `--foreground` the
+  icon starts once the server answers, while the server runs.
+- Where no icon can run, it prints one line and the server starts anyway: `No menu bar icon: it's for macOS only.`,
+  or, on a Mac without the `menubar` extra, `No menu bar icon: it needs the menubar extra; install it with: …`.
+- If the icon doesn't start, it prints why with the end of `menubar.log`, then
+  ``warning: the server is running, but the menu bar icon didn't start; try `factory menubar` ``. The exit status
+  stays 0.
 
 It refuses a watch interval that isn't `0` or a whole number of at least 30 seconds.
 
@@ -107,14 +120,22 @@ It refuses a watch interval that isn't `0` or a whole number of at least 30 seco
   still works. Without the flag, each repository starts as its toggle was last left, or, if it was never used, on
   when its `[watch] interval` is above `0`. See [`[watch]`](/reference/configuration#watch).
 </ParamField>
+<ParamField path="--foreground" type="flag">
+  Run the server in this terminal until Ctrl+C, printing its output there, instead of in the background. Can't be
+  given with `--background`.
+</ParamField>
 <ParamField path="--background" type="flag">
-  Start the server as a detached process in its own session, so closing the terminal doesn't stop it. Its output goes
+  The default; the flag is still accepted. Start the server as a detached process in its own session, so closing the
+  terminal doesn't stop it. Its output goes
   to `~/.software-factory/server.log`; each background start begins a new log and keeps the previous one as
   `server.log.1`. The command waits for the server to answer (up to 30 seconds), prints its address and the log's
   path, opens the browser with `--open`, and exits. If the server exits first or doesn't answer in time, it stops what
   it started, prints `the background server didn't start (<reason>)` with the last lines of `server.log`, and exits
-  with status 1. A server already running, or still starting, is handed over to as without the flag, and its log is
-  left alone. Stop a background server with [`factory stop`](#factory-stop).
+  with status 1, without starting the icon. A server already running, or still starting, is handed over to, and its
+  log is left alone. Stop a background server with [`factory stop`](#factory-stop).
+</ParamField>
+<ParamField path="--no-menubar" type="flag">
+  Don't start the menu bar icon, and say nothing about it.
 </ParamField>
 
 ## factory stop
@@ -127,7 +148,8 @@ factory stop [--yes]
 
 It asks the server holding the machine's lock to shut down, as Ctrl+C does, prints
 `Stopping the factory server (pid <pid>)…`, and waits until the server has ended and the lock is free: then it prints
-`The factory server has stopped.`
+`The factory server has stopped.` Then it ends the [menu bar icon](#factory-menubar), if one is running, and prints
+`The menu bar icon has quit.`
 
 - When no server is running it prints `No factory server is running on this machine.` and exits with status 0. It
   never signals a process just because a leftover `server.lock` names it.
@@ -140,6 +162,13 @@ It asks the server holding the machine's lock to shut down, as Ctrl+C does, prin
 - A server that is still starting gets `is still starting; try again in a moment`.
 - If the server hasn't ended after 30 seconds (it gives its running steps up to 15 seconds), `stop` prints
   `the factory server (pid <pid>) hasn't stopped after 30 seconds` and exits with status 1. It never kills the server.
+- The icon is left alone whenever no server was stopped. It is asked to quit (`SIGTERM`) only when it holds
+  `menubar.lock`, never because a leftover `menubar.lock` names a process. An icon that hasn't quit within 5 seconds
+  gets `warning: the menu bar icon (pid <pid>) hasn't quit; quit it from its menu`, and one still starting gets
+  `warning: couldn't end the menu bar icon (it is still starting); quit it from its menu`. Neither changes the exit
+  status.
+- The icon's own stops (**Quit Factory**, and the restart after an update) pass a hidden `--keep-menubar` flag, so
+  they never end the icon.
 
 <ParamField path="--yes, -y" type="flag">
   Don't ask when jobs are running; stop anyway.
@@ -147,7 +176,8 @@ It asks the server holding the machine's lock to shut down, as Ctrl+C does, prin
 
 ## factory menubar
 
-Put an icon in the macOS menu bar that shows how this machine's factory is doing.
+Put an icon in the macOS menu bar that shows how this machine's factory is doing. [`factory serve`](#factory-serve)
+starts it already; this command starts only the icon.
 
 ```bash
 factory menubar
@@ -162,7 +192,8 @@ uv sync --extra menubar   # in a checkout of this repository
 
 The icon runs as its own detached process, writing to `menubar.log` in the machine's folder, and keeps running
 after the terminal closes; `factory menubar` returns once it is in the menu bar
-(`The factory's menu bar icon is running. Quit it from its menu.`). There is one per machine: a second
+(`The factory's menu bar icon is running. Quit Factory in its menu stops it and the server.`). There is one per
+machine: a second
 `factory menubar` prints `The factory's menu bar icon is already running.` and exits with status 0. On another
 system, or without the extra, it says so and exits with status 1. If the icon doesn't come up within 15 seconds it
 prints `the menu bar icon didn't start (<reason>)` with the last lines of `menubar.log` and exits with status 1.
@@ -172,9 +203,15 @@ way, and says `off` (dimmed) while there is none. With a server it shows the fac
 of jobs with a step running, and a dot: red when a repository couldn't be loaded or its base branch's checks fail, otherwise amber
 when a job needs you. Its menu lists the jobs that need you (each with **Open job in browser**, **Open PR on
 GitHub** and, for an approved job, **Merge PR #N…**), the running jobs, the queued issues, and has an
-**Auto-refresh** switch per repository, **Open the board** and **Stop server…**. With no server it has
-**Start server** (`factory serve --background`, run from the machine's folder so no repository is added) and
-**Show log** (`server.log`). **Quit menu bar icon** ends only the icon; the server keeps running.
+**Auto-refresh** switch per repository and **Open the board**. With no server it has **Start server**
+(`factory serve --background --no-menubar`, run from the machine's folder so no repository is added) and **Show log**
+(`server.log`).
+
+**Quit Factory**, in both menus, ends the factory. With a server it runs `factory stop --yes --keep-menubar` and then
+quits the icon. When jobs are running it asks first (`Quit the factory?`, with how many and that you can resume
+them later; **Cancel** does nothing). If the server doesn't stop, the icon stays and says why. With no server it only
+quits the icon. A server that crashes, or one run with `--foreground` and ended with Ctrl+C, leaves the icon showing
+`off` with **Start server**.
 
 The icon checks GitHub (with `gh`) for a newer commit of the factory: once when it starts and each time it connects
 to a server. It compares the head of `main` of `stefanwebb/software-factory` with the commit the icon started from
@@ -194,20 +231,21 @@ Two kinds of install can be updated from the menu:
   the way, local commits or a merge under way stop it) and then runs `uv sync --extra menubar`.
 
 On any other install (another branch, a fork, a pinned revision, pip) the menu shows only **Check for updates…**,
-and a newer commit's dialog says to update the install the way it was made and restart the server and the icon.
+and a newer commit's dialog says to update the install the way it was made, then **Quit Factory** and run
+`factory serve` again.
 `$FACTORY_UV` names the `uv` command.
 
 The confirmation lists the commits and, when a server is running, says it will be stopped and started again in the
 background (a server started in a terminal comes back in the background too) and how many jobs are running, as
-**Stop server…** does. **Cancel** installs nothing. After **Update** the menu shows a disabled **Updating…**, and
-**Start server**, **Stop server…** and **Quit menu bar icon** are disabled until it ends. When the install worked and a
-server was running, the icon runs `factory stop --yes` and then `factory serve --background` with the flags the
+**Quit Factory** does. **Cancel** installs nothing. After **Update** the menu shows a disabled **Updating…**, and
+**Start server** and **Quit Factory** are disabled until it ends. When the install worked and a server was running,
+the icon runs `factory stop --yes --keep-menubar` and then `factory serve --background --no-menubar` with the flags the
 server was started with, which `factory serve` records in `server.lock` (a server from before that comes back on
 the host and port it used, without `--tailnet` or `--watch`). A server that doesn't stop is left running, on the old
 commit. When the install worked, the icon then restarts itself on the new commit: it starts a new icon, hands it
 the one-icon lock, and exits once the new one is up; the new icon shows the last dialog, which says what happened. If
-the new icon doesn't come up, the old one keeps running the old commit and its dialog says why and asks you to quit
-it and run `factory menubar` again. Every install command's output goes to `menubar.log`.
+the new icon doesn't come up, the old one keeps running the old commit and its dialog says why and asks you to
+**Quit Factory** and run `factory serve` again. Every install command's output goes to `menubar.log`.
 
 A check that fails on its own (no `gh`, offline, signed out) changes nothing in the menu and writes
 `menubar: couldn't check for updates: <reason>` to `menubar.log`.
@@ -495,4 +533,5 @@ argument is refused, because it would land in your shell history.
 | `FACTORY_GH` | The `gh` executable. |
 | `FACTORY_SRT` | The `srt` executable, instead of `[sandbox] binary`. |
 | `FACTORY_QUEUE_POLL` | Seconds between looks at a queued PR for `factory queue-pr --wait` (default 5). |
+| `FACTORY_MENUBAR` | A program to start instead of the menu bar icon, with `--lock-fd N` (the tests' stand-in); it also skips the macOS and `menubar` extra checks. |
 | `FACTORY_TAILSCALE` | The `tailscale` executable for `factory serve --tailnet`, instead of the one on `PATH` or in the macOS app. |

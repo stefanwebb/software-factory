@@ -2,8 +2,9 @@
 
 The icon is a separate process and only a client of the server: it finds the server through server.lock,
 checks it with /api/ping and follows /api/events (without `notify=1`, so it never counts as a page and never
-stops the server's own desktop notifications). When the server stops or crashes the icon says "off" and keeps
-looking for it. One icon runs per machine, held by an OS lock on menubar.lock.
+stops the server's own desktop notifications). `factory serve` starts it, and to the user it is the factory: its
+Quit Factory stops the server and then the icon, and `factory stop` ends it too. When the server stops or crashes
+the icon says "off" and keeps looking for it. One icon runs per machine, held by an OS lock on menubar.lock.
 
 This module turns the server's state into the icon and its menu, follows the event stream, runs the actions
 and works out what About says; it never imports PyObjC, so it can be tested anywhere. menubar_app.py is the thin
@@ -154,7 +155,7 @@ def icon(status: Status) -> Icon:
 
 
 def stop_prompt(running: int) -> str:
-    """The Stop server… confirmation's informative text."""
+    """The Quit Factory confirmation's informative text."""
     if running:
         return f"{running} job(s) are running; stopping cancels their steps, and you can resume them later."
     return "No jobs are running."
@@ -229,7 +230,7 @@ def menu(status: Status) -> list[Item]:
         return items + [Item("Show log", ("open_file", str(log)), enabled=log.exists()),
                         update_item(status),
                         Item("About Software Factory", ("about",)),
-                        Item("Quit menu bar icon", ("quit",), enabled=not status.updating)]
+                        Item("Quit Factory", ("quit", None), enabled=not status.updating)]
 
     url = status.url or f"http://localhost:{status.port}/"
     listed = [str(r.get("name")) for r in _repos(snapshot)]
@@ -262,10 +263,9 @@ def menu(status: Status) -> list[Item]:
         queued,
         auto,
         [Item("Open the board", ("open", board_url(url, listed[0]) if len(listed) == 1 else url)),
-         Item("Stop server…", ("stop", len(running)), enabled=not status.updating),
          update_item(status),
          Item("About Software Factory", ("about",))],
-        [Item("Quit menu bar icon", ("quit",), enabled=not status.updating)],
+        [Item("Quit Factory", ("quit", len(running)), enabled=not status.updating)],
     ]
     out: list[Item] = []
     for section in sections:
@@ -547,8 +547,9 @@ def _run(run: Callable[..., subprocess.CompletedProcess], argv: list[str]) -> su
 
 def start_server(run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
                  flags: Iterable[str] = ()) -> str | None:
-    """Run `factory serve --background` with `flags`; None when it started, otherwise why not, in one line."""
-    result = _run(run, _factory("serve", "--background", *flags))
+    """Run `factory serve --background --no-menubar` with `flags` (the server only: this icon is already up); None
+    when it started, otherwise why not, in one line."""
+    result = _run(run, _factory("serve", "--background", "--no-menubar", *flags))
     if result.returncode == 0:
         return None
     for line in (result.stderr or "").splitlines():
@@ -558,12 +559,18 @@ def start_server(run: Callable[..., subprocess.CompletedProcess] = subprocess.ru
 
 
 def stop_server(run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> str | None:
-    """Run `factory stop --yes`; None when it stopped, otherwise its last word on why not."""
-    result = _run(run, _factory("stop", "--yes"))
+    """Run `factory stop --yes --keep-menubar` (so it doesn't end this icon); None when it stopped, otherwise its last
+    word on why not."""
+    result = _run(run, _factory("stop", "--yes", "--keep-menubar"))
     if result.returncode == 0:
         return None
     lines = [line for line in (result.stderr or "").splitlines() if line.strip()]
     return notify.plain(lines[-1], 500) if lines else f"exited with status {result.returncode}"
+
+
+def quit_factory(connected: bool, run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> str | None:
+    """Quit Factory's stop: the server's, when one is connected; None when there is nothing left to stop."""
+    return stop_server(run) if connected else None
 
 
 def restart(installed: selfupdate.Installed, connected: bool, info: dict | None,
@@ -583,14 +590,31 @@ def has_pyobjc() -> bool:
     return importlib.util.find_spec("AppKit") is not None
 
 
-def command() -> int:
+def unavailable() -> str | None:
+    """Why no icon can run here, as the line `factory serve` prints; None when one can (or $FACTORY_MENUBAR is set)."""
+    if os.environ.get("FACTORY_MENUBAR"):
+        return None
     if sys.platform != "darwin":
+        return "No menu bar icon: it's for macOS only."
+    if not has_pyobjc():
+        return (f"No menu bar icon: it needs the menubar extra; install it with: {INSTALL} "
+                "(in a checkout: uv sync --extra menubar)")
+    return None
+
+
+def command() -> int:
+    if sys.platform != "darwin" and not os.environ.get("FACTORY_MENUBAR"):
         print("factory: factory menubar is for macOS only", file=sys.stderr)
         return 1
-    if not has_pyobjc():
+    if unavailable() is not None:
         print(f"factory: factory menubar needs the menubar extra. Install it with:\n  {INSTALL}\n"
               "(in a checkout: uv sync --extra menubar)", file=sys.stderr)
         return 1
+    return launch()
+
+
+def launch() -> int:
+    """Start the detached icon and wait for it to be up, unless one is running already. 1 when it didn't start."""
     fd = machine.lock_menubar()
     if fd is None:
         print("The factory's menu bar icon is already running.")
@@ -603,6 +627,8 @@ def command() -> int:
 
 
 def _child_argv(fd: int, *extra: str) -> list[str]:
+    if fake := os.environ.get("FACTORY_MENUBAR"):  # tests: a stand-in icon, as FACTORY_UV is for uv
+        return [fake, "--lock-fd", str(fd), *extra]
     return [sys.executable, "-m", "software_factory.menubar", "--lock-fd", str(fd), *extra]
 
 
@@ -639,7 +665,7 @@ def _await(proc: subprocess.Popen) -> int:
     log = machine.menubar_log_path()
     reason = _wait_up(proc)
     if reason is None:
-        print("The factory's menu bar icon is running. Quit it from its menu.")
+        print("The factory's menu bar icon is running. Quit Factory in its menu stops it and the server.")
         return 0
     print(f"factory: the menu bar icon didn't start ({reason}); the end of {log}:", file=sys.stderr)
     try:

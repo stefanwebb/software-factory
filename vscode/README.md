@@ -10,7 +10,8 @@ mode (`?embed=vscode`), so the board takes the editor's theme and outside links 
   **Open Board in Browser** and, while the server is off, **Start server** (also **Factory: Start Server**).
 - The status bar shows **Factory** while the server runs and **Factory off** while it doesn't.
 - With no server running, the tab offers **Start server** (`factory serve --background`, which keeps running after
-  VS Code closes) and **Start in a terminal** (`factory serve` in an editor terminal). The extension never stops a
+  VS Code closes, and on a Mac also brings up the menu bar icon) and **Start in a terminal**
+  (`factory serve --foreground` in an editor terminal). The extension never stops a
   server: use `factory stop`.
 - The tab's title bar has a button to open the board in your browser.
 - Choosing a job on the board opens it in one job tab beside the board, without the side list of jobs or the link
@@ -30,6 +31,10 @@ It works in desktop VS Code on macOS and Linux, in windows on local folders. It 
 `softwareFactory.path`: the full path to the `factory` command, for when VS Code's `PATH` doesn't include it.
 Empty by default: the extension then looks on `PATH` and in `~/.local/bin`. It is a machine setting, so a
 workspace's settings can't change it.
+
+`softwareFactory.zoom`: the Factory tabs' own zoom, as a percentage from 50 to 200 (100 by default), set with
+Ctrl/Cmd `+`, `-` and `0` while a Factory tab has focus, or with **Factory: Zoom In**, **Zoom Out** and **Reset Zoom**.
+It is compensated for `window.zoomLevel`, so at 100 a Factory tab looks as it does at the window's normal zoom.
 
 ## Install and update
 
