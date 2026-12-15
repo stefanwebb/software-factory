@@ -719,6 +719,16 @@ exits. The old check for a factory answering on the port stays, for servers
 from before the lock. The lock's descriptor is close-on-exec, so an agent or
 `tailscale serve` the server started never keeps it; a crash frees it. The file
 is never deleted, so what it says may be stale: readers confirm with the ping.
+`factory serve --background` takes the lock itself, before it starts anything,
+so of two starts at once the loser only hands over as above. While holding it,
+the starter writes a record without a pid, moves `server.log` to `server.log.1`
+(only the lock's holder ever rotates, so a running server's log is never moved),
+and spawns the server in its own session writing to a new `server.log`, passing
+the locked descriptor to it (a hidden `--lock-fd`): flock belongs to the open
+file, so the lock passes to the child without a moment unheld. `factory stop`
+signals only the process that holds the lock, by the pid it wrote, never a pid
+from a file nobody holds; it sends SIGINT, as Ctrl+C would, waits until the
+lock is free and the process gone, and never kills.
 
 **Installable, and only as a window.** A manifest, icons and a service worker
 make the page installable as a desktop app. The service worker does one thing:

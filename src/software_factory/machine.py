@@ -10,7 +10,10 @@ repository on a list kept in the machine's factory folder, ~/.software-factory/ 
     oauth-token   the agents' Claude login token (see sandbox.py)
     server.lock   held with an OS lock by the running `factory serve` (lock_server), and says where it is:
                   {"pid", "host", "port", "url"}. Never deleted, so after a crash what it says is stale:
-                  a reader must confirm with /api/ping
+                  a reader must confirm with /api/ping; `factory stop` only signals the pid while the lock is held
+    server.log    the output of a server started with `factory serve --background`; each background start
+                  begins a new one (rotate_log)
+    server.log.1  the previous background start's log
 
 Each repository keeps its own factory/config.toml and its jobs; nothing about
 a repository is stored here except where it is.
@@ -221,6 +224,25 @@ def read_server() -> dict | None:
 
 def unlock_server(fd: int) -> None:
     os.close(fd)
+
+
+LOG = "server.log"
+
+
+def log_path() -> Path:
+    return home() / LOG
+
+
+def rotate_log() -> Path:
+    """Move the last background server's log to server.log.1 (replacing an older one); the log's path.
+    Only the holder of the server lock calls this, so a running server's log is never moved."""
+    folder = home()
+    folder.mkdir(parents=True, exist_ok=True)
+    folder.chmod(0o700)
+    path = log_path()
+    if path.exists():
+        os.replace(path, folder / f"{LOG}.1")
+    return path
 
 
 def _write(listed: list[Repo]) -> None:

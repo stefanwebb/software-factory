@@ -15,7 +15,14 @@ connected. It follows your system's light or dark theme.
 factory serve --open            # open the browser too
 factory serve --port 9000       # another port
 factory serve --repo ../other   # put another repository on the list first
+factory serve --background      # run it detached, logging to ~/.software-factory/server.log
+factory stop                    # stop it, wherever it was started
 ```
+
+`factory serve --background` returns once the server answers and keeps it running after the terminal closes. Its
+output goes to `server.log` in the machine folder; the previous background start's log is kept as `server.log.1`.
+`factory stop` stops the server however it was started, and asks first when jobs are running (see
+[`factory stop`](/reference/cli#factory-stop)).
 
 ## Repositories
 
@@ -200,8 +207,10 @@ A running job's page has **Pause** next to **Cancel** (except while it is
 `Paused before <stage>` in **Waiting on you**, where it holds no slot.
 **Don't pause** replaces Pause while the request is pending and withdraws it;
 **Resume at `<stage>`** continues a paused job. Pause, and Don't pause while a
-pause is pending, are also on a running job's card on the board, at the end of
-its top line (again except while it is `merging`). Cancel and Resume, including
+pause is pending, are also on a running job's card on the board (again except
+while it is `merging`). The button sits at the end of the card's top line, and
+when that line is too narrow it wraps onto a row of its own, the same way as a
+queued card's **Run** button. Cancel and Resume, including
 Resume at `<stage>`, are only on the job's page.
 
 A queue card whose issue [depends on another](/concepts/pipeline#dependencies-between-issues)
