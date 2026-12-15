@@ -26,6 +26,7 @@ const repos = require("./lib/repos");
 const review = require("./lib/review");
 const server = require("./lib/server");
 const view = require("./lib/view");
+const zoom = require("./lib/zoom");
 
 const VIEW_TYPE = "softwareFactory.board";
 const JOB_VIEW_TYPE = "softwareFactory.job";
@@ -88,8 +89,8 @@ function activate(context) {
     tab.watching = null;  // a new page asks again
     const nonce = crypto.randomBytes(18).toString("base64");
     let html;
-    if (state.name === "board") html = view.boardHtml(state.src, found.origin, nonce);
-    else if (state.name === "job") html = view.jobHtml(state.src, found.origin, nonce, tab.target);
+    if (state.name === "board") html = view.boardHtml(state.src, found.origin, nonce, zoomFactor());
+    else if (state.name === "job") html = view.jobHtml(state.src, found.origin, nonce, tab.target, zoomFactor());
     else if (state.name === "starting") html = view.startingHtml(nonce);
     else if (state.name === "failed") html = view.failedHtml(failure, nonce);
     else if (state.name === "notFound") html = view.notFoundHtml(state.looked, nonce);
@@ -109,6 +110,29 @@ function activate(context) {
     const target = jobTab && jobTab.target;
     board.panel.webview.postMessage({ type: "jobTab", repo: target ? target.repo : null, job: target ? target.job : null });
   }
+
+  // ---- the Factory tabs' own zoom ----
+
+  const zoomSetting = () => vscode.workspace.getConfiguration("softwareFactory").get("zoom");
+  const zoomFactor = () => zoom.factor(zoomSetting(), vscode.workspace.getConfiguration("window").get("zoomLevel"));
+
+  async function setZoom(value) {
+    await vscode.workspace.getConfiguration("softwareFactory").update("zoom", value, vscode.ConfigurationTarget.Global);
+    vscode.window.setStatusBarMessage(zoom.statusMessage(value), 3000);
+  }
+
+  const zoomIn = () => setZoom(zoom.stepped(zoomSetting(), zoom.STEP));
+  const zoomOut = () => setZoom(zoom.stepped(zoomSetting(), -zoom.STEP));
+  const zoomReset = () => setZoom(zoom.DEFAULT);
+
+  // A new zoom reaches the open tabs as a message: their HTML isn't replaced, so the page doesn't reload.
+  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
+    if (!e.affectsConfiguration("softwareFactory.zoom") && !e.affectsConfiguration("window.zoomLevel")) return;
+    const message = { type: "zoom", factor: zoomFactor() };
+    for (const tab of [board, jobTab]) {
+      if (tab) tab.panel.webview.postMessage(message);
+    }
+  }));
 
   async function check() {
     const answer = await server.findServer(home());
@@ -462,6 +486,12 @@ function activate(context) {
       openJob(message);
       return;
     }
+    if (message.type === "zoomKey") {  // a zoom key pressed inside the framed page, which VS Code doesn't see
+      if (message.action === "in") zoomIn();
+      else if (message.action === "out") zoomOut();
+      else if (message.action === "reset") zoomReset();
+      return;
+    }
     if (message.type === "review") {
       const asked = review.parseMessage(message);
       if (asked) {
@@ -556,6 +586,9 @@ function activate(context) {
   context.subscriptions.push(
     vscode.commands.registerCommand("softwareFactory.openBoard", openBoard),
     vscode.commands.registerCommand("softwareFactory.openInBrowser", openInBrowser),
+    vscode.commands.registerCommand("softwareFactory.zoomIn", zoomIn),
+    vscode.commands.registerCommand("softwareFactory.zoomOut", zoomOut),
+    vscode.commands.registerCommand("softwareFactory.zoomReset", zoomReset),
     vscode.window.registerWebviewPanelSerializer(VIEW_TYPE, {
       async deserializeWebviewPanel(p) {
         adoptBoard(p);

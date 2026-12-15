@@ -30,6 +30,21 @@
         "icon": "$(link-external)"
       },
       {
+        "command": "softwareFactory.zoomIn",
+        "title": "Zoom In",
+        "category": "Factory"
+      },
+      {
+        "command": "softwareFactory.zoomOut",
+        "title": "Zoom Out",
+        "category": "Factory"
+      },
+      {
+        "command": "softwareFactory.zoomReset",
+        "title": "Reset Zoom",
+        "category": "Factory"
+      },
+      {
         "command": "softwareFactory.comments.create",
         "title": "Comment",
         "category": "Factory",
@@ -125,8 +140,59 @@
           "default": "",
           "scope": "machine",
           "description": "The full path to the `factory` command. Leave empty to look on PATH and in ~/.local/bin."
+        },
+        "softwareFactory.zoom": {
+          "type": "number",
+          "default": 100,
+          "minimum": 50,
+          "maximum": 200,
+          "description": "The Factory tabs' own zoom, as a percentage. It is compensated for `window.zoomLevel`: at 100 a Factory tab looks as it does at the window's normal zoom."
         }
       }
-    }
+    },
+    "keybindings": [
+      {
+        "command": "softwareFactory.zoomIn",
+        "key": "ctrl+=",
+        "mac": "cmd+=",
+        "when": "activeWebviewPanelId =~ /^softwareFactory\\.(board|job)$/ && !terminalFocus && !sideBarFocus && !panelFocus && !auxiliaryBarFocus"
+      },
+      {
+        "command": "softwareFactory.zoomIn",
+        "key": "ctrl+shift+=",
+        "mac": "cmd+shift+=",
+        "when": "activeWebviewPanelId =~ /^softwareFactory\\.(board|job)$/ && !terminalFocus && !sideBarFocus && !panelFocus && !auxiliaryBarFocus"
+      },
+      {
+        "command": "softwareFactory.zoomIn",
+        "key": "ctrl+numpad_add",
+        "mac": "cmd+numpad_add",
+        "when": "activeWebviewPanelId =~ /^softwareFactory\\.(board|job)$/ && !terminalFocus && !sideBarFocus && !panelFocus && !auxiliaryBarFocus"
+      },
+      {
+        "command": "softwareFactory.zoomOut",
+        "key": "ctrl+-",
+        "mac": "cmd+-",
+        "when": "activeWebviewPanelId =~ /^softwareFactory\\.(board|job)$/ && !terminalFocus && !sideBarFocus && !panelFocus && !auxiliaryBarFocus"
+      },
+      {
+        "command": "softwareFactory.zoomOut",
+        "key": "ctrl+numpad_subtract",
+        "mac": "cmd+numpad_subtract",
+        "when": "activeWebviewPanelId =~ /^softwareFactory\\.(board|job)$/ && !terminalFocus && !sideBarFocus && !panelFocus && !auxiliaryBarFocus"
+      },
+      {
+        "command": "softwareFactory.zoomReset",
+        "key": "ctrl+0",
+        "mac": "cmd+0",
+        "when": "activeWebviewPanelId =~ /^softwareFactory\\.(board|job)$/ && !terminalFocus && !sideBarFocus && !panelFocus && !auxiliaryBarFocus"
+      },
+      {
+        "command": "softwareFactory.zoomReset",
+        "key": "ctrl+numpad0",
+        "mac": "cmd+numpad0",
+        "when": "activeWebviewPanelId =~ /^softwareFactory\\.(board|job)$/ && !terminalFocus && !sideBarFocus && !panelFocus && !auxiliaryBarFocus"
+      }
+    ]
   }
 }

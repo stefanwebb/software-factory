@@ -42,9 +42,9 @@ def lib(name: str) -> str:
 
 
 def node_value(expr: str, env: dict | None = None, setup: str = ""):
-    """The JSON of an (awaited) expression over the lib modules: server, cli, repos, view and review."""
+    """The JSON of an (awaited) expression over the lib modules: server, cli, repos, view, review and zoom."""
     script = (f"const server = {lib('server.js')}, cli = {lib('cli.js')}, repos = {lib('repos.js')}, "
-              f"view = {lib('view.js')}, review = {lib('review.js')};\n{setup}\n"
+              f"view = {lib('view.js')}, review = {lib('review.js')}, zoom = {lib('zoom.js')};\n{setup}\n"
               f"(async () => console.log(JSON.stringify(await ({expr}))))()"
               ".catch((e) => { console.error(e && e.stack || e); process.exit(1); });")
     return run_node(script, env)
@@ -56,7 +56,7 @@ STAND_IN = r"""
 const Module = require("module");
 const rec = { commands: {}, serializers: {}, panels: [], statusItems: [], opened: [], terminals: [], info: [],
               dialogs: 0, updates: [], documents: [], executed: [], providers: [], warnings: [], controllers: [],
-              threads: [] };
+              threads: [], statusMessages: [] };
 const settings = Object.assign({}, CONFIG.settings || {});
 function event() {
   const listeners = [];
@@ -64,6 +64,7 @@ function event() {
   on.fire = (value) => listeners.forEach((l) => l(value));
   return on;
 }
+const configChanged = event();
 const Uri = {
   file: (p) => ({ scheme: "file", fsPath: p, toString: () => "file://" + p }),
   parse: (s) => ({ value: s, toString: () => s }),
@@ -149,6 +150,7 @@ const vscode = {
     async showOpenDialog() { rec.dialogs++; return CONFIG.pick ? [Uri.file(CONFIG.pick)] : undefined; },
     showInformationMessage(message) { rec.info.push(message); return Promise.resolve(); },
     showWarningMessage(message, ...items) { rec.warnings.push({ message, items }); return Promise.resolve(CONFIG.choose); },
+    setStatusBarMessage(text, ms) { rec.statusMessages.push([text, ms]); return { dispose() {} }; },
     async showTextDocument(doc) { rec.documents.push(doc.uri.fsPath); },
   },
   workspace: {
@@ -156,9 +158,14 @@ const vscode = {
     getConfiguration(section) {
       return {
         get: (key) => settings[section + "." + key],
-        update: async (key, value, target) => { settings[section + "." + key] = value; rec.updates.push([section + "." + key, value, target]); },
+        update: async (key, value, target) => {
+          settings[section + "." + key] = value;
+          rec.updates.push([section + "." + key, value, target]);
+          configChanged.fire({ affectsConfiguration: (k) => k === section + "." + key });
+        },
       };
     },
+    onDidChangeConfiguration: configChanged,
     async openTextDocument(uri) { return { uri }; },
     registerTextDocumentContentProvider(scheme, provider) { rec.providers.push({ scheme, provider }); return { dispose() {} }; },
   },
@@ -287,15 +294,32 @@ def test_package_json_and_activation():
     assert pkg["activationEvents"] == ["onStartupFinished", "onWebviewPanel:softwareFactory.board",
                                        "onWebviewPanel:softwareFactory.job"]
     contributes = pkg["contributes"]
-    assert not {"keybindings", "viewsContainers", "views"} & set(contributes)
+    assert not {"viewsContainers", "views"} & set(contributes)
     setting = contributes["configuration"]["properties"]["softwareFactory.path"]
     assert setting["type"] == "string" and setting["default"] == "" and setting["scope"] == "machine"
+    zoom = contributes["configuration"]["properties"]["softwareFactory.zoom"]
+    assert (zoom["type"], zoom["default"], zoom["minimum"], zoom["maximum"]) == ("number", 100, 50, 200)
+    assert "window.zoomLevel" in zoom["description"]
     assert (EXT / "LICENSE").read_text() == (ROOT / "LICENSE").read_text()
+
+    # the zoom commands, in the palette, and their keys only while a Factory tab is the focused editor
+    zoom_titles = {"softwareFactory.zoomIn": "Zoom In", "softwareFactory.zoomOut": "Zoom Out",
+                   "softwareFactory.zoomReset": "Reset Zoom"}
+    assert {c["command"]: c["title"] for c in contributes["commands"] if c["command"] in zoom_titles} == zoom_titles
+    assert all(c["category"] == "Factory" for c in contributes["commands"])
+    assert not zoom_titles.keys() & {m["command"] for m in contributes["menus"]["commandPalette"]}
+    when = ("activeWebviewPanelId =~ /^softwareFactory\\.(board|job)$/ && !terminalFocus && !sideBarFocus"
+            " && !panelFocus && !auxiliaryBarFocus")
+    keys = [("zoomIn", "="), ("zoomIn", "shift+="), ("zoomIn", "numpad_add"), ("zoomOut", "-"),
+            ("zoomOut", "numpad_subtract"), ("zoomReset", "0"), ("zoomReset", "numpad0")]
+    assert contributes["keybindings"] == [
+        {"command": f"softwareFactory.{c}", "key": f"ctrl+{k}", "mac": f"cmd+{k}", "when": when} for c, k in keys]
+    assert {b["command"] for b in contributes["keybindings"]} == set(zoom_titles)
 
     commands = {c["command"] for c in contributes["commands"]}
     commands |= {m["command"] for menu in contributes["menus"].values() for m in menu}
     comment_commands = {f"softwareFactory.comments.{c}" for c in ("create", "reply", "edit", "save", "cancel", "delete")}
-    assert commands == {"softwareFactory.openBoard", "softwareFactory.openInBrowser"} | comment_commands
+    assert commands == {"softwareFactory.openBoard", "softwareFactory.openInBrowser"} | comment_commands | set(zoom_titles)
     menus = contributes["menus"]
     assert {m["command"] for m in menus["comments/commentThread/context"]} == {
         "softwareFactory.comments.create", "softwareFactory.comments.reply"}
@@ -1569,7 +1593,7 @@ FRAME_SCRIPT = r"""
 const sent = [], toFrame = [], listeners = {}, loads = [];
 let state = null;
 const frameWindow = { postMessage: (data, origin) => toFrame.push([data, origin]) };
-const frame = { contentWindow: frameWindow, addEventListener: (type, fn) => loads.push(fn) };
+const frame = { contentWindow: frameWindow, addEventListener: (type, fn) => loads.push(fn), style: {} };
 global.acquireVsCodeApi = () => ({ postMessage: (m) => sent.push(m), setState: (s) => { state = s; } });
 global.document = { getElementById: () => frame, body: { classList: { contains: () => false } }, documentElement: {} };
 global.getComputedStyle = () => ({ getPropertyValue: () => "" });
@@ -1662,3 +1686,107 @@ def test_frame_script_cuts_open_job_title():
     """)
     assert out == ["a" * 200, "b" * 200, "😀" * 200]
     assert len(out[2].encode("utf-16-le")) // 2 == 400 and "…" not in "".join(out)
+
+
+# ---- the Factory tabs' own zoom -------------------------------------------------------------------------------
+
+
+def test_zoom_level_and_factor():
+    assert node_value("[100, 105, 30, 250, 'abc', null, NaN, Infinity].map(zoom.level)") == [
+        100, 105, 50, 200, 100, 100, 100, 100]
+    assert node_value("[zoom.stepped(200, 10), zoom.stepped(50, -10), zoom.stepped('abc', 10), zoom.stepped(250, -10),"
+                      " zoom.stepped(105, 10)]") == [200, 50, 110, 190, 115]
+    assert node_value("[zoom.factor(80, 0), zoom.factor(100, 'x'), zoom.factor(undefined, undefined)]") == [0.8, 1, 1]
+    assert node_value("zoom.factor(100, 1)") == pytest.approx(1 / 1.2)
+    assert node_value("zoom.factor(100, -2)") == pytest.approx(1.44)
+    assert node_value("[zoom.statusMessage(110), zoom.statusMessage(104.6)]") == ["Factory zoom: 110%",
+                                                                                  "Factory zoom: 105%"]
+
+
+def test_zoom_commands_change_and_clamp_the_setting():
+    out = in_vscode("""
+        const before = { text: status().text, tooltip: status().tooltip, command: status().command };
+        const steps = [[100, "zoomIn"], [200, "zoomIn"], [50, "zoomOut"], ["abc", "zoomIn"], [250, "zoomOut"],
+                       [130, "zoomReset"]];
+        for (const [value, command] of steps) {
+            settings["softwareFactory.zoom"] = value;
+            await rec.commands["softwareFactory." + command]();
+        }
+        done({ before, after: { text: status().text, tooltip: status().tooltip, command: status().command },
+               updates: rec.updates, messages: rec.statusMessages });
+    """)
+    assert out["updates"] == [["softwareFactory.zoom", v, 1] for v in (110, 200, 50, 110, 190, 100)]  # 1: Global
+    assert out["messages"] == [[f"Factory zoom: {v}%", 3000] for v in (110, 200, 50, 110, 190, 100)]
+    assert out["after"] == out["before"]
+
+
+def test_zoom_change_reaches_open_tabs_without_new_html(job_server):
+    out = in_vscode(OPEN_BOARD + f"""
+        board.send({json.dumps(FIX_IT)});
+        await until(() => jobPanel() && jobPanel().webview.html.includes("<iframe"));
+        const p = jobPanel();
+        const htmls = [board.htmls.length, p.htmls.length];
+        board.posted.length = 0;
+        await vscode.workspace.getConfiguration("softwareFactory").update("zoom", 80, vscode.ConfigurationTarget.Global);
+        settings["window.zoomLevel"] = 1;
+        configChanged.fire({{ affectsConfiguration: (k) => k === "window.zoomLevel" }});
+        configChanged.fire({{ affectsConfiguration: (k) => k === "editor.fontSize" }});  // not about zoom
+        done({{ htmls, after: [board.htmls.length, p.htmls.length], board: board.posted, job: p.posted }});
+    """)
+    assert out["after"] == out["htmls"]
+    for posted in (out["board"], out["job"]):
+        assert [m["type"] for m in posted] == ["zoom", "zoom"]
+        assert posted[0]["factor"] == 0.8 and posted[1]["factor"] == pytest.approx(0.8 / 1.2)
+
+
+def test_zoom_key_message_runs_the_command(job_server):
+    out = in_vscode(OPEN_BOARD + """
+        settings["softwareFactory.zoom"] = 120;
+        board.send({ type: "zoomKey", action: "in" });
+        await until(() => rec.updates.length === 1);
+        for (const action of ["bigger", "toString", undefined]) board.send({ type: "zoomKey", action });
+        board.send({ type: "zoomKey", action: "out" });
+        await until(() => rec.updates.length === 2);
+        board.send({ type: "zoomKey", action: "reset" });
+        await until(() => rec.updates.length === 3);
+        await sleep(50);
+        done({ updates: rec.updates, messages: rec.statusMessages });
+    """)
+    assert out["updates"] == [["softwareFactory.zoom", v, 1] for v in (130, 120, 100)]
+    assert [m for m, _ in out["messages"]] == ["Factory zoom: 130%", "Factory zoom: 120%", "Factory zoom: 100%"]
+
+
+def test_new_board_starts_at_the_current_zoom(job_server):
+    out = in_vscode(OPEN_BOARD + "done({ html: board.webview.html });", config={"settings": {"softwareFactory.zoom": 80}})
+    assert "applyZoom(0.8);" in out["html"]
+    style = run_frame_script(out["html"], "console.log(JSON.stringify(frame.style))")
+    assert style == {"width": "125%", "height": "125%", "transform": "scale(0.8)", "transformOrigin": "0 0"}
+
+
+def test_frame_script_zoom():
+    board = node_value("view.boardHtml('http://localhost:8765/?embed=vscode', 'http://localhost:8765', 'n', 0.8)")
+    assert 'style="' not in board  # the CSP forbids inline style attributes: the script sets the frame's style
+    out = run_frame_script(board, """
+        const styles = [Object.assign({}, frame.style)];
+        fromExtension({ type: "zoom", factor: 1.25 });
+        styles.push(Object.assign({}, frame.style));
+        for (const factor of [0, -1, "2", 100, NaN, null]) fromExtension({ type: "zoom", factor });
+        fromFrame({ type: "zoom", factor: 2 });
+        fromOther({ type: "zoom", factor: 2 });
+        styles.push(Object.assign({}, frame.style));
+        fromFrame({ type: "zoomKey", action: "in", x: 1 });
+        fromFrame({ type: "zoomKey", action: "reset" });
+        fromFrame({ type: "zoomKey", action: "bigger" });
+        fromFrame({ type: "zoomKey", action: "out" }, "https://evil");
+        fromOther({ type: "zoomKey", action: "out" });
+        console.log(JSON.stringify({ styles, sent, toFrame: toFrame.filter(([d]) => d.type !== "theme") }));
+    """)
+    assert out["styles"][0] == {"width": "125%", "height": "125%", "transform": "scale(0.8)", "transformOrigin": "0 0"}
+    zoomed = {"width": "80%", "height": "80%", "transform": "scale(1.25)", "transformOrigin": "0 0"}
+    assert out["styles"][1] == zoomed and out["styles"][2] == zoomed
+    assert out["sent"] == [{"type": "zoomKey", "action": "in"}, {"type": "zoomKey", "action": "reset"}]
+    assert out["toFrame"] == []
+    # without a factor, the frame isn't zoomed
+    style = run_frame_script(node_value("view.boardHtml('http://localhost:8765/', 'http://localhost:8765', 'n')"),
+                             "console.log(JSON.stringify(frame.style))")
+    assert style == {"width": "100%", "height": "100%", "transform": "scale(1)", "transformOrigin": "0 0"}

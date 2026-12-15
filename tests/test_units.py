@@ -1084,6 +1084,25 @@ def test_embed_mode():
     assert out == [True, True, False, False, False, False, False]
 
 
+def test_zoom_key():
+    def key(k, ctrl=False, meta=False, alt=False, shift=False):
+        return {"key": k, "ctrlKey": ctrl, "metaKey": meta, "altKey": alt, "shiftKey": shift}
+
+    cases = [
+        (key("="), False), (key("=", ctrl=True), False), (key("+", ctrl=True, shift=True), False),
+        (key("-", ctrl=True), False), (key("0", ctrl=True), False),
+        (key("=", meta=True), True), (key("+", meta=True), True), (key("-", meta=True), True),
+        (key("0", meta=True), True),
+        (key("=", meta=True), False), (key("-", ctrl=True), True),  # the other platform's modifier
+        (key("=", ctrl=True, meta=True), False), (key("-", ctrl=True, meta=True), True),
+        (key("=", ctrl=True, alt=True), False), (key("0", meta=True, alt=True), True),
+        (key("a", ctrl=True), False), (key("1", meta=True), True),
+    ]
+    out = _run_app_js(("zoomKey",), f"{json.dumps(cases)}.map(([e, mac]) => zoomKey(e, mac))")
+    assert out == [None, "in", "in", "out", "reset", "in", "in", "out", "reset",
+                   None, None, None, None, None, None, None, None]
+
+
 def test_app_js_review_message():
     out = _run_app_js(("reviewMessage",), "[reviewMessage('r', '1-x'), reviewMessage('r', '1-x', 'a/b.py'),"
                       " reviewMessage('r', '1-x', null)]")
