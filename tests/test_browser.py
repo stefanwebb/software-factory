@@ -35,6 +35,7 @@ def test_steps_take_a_fixed_number_of_arguments():
     assert steps[3].text == "type #f it's \"quoted\" text"
     # After the first step, an argument that looks like an option is just an argument.
     assert parse(["type", "#f", "--wait=3"])[1][0].args == ["#f", "--wait=3"]
+    assert parse(["eval", "1 + 1"])[1] == [Step("eval", ["1 + 1"])]
 
 
 def test_options_come_first_and_are_checked():
@@ -57,6 +58,7 @@ def test_options_come_first_and_are_checked():
     (["hover", "#a"], "unknown step 'hover'"),
     (["goto"], "goto needs 1 argument"),
     (["dom", "type", "#f"], "type needs 2 arguments"),
+    (["dom", "eval"], "eval needs 1 argument"),
     (["press", "F5"], "doesn't know the key 'F5'"),
     (["press", "ab"], "doesn't know the key 'ab'"),
 ])
@@ -93,10 +95,12 @@ def test_a_selector_goes_into_the_page_only_as_a_json_string():
 
 
 class FakeSession:
-    """Records the protocol calls; `matches` says which selectors are on the page."""
+    """Records the protocol calls; `matches` says which selectors are on the page, `values` what expressions return
+    and `throws` the exception description of expressions that throw."""
 
-    def __init__(self, matches=(), navigate=None, box=(10, 20, 100, 40)):
+    def __init__(self, matches=(), navigate=None, box=(10, 20, 100, 40), values=None, throws=None):
         self.calls, self.matches, self.navigate, self.box = [], set(matches), navigate or {}, box
+        self.values, self.throws = values or {}, throws or {}
 
     def call(self, method, params=None, **_):
         self.calls.append((method, params or {}))
@@ -107,6 +111,11 @@ class FakeSession:
         if method != "Runtime.evaluate":
             return {}
         expression = params["expression"]
+        if expression in self.throws:
+            return {"exceptionDetails": {"exception": {"description": self.throws[expression]}}}
+        if expression in self.values:
+            value = self.values[expression]
+            return {"result": {"type": "undefined"} if value is None else {"value": value}}
         if "'!!'" in expression:
             return {"exceptionDetails": {"exception": {
                 "description": "SyntaxError: '!!' is not a valid selector.\n    at <anonymous>:1:10"}}}
@@ -199,6 +208,28 @@ def test_screenshot_dom_and_text(tmp_path):
     assert out == "<html><body>page</body></html>\nSaved\n"
     _, error = run(session, "screenshot", str(tmp_path / "missing" / "shot.png"))
     assert error.startswith("step 1 (screenshot ") and "can't write" in error and "No such file" in error
+
+
+def test_eval_prints_strings_raw_and_other_values_as_json():
+    values = {"'hi there'": "hi there", "undefined": None, "1 + 2": 3, "5 / 2": 2.5, "1 < 2": True, "1 > 2": False,
+              "[1, 'a']": [1, "a"], "({a: 1})": {"a": 1}}
+    session = FakeSession(values=values)
+    argv = [arg for expression in values for arg in ("eval", expression)]
+    out, error = run(session, *argv)
+    assert error is None
+    assert out == 'hi there\n\n3\n2.5\ntrue\nfalse\n[1, "a"]\n{"a": 1}\n'
+    # Each expression is evaluated once, as given, and nothing waits or polls.
+    assert session.calls == [("Runtime.evaluate", {"expression": e, "returnByValue": True}) for e in values]
+
+
+def test_an_eval_that_throws_fails_the_step():
+    session = FakeSession(values={"1 + 1": 2},
+                          throws={"nope": "ReferenceError: nope is not defined\n    at <anonymous>:1:1"})
+    out, error = run(session, "eval", "1 + 1", "eval", "nope", "dom")
+    assert out == "2\n"  # what earlier steps printed stays printed
+    assert error == "step 2 (eval nope) failed: ReferenceError: nope is not defined"
+    _, error = run(session, "eval", "nope")
+    assert error == "step 1 (eval nope) failed: ReferenceError: nope is not defined"
 
 
 def test_the_whole_run_has_a_deadline():
