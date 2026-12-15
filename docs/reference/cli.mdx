@@ -176,6 +176,17 @@ GitHub** and, for an approved job, **Merge PR #N…**), the running jobs, the qu
 **Start server** (`factory serve --background`, run from the machine's folder so no repository is added) and
 **Show log** (`server.log`). **Quit menu bar icon** ends only the icon; the server keeps running.
 
+The icon checks GitHub (with `gh`) for a newer commit of the factory: once when it starts and each time it connects
+to a server. It compares the head of `main` of `stefanwebb/software-factory` with the commit the icon started from
+and the commit the server reports, not with the files on disk. A commit that is ahead of `main`, has diverged from it
+or isn't on GitHub is local work, not something to update; a server that doesn't say its commit counts as behind.
+Both menus then have one of two items above **About Software Factory**: **Update to `<hash>`…** when the icon or
+the connected server is behind, otherwise **Check for updates…**. Either one checks again and says what it found:
+up to date, the running commit can't be determined, what is newer, or why the check failed. Nothing is installed
+from the menu yet: **Update to…** says to update the install the way it was made and restart the server and the
+icon. A check that fails on its own (no `gh`, offline, signed out) changes nothing in the menu and writes
+`menubar: couldn't check for updates: <reason>` to `menubar.log`.
+
 **About Software Factory**, in both menus, opens the macOS About panel: the factory's name, version and mark, the
 running commit's short hash and date, the author and a link to https://stefanwebb.me. The commit is the one the
 icon started from: a git install's (from its `direct_url.json`), or the `HEAD` of the checkout of this repository
