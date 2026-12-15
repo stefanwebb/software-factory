@@ -1198,6 +1198,16 @@ def test_the_page_can_be_installed_as_an_app(sandbox):
         assert "<link" not in offline.text and "src=" not in offline.text and "/api/ping" in offline.text
 
 
+def test_only_the_page_and_vscode_may_frame_it(sandbox):
+    app = create_app(sandbox.factory())
+    with TestClient(app, **LOCAL) as client:
+        for path in ("/", "/api/settings", "/static/app.js"):
+            r = client.get(path)
+            assert r.status_code == 200, path
+            assert r.headers["content-security-policy"] == "frame-ancestors 'self' vscode-webview: vscode-file:", path
+            assert "x-frame-options" not in r.headers, path
+
+
 def _png_pixels(data: bytes) -> tuple[int, list[bytes]]:
     """The width and the RGBA rows of a PNG as make_icons.py writes it: 8-bit RGBA, no row filters."""
     assert data.startswith(b"\x89PNG\r\n\x1a\n")
@@ -1397,3 +1407,65 @@ async def test_the_notification_command_gets_text_only_as_arguments(sandbox, tmp
     assert notify.command("T", "B", "http://x/")[:6] == ["/opt/terminal-notifier", "-title", "T", "-message", "B", "-open"]
     monkeypatch.setattr(notify.sys, "platform", "linux")
     assert notify.command("T", "B", "http://x/") is None
+
+
+# ---- `factory queue-pr`: pull requests made outside the factory, in its merge queue -------------------------
+
+
+def test_queueing_an_outside_pr_needs_the_local_token_even_while_shared(sandbox):
+    n = sandbox.add_outside_pr("hand-made", "hand.txt", "x\n")
+    sandbox.set_ci("pass", ci_pending=10_000)  # it stays in the queue, waiting for its checks
+    app = create_app(sandbox.factory())
+    path = "/api/repos/repo/outside-prs"
+    with TestClient(app, **LOCAL) as client:
+        r = client.post(path, json={"pr": n})  # from this computer, but without the token: refused
+        assert r.status_code == 403 and "factory queue-pr" in r.json()["error"]
+        r = client.post(path, json={"pr": n}, headers={machine.LOCAL_TOKEN_HEADER: "a-guess"})
+        assert r.status_code == 403
+        token = machine.local_token()
+        assert machine.local_token() == token  # made once, then read
+        assert (machine.home() / "local-token").stat().st_mode & 0o777 == 0o600
+        with_token = {machine.LOCAL_TOKEN_HEADER: token}
+        for body in ({}, {"pr": str(n)}, {"pr": True}, {"pr": 0}, [n]):
+            assert client.post(path, json=body, headers=with_token).status_code == 409, body
+        app.state.tailnet_host, app.state.tailnet_locked = None, True  # shared: no request counts as local now
+        r = client.post(path, json={"pr": n}, headers=with_token)
+        assert r.status_code == 200 and r.json()["status"] == "queued" and r.json()["kind"] == "outside"
+        assert client.get(f"{path}/{n}").json()["status"] in ("queued", "merging")
+        assert [e["pr"] for e in client.get("/api/repos/repo/state").json()["outside"]] == [n]
+        r = client.post(f"{path}/{n}/remove", json={})  # the page takes it out, as it can cancel a job
+        assert r.status_code == 200 and r.json()["status"] == "removed"
+        assert client.get(f"{path}/{n}").json()["status"] == "removed"
+        app.state.tailnet_locked = False
+
+
+def test_factory_queue_pr_waits_until_the_pr_merges_or_needs_you(sandbox, monkeypatch, capsys):
+    good = sandbox.add_outside_pr("good", "good.txt", "x\n")
+    clash = sandbox.add_outside_pr("clash", "README.md", "mine\n")
+    sandbox.advance_base("README.md", "theirs\n")
+    sandbox.set_ci("pass")
+    monkeypatch.chdir(sandbox.repo)
+    assert cli.main(["add"]) == 0
+    monkeypatch.setenv("FACTORY_QUEUE_POLL", "0.05")
+    app = create_app(sandbox.factory())
+    with TestClient(app, **LOCAL) as client:
+        def call(port, method, path, body=None, *, token=None):
+            headers = {machine.LOCAL_TOKEN_HEADER: token} if token else {}
+            r = client.request(method, path, headers=headers, json=None if method == "GET" else (body or {}))
+            return r.status_code, r.json()
+
+        monkeypatch.setattr(cli, "_call", call)
+        monkeypatch.setattr(cli, "running_server", lambda port: {"app": "software-factory"})
+        capsys.readouterr()
+        assert cli.main(["queue-pr", str(good), "--wait"]) == 0
+        out = capsys.readouterr().out
+        assert f"PR #{good} is in repo's merge queue" in out and f"Merged PR #{good}." in out
+        assert cli.main(["queue-pr", str(good)]) == 1 and "already merged" in capsys.readouterr().err
+
+        assert cli.main(["queue-pr", str(clash), "--wait"]) == 1
+        assert f"PR #{clash} needs you" in capsys.readouterr().err
+        assert cli.main(["queue-pr", str(clash), "--remove"]) == 0
+        assert f"Took PR #{clash} out" in capsys.readouterr().out
+
+    monkeypatch.setattr(cli, "running_server", lambda port: None)
+    assert cli.main(["queue-pr", str(clash)]) == 2 and "no factory server" in capsys.readouterr().err

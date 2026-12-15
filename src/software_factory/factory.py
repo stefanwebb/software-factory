@@ -27,15 +27,16 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from . import costs, deps, denials, followups, gitops, roles, verifications
+from . import costs, deps, denials, followups, gitops, reap, roles, verifications
 from .bus import Bus
-from .claude import SETTING_SOURCES, AgentError, RunOutcome, run_agent, view
+from .claude import SETTING_SOURCES, AgentError, RunOutcome, Tracking, run_agent, view
 from .config import Config, check_watch_interval
 from .github import (CHANGED_HEADING, MARKER, QUESTION_HEADING, RUN_URL, GitHub, _time, after_marker, author_login,
                      base_failures, checks_verdict,
                      describe_feedback, is_factory_comment, issue_markdown, pr_feedback, pr_feedback_markdown,
                      replied_since_question, unapproved_edits)
 from .pathrules import escalated_paths, forbidden_changes, protected_changes
+from .proc import CommandError
 from .sandbox import REDACTED, WRITERS, Launch, Sandbox, redact, redact_data
 from .store import RUNNING, TERMINAL, WAITING, Refused, Store, cancel, move, next_round, now, pause
 
@@ -50,6 +51,9 @@ MAX_WAITS = 3  # times intake may put one job on hold before the factory asks a 
 BEHIND_SHOWN = 20  # commits the main checkout lacks that intake is told about
 SYNCED_KINDS = ("initial", "changes", "feedback")  # build rounds that start by merging the latest base
 ONCE_MORE = "once more, as the base's checks pass now"  # the re-run after a hold, outside `[ci] reruns`
+# An outside pull request's statuses that the page lists and the queue file keeps: "merged" and "removed" are
+# kept in memory only, for `factory queue-pr --wait`.
+OUTSIDE_LISTED = ("queued", "merging", "needs-you")
 FAILED_LOG_LINES = 400  # of each failed check's output kept in round-N/ci-<k>-failed.log
 FILED_KEEP = 300  # seconds a filed issue stays queued while GitHub's list of queued issues doesn't show it yet
 LABEL_TIME_GRACE = 120  # seconds a just-filed issue's unknown label time is retried quietly before it blocks
@@ -123,6 +127,10 @@ class Factory:
         self.merge_holder: str | None = None  # the job whose turn it is
         self.merge_phase: str | None = None  # what the holder is doing: sync, checks, fix-conflict or fix-checks
         self.merge_held: dict[str, dict] = {}  # job id -> its hold: it waits, in the queue, for the base's checks
+        # Pull requests made outside the factory and queued to merge (`factory queue-pr`), by id ("pr-<n>"). Their
+        # ids share `merge_queue` with the jobs', so they take their turns in the same line.
+        self.outside: dict[str, dict] = {}
+        self.outside_tasks: dict[str, asyncio.Task] = {}
         self.base_checks: dict | None = None  # the base branch's checks at the last refresh; None: never read
         self._merge_changed = asyncio.Event()  # set (and replaced) whenever the queue or a job's stage changes
         self.lock = asyncio.Lock()
@@ -136,6 +144,7 @@ class Factory:
         self.package_dir = Path(__file__).resolve().parent  # the code this server runs
         self.claude_bin = os.environ.get("FACTORY_CLAUDE") or config["claude"]["binary"]
         self.sandbox = Sandbox(config)
+        self.reap_grace = reap.GRACE  # seconds what an ended run left running gets after SIGTERM
         self.gh.secrets = self.sandbox.secrets
         self.browser_status = self.sandbox.browser_status()  # for the page's banner; prompts work it out per run
 
@@ -144,11 +153,14 @@ class Factory:
     def startup(self) -> None:
         """Load jobs; anything that was mid-step when the server stopped is marked interrupted."""
         self.store.load_all()
+        interrupted = []
         for job in self.store.jobs.values():
             changed = False
             for run in job["runs"]:
                 if run.get("status") == "running":
                     run["status"], run["ended"], changed = "interrupted", now(), True
+                    if isinstance(run.get("processes"), dict):
+                        interrupted.append((job, run))
             if job.get("build_reason") and job["build_reason"].get("kind") in ("gate", "conflict"):
                 job["build_reason"], changed = {"kind": "resume"}, True  # rounds the factory no longer has
             if job["stage"] in RUNNING and not job.get("error"):
@@ -156,6 +168,37 @@ class Factory:
                 changed = True
             if changed:
                 self.store.save(job)
+        self._end_interrupted(interrupted)
+        self.outside = self._load_outside()
+        self._resume_outside()
+
+    def _end_interrupted(self, interrupted: list[tuple[dict, dict]]) -> None:
+        """End what runs the server stopped in the middle of left running, with one grace period for them all."""
+        if not interrupted:
+            return
+        label = ", ".join(f"{job['id']}/{run['id']}" for job, run in interrupted)
+        try:
+            procs = reap.list_processes()
+        except Exception as e:
+            log.warning("run %s: couldn't look for the processes it left running: %s", label, e)
+            return
+        owner: dict[int, tuple[dict, dict]] = {}
+        found: list[reap.Proc] = []
+        for job, run in interrupted:
+            tracked = run["processes"]
+            for p in reap.find(tracked.get("mark"), tracked.get("seen") or [], run["id"], procs):
+                if p.pid not in owner:
+                    owner[p.pid] = (job, run)
+                    found.append(p)
+        if not found:
+            return
+        ended = reap.end_sync(found, label, self.reap_grace)
+        secrets = self.sandbox.secrets()
+        for job, run in interrupted:
+            commands = [reap.describe(p.command, secrets) for p in ended if owner[p.pid][1] is run]
+            if commands:
+                run["ended_processes"] = commands
+                self.note(job, reap.summary(run.get("agent") or "agent", commands))
 
     def public(self, job: dict) -> dict:
         queue = self.config.labels["queue"]
@@ -176,6 +219,7 @@ class Factory:
             "config": {k: self.config[k] for k in ("concurrency", "max_rounds", "base_branch", "auto_merge")}
                       | {"labels": self.config.labels, "sandbox": self.sandbox.enabled},
             "merge_queue": list(self.merge_queue),
+            "outside": self._outside_list(),
             "base_checks": self.base_checks,
             "jobs": [self.public(j) for j in jobs],
             "issues": self.issues,
@@ -809,8 +853,9 @@ class Factory:
                              f"phone layout. `{browser} --virtual-time-budget=3000 --dump-dom <url>` prints its DOM after "
                              f"its scripts ran. To interact, `{browser} run goto <url> wait '<selector>' click "
                              "'<selector>' type '<selector>' <text> press Enter screenshot $TMPDIR/after.png dom` runs "
-                             "steps in one session (goto, wait, click, type, press, screenshot, dom, text <selector>; "
-                             "--wait=<seconds> per wait, default 10) and exits 1 naming the step that failed. A page "
+                             "steps in one session (goto, wait, click, type, press, screenshot, dom, text <selector>, "
+                             "eval <expression>; --wait=<seconds> per wait, default 10) and exits 1 naming the step "
+                             "that failed. A page "
                              "that keeps a connection open (an event stream, a websocket) never finishes loading for "
                              f"--dump-dom: use `{browser} run goto <url> wait '<selector>' dom`. It loads pages from this "
                              "machine only (your dev server), not from the internet, and each call is stopped after "
@@ -919,7 +964,7 @@ class Factory:
                             session_id=session, resume=resume, add_dirs=[self.job_dir(job)],
                             extra_args=extra_args, emit=emit,
                             procs=self.procs[job["id"]], outcome=outcome, previous_cumulative=previous,
-                            launch=launch)
+                            launch=launch, tracking=self._tracking(job, run, launch))
             output, leaked = redact_data(outcome.output or {}, self.sandbox.secrets())
             run["status"] = "ok"
             if suggests and isinstance(output, dict) and isinstance(items := output.get("follow_ups") or [], list):
@@ -932,6 +977,9 @@ class Factory:
             run["status"], run["error"], leaked = "error", error, leaked or error != str(e)
             raise
         finally:
+            if outcome.ended:
+                run["ended_processes"] = outcome.ended
+                self.note(job, reap.summary(role, outcome.ended))
             run.update(ended=now(), usage=outcome.usage, cumulative=outcome.cumulative,
                        cost_usd=outcome.cost_usd, turns=outcome.turns,
                        denials=[denials.record(d.get("tool_name"), d.get("tool_input"), spec.permission_mode,
@@ -943,6 +991,20 @@ class Factory:
                 self._token_leak(job, run)
             await self._update_pr(job)
         return output
+
+    def _tracking(self, job: dict, run: dict, launch: Launch | None) -> Tracking | None:
+        """How the run's processes are found when it ends (reap.py); None where the sandbox ends them itself.
+        The mark and the sampled tree are kept on the run, so a startup after a crash can end them too."""
+        if not reap.sweeps(launch is not None, self.sandbox.pid_namespace):
+            return None
+        tracked = run["processes"] = {"mark": reap.new_mark(), "seen": []}
+        self.save(job)
+
+        def on_sample(new: list[dict]) -> None:
+            tracked["seen"] += new
+            self.save(job)
+
+        return Tracking(tracked["mark"], run["id"], self.sandbox.secrets, on_sample, self.reap_grace)
 
     async def _existing_issues(self, job: dict, run: dict) -> list[dict] | None:
         """The issues that count as existing work, read afresh for each run; None when GitHub can't be read."""
@@ -1488,7 +1550,7 @@ class Factory:
         """Whose turn is next: the earliest arrival that isn't held for the base's checks and that no unmerged
         prerequisite holds back."""
         return next((j for j in self.merge_queue if j not in self.merge_held
-                     and self._merge_blocker(self.store.jobs[j]) is None), None)
+                     and (j in self.outside or self._merge_blocker(self.store.jobs[j]) is None)), None)
 
     async def _merge(self, job: dict) -> None:
         """The merge step. Jobs merge one at a time, so each is checked against the base as the last one left it.
@@ -2031,6 +2093,338 @@ class Factory:
         await gitops.remove_worktree(self.paths.repo, Path(job["worktree"]), job["branch"])
         shutil.rmtree(self.job_dir(job) / "tmp", ignore_errors=True)
 
+    # ---- pull requests made outside the factory, in its merge queue ----------------
+
+    def _outside_path(self) -> Path:
+        """In the jobs folder (gitignored runtime state), or a replay's own folder, so a replay never sees it."""
+        return self.store.root / "outside-prs.json"
+
+    def _load_outside(self) -> dict[str, dict]:
+        """The saved outside pull requests; empty when none are saved, or with a notice when the file is damaged."""
+        path = self._outside_path()
+        try:
+            saved = json.loads(path.read_text())
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError):
+            saved = None
+        if not isinstance(saved, list) or not all(isinstance(e, dict) and isinstance(e.get("pr"), int) for e in saved):
+            self.notice(f"Couldn't read the queued outside pull requests in {path}; none are queued.")
+            return {}
+        return {e["id"]: e for e in saved}
+
+    def _save_outside(self) -> None:
+        """Write the outside pull requests still in the queue or waiting for a person, atomically."""
+        kept = [e for e in self.outside.values() if e["status"] in OUTSIDE_LISTED]
+        path = self._outside_path()
+        if not kept:
+            path.unlink(missing_ok=True)
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+        tmp.write_text(json.dumps(sorted(kept, key=lambda e: e["added"]), indent=2) + "\n")
+        os.replace(tmp, path)
+
+    def public_outside(self, entry: dict) -> dict:
+        holder = entry["id"] == self.merge_holder
+        return {**entry, "kind": "outside", "merge_position": self._merge_position(entry["id"]),
+                "merge_phase": self.merge_phase if holder else None}
+
+    def _outside_list(self) -> list[dict]:
+        listed = [e for e in self.outside.values() if e["status"] in OUTSIDE_LISTED]
+        return [self.public_outside(e) for e in sorted(listed, key=lambda e: e["added"])]
+
+    def _outside_changed(self) -> None:
+        """Save the outside pull requests and send the page a new state: every merge position may have changed."""
+        self._save_outside()
+        self.bus.publish({"type": "state", "state": self.snapshot()})
+
+    def _outside_note(self, entry: dict, text: str) -> None:
+        entry.setdefault("activity", []).append({"at": now(), "text": text})
+        del entry["activity"][:-50]
+        log.info("PR #%s (outside the factory): %s", entry["pr"], text)
+
+    def _outside_refusal(self, pr: dict) -> str | None:
+        """Why a pull request can't be merged by the queue, as words after "PR #<n> "; None when it can."""
+        if pr["state"] == "MERGED":
+            return "is already merged"
+        if pr["state"] != "OPEN":
+            return "is closed"
+        if pr.get("isDraft"):
+            return "is a draft: mark it ready for review first"
+        if pr.get("isCrossRepository"):
+            return "comes from a fork: the merge queue only merges branches in this repository"
+        if pr["baseRefName"] != self.config.base:
+            return (f"targets {pr['baseRefName']}, not {self.config.base}, the branch this repository's merge "
+                    "queue merges into")
+        return None
+
+    def _outside_entry(self, number: int) -> dict:
+        entry = self.outside.get(f"pr-{number}")
+        if entry is None or entry["status"] == "removed":
+            raise Refused(f"PR #{number} isn't in the merge queue")
+        return entry
+
+    async def queue_outside(self, number: int, *, by: str | None = None) -> dict:
+        """Put a pull request made outside the factory at the end of the merge queue. On its turn the factory
+        brings the branch up to date with the base, waits for its checks and merges it; a conflict or a failing
+        check takes it out of the queue for a person, with no merger agent, and the queue goes on."""
+        if self._stopping:
+            raise Refused("the server is stopping")
+        oid = f"pr-{number}"
+        entry = self.outside.get(oid)
+        if entry and entry["status"] in ("queued", "merging"):
+            raise Refused(f"PR #{number} is already in the merge queue")
+        job = next((j for j in self.store.jobs.values() if j.get("pr") == number), None)
+        if job:
+            raise Refused(f"PR #{number} is job {job['id']}'s: merge it from its job instead")
+        pr = await self.gh.outside_pr(number)
+        refusal = self._outside_refusal(pr)
+        if refusal:
+            raise Refused(f"PR #{number} {refusal}")
+        if oid in self.outside_tasks:
+            raise Refused(f"PR #{number} is still finishing its turn; try again in a moment")
+        entry = {"id": oid, "pr": number, "url": pr["url"], "title": pr["title"], "branch": pr["headRefName"],
+                 "author": author_login(pr), "added": now(), "added_by": by, "status": "queued", "problem": None,
+                 "activity": []}
+        self.outside[oid] = entry
+        self._outside_note(entry, "queued to merge" + (f" by @{by}" if by else ""))
+        self._start_outside(entry)
+        return self.public_outside(entry)
+
+    async def retry_outside(self, number: int, *, by: str | None = None) -> dict:
+        """Put an outside pull request that needed a person back at the end of the merge queue."""
+        entry = self._outside_entry(number)
+        if entry["status"] != "needs-you":
+            raise Refused(f"PR #{number} is already in the merge queue")
+        entry["problem"] = None
+        self._outside_note(entry, "back in the queue" + (f", by @{by}" if by else ""))
+        self._start_outside(entry)
+        return self.public_outside(entry)
+
+    async def remove_outside(self, number: int, *, by: str | None = None) -> dict:
+        """Take an outside pull request out of the merge queue, or off the page; a turn under way stops."""
+        entry = self._outside_entry(number)
+        if entry["status"] == "merged":
+            raise Refused(f"PR #{number} is already merged")
+        entry["status"] = "removed"
+        self._outside_note(entry, "taken out of the merge queue" + (f" by @{by}" if by else ""))
+        task = self.outside_tasks.get(entry["id"])
+        if task:
+            task.cancel()
+            await asyncio.wait([task])
+        if entry["id"] in self.merge_queue:  # a task cancelled before it ever ran left its place behind
+            self.merge_queue.remove(entry["id"])
+            self._merge_wake()
+        self._outside_changed()
+        return self.public_outside(entry)
+
+    def outside_status(self, number: int) -> dict:
+        entry = self.outside.get(f"pr-{number}")
+        if entry is None:
+            raise Refused(f"PR #{number} isn't in the merge queue")
+        return self.public_outside(entry)
+
+    def _start_outside(self, entry: dict) -> None:
+        if entry["id"] in self.outside_tasks:  # its last turn is still ending: it would leave the queue with it
+            raise Refused(f"PR #{entry['pr']} is still finishing its turn; try again in a moment")
+        entry["status"] = "queued"
+        if entry["id"] not in self.merge_queue:  # its place in line is taken now, not when its task first runs
+            self.merge_queue.append(entry["id"])
+        task = asyncio.create_task(self._outside_drive(entry), name=f"outside-{entry['id']}")
+        self.outside_tasks[entry["id"]] = task
+        task.add_done_callback(lambda t, oid=entry["id"]: self.outside_tasks.pop(oid, None))
+        self._outside_changed()
+
+    def _resume_outside(self) -> None:
+        """At startup: put the outside pull requests that were in the queue back in it, in the order they came."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        for entry in sorted(self.outside.values(), key=lambda e: e["added"]):
+            if entry["status"] in ("queued", "merging"):
+                self._outside_note(entry, "back in the queue after the server restarted")
+                self._start_outside(entry)
+
+    async def _outside_drive(self, entry: dict) -> None:
+        oid = entry["id"]
+        if oid not in self.merge_queue:
+            self.merge_queue.append(oid)
+        self._merge_wake()
+        try:
+            while True:
+                changed = self._merge_changed
+                if self.merge_holder is None and self._merge_next() == oid:
+                    break
+                await changed.wait()
+            self.merge_holder, self.merge_phase = oid, "sync"
+            entry["status"] = "merging"
+            self._outside_changed()
+            try:
+                problem = await self._outside_turn(entry)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001 - whatever went wrong, the queue goes on without this PR
+                problem = f"the factory couldn't merge it: {redact(str(e) or type(e).__name__, self.sandbox.secrets())}"
+            if problem:
+                await self._outside_stuck(entry, problem)
+        finally:
+            if self.merge_holder == oid:
+                self.merge_holder = self.merge_phase = None
+            if oid in self.merge_queue:
+                self.merge_queue.remove(oid)
+            self._merge_wake()
+            self._outside_changed()
+
+    def _outside_phase(self, phase: str) -> None:
+        if self.merge_phase != phase:
+            self.merge_phase = phase
+            self.bus.publish({"type": "state", "state": self.snapshot()})
+
+    async def _outside_turn(self, entry: dict) -> str | None:
+        """The outside pull request's turn: bring its branch up to date with the base, wait for its checks, and
+        merge. Returns what a person has to deal with, or None once it merged."""
+        n, base, repo = entry["pr"], self.config.base, self.paths.repo
+        moved = 0
+        reruns: dict[str, int] = {}
+        while True:
+            self._outside_phase("sync")
+            pr = await self.gh.outside_pr(n)
+            if pr["state"] == "MERGED":
+                await self._outside_merged(entry, f"PR #{n} was already merged")
+                return None
+            refusal = self._outside_refusal(pr)
+            if refusal:
+                return f"PR #{n} {refusal}"
+            entry["branch"] = branch = pr["headRefName"]
+            synced = await self._outside_sync(entry, branch, base)
+            if isinstance(synced, str):
+                return synced
+            head, synced_base, pushed = synced
+            if head is None:  # the branch changed while it was being brought up to date: start over
+                moved += 1
+                if moved >= MERGE_ATTEMPTS:
+                    return f"PR #{n}'s branch kept changing while the factory brought {base} into it"
+                continue
+            if self.config.ci["required"]:
+                self._outside_phase("checks")
+                checks = await self._outside_checks(entry, head, pushed, reruns)
+            else:
+                checks = {"verdict": "PASS", "failed": []}
+            verdict = checks["verdict"]
+            if verdict == "PASS":
+                current = await gitops.fetch_base(repo, base)
+                if current == synced_base:
+                    await self.gh.merge_pr(n, self.config["merge_method"], head)
+                    await self._outside_merged(entry, f"merged PR #{n}")
+                    return None
+                moved += 1
+                if moved >= MERGE_ATTEMPTS:
+                    return (f"{base} kept moving while PR #{n}'s checks ran ({MERGE_ATTEMPTS} times), so the "
+                            "factory didn't merge it")
+                self._outside_note(entry, f"{base} moved while the checks ran; bringing it in again")
+                continue
+            if verdict == "NONE":
+                return (f"PR #{n} has no checks: none was reported for {head[:7]} within "
+                        f"{self.config.ci['none_after']:g}s")
+            if verdict == "TIMEOUT":
+                return f"PR #{n}'s checks hadn't finished on {head[:7]} after {self.config.ci['timeout']:g}s"
+            return f"PR #{n}'s checks failed on {head[:7]}: {', '.join(checks['failed'])}"
+
+    async def _outside_sync(self, entry: dict, branch: str, base: str) -> tuple[str | None, str, bool] | str:
+        """Bring the base into the branch on origin, when it isn't already in it. Returns (head, base commit,
+        whether a new head was pushed), with head None when the branch moved under the push; or the conflict,
+        in words."""
+        repo = self.paths.repo
+        await gitops.git(repo, "fetch", "origin", base, f"+refs/heads/{branch}:refs/remotes/origin/{branch}")
+        tip = await gitops.rev_parse(repo, f"refs/remotes/origin/{branch}")
+        synced_base = await gitops.rev_parse(repo, f"origin/{base}")
+        if await gitops.is_ancestor(repo, synced_base, tip):
+            return tip, synced_base, False
+        worktree = self.paths.worktrees / f"outside-{entry['id']}"
+        await gitops.add_detached_worktree(repo, worktree, tip)
+        try:
+            conflict = await gitops.sync_with_base(worktree, base)
+            if conflict and not conflict.paths:  # the merge failed for another reason: say git's own words
+                said = redact(conflict.output.strip(), self.sandbox.secrets())[-500:] or "no output"
+                return f"the factory couldn't merge {base} into PR #{entry['pr']}'s branch: {said}"
+            if conflict:
+                shown = ", ".join(conflict.paths[:10]) + (", …" if len(conflict.paths) > 10 else "")
+                return f"PR #{entry['pr']}'s branch conflicts with {base} in {shown}"
+            synced_base = await gitops.rev_parse(worktree, f"origin/{base}")
+            head = await gitops.head(worktree)
+            try:
+                await gitops.git(worktree, "push", "origin", f"HEAD:refs/heads/{branch}")
+            except CommandError:
+                self._outside_note(entry, f"couldn't push {base} into {branch}: the branch changed; trying again")
+                return None, synced_base, False
+            self._outside_note(entry, f"brought {base} ({synced_base[:7]}) into {branch}")
+            return head, synced_base, True
+        finally:
+            await gitops.remove_detached_worktree(repo, worktree)
+
+    async def _outside_checks(self, entry: dict, head: str, new: bool, reruns: dict[str, int]) -> dict:
+        """Wait for the outside pull request's checks on `head`, as `_ci` waits for a job's, re-running failed
+        Actions jobs within `[ci] reruns`. Returns {verdict, failed}."""
+        cfg, n = self.config.ci, entry["pr"]
+        started, seen, stale = time.monotonic(), set(), set()
+        settle = cfg["settle"] if new and not cfg["wait_for"] else 0
+        checks: list[dict] = []
+        verdict = "TIMEOUT"
+        while True:
+            data = await self.gh.pr_checks(n)
+            waited = time.monotonic() - started
+            if data["head"] == head:
+                checks = data["checks"]
+                seen |= {c["name"] for c in checks}
+                fresh = [{**c, "state": "pending"} if c["state"] == "fail" and (c["name"], c.get("url")) in stale
+                         else c for c in checks]
+                state = checks_verdict(fresh)
+                missing = [x for x in cfg["wait_for"] if x not in seen]
+                if state == "FAIL" and (slot := self._rerun_slot(reruns, head)):
+                    failed = [c for c in fresh if c["state"] == "fail"]
+                    said, _, pairs = await self._rerun_failed(failed, slot)
+                    self._outside_note(entry, f"checks FAIL on {head[:7]}: "
+                                              f"{', '.join(c['name'] for c in failed)}; {said}")
+                    if pairs:
+                        reruns[head] = reruns.get(head, 0) + 1
+                        stale, started = set(pairs), time.monotonic()
+                        await asyncio.sleep(cfg["poll"])
+                        continue
+                if (state == "FAIL" or (state == "PASS" and not missing and waited >= settle)
+                        or (state == "NONE" and waited >= cfg["none_after"])):
+                    verdict = state
+                    break
+            if waited >= cfg["timeout"]:
+                break
+            await asyncio.sleep(cfg["poll"])
+        failed = [c["name"] for c in checks if c["state"] == "fail"]
+        self._outside_note(entry, f"checks {verdict} on {head[:7]}" + (f": {', '.join(failed)}" if failed else ""))
+        return {"verdict": verdict, "failed": failed}
+
+    async def _outside_merged(self, entry: dict, why: str) -> None:
+        entry["status"], entry["problem"] = "merged", None
+        self._outside_note(entry, why)
+        self.notice(f"Merged PR #{entry['pr']} (queued from outside the factory)", "info")
+        self._outside_changed()
+        await self.sync_checkout()
+
+    async def _outside_stuck(self, entry: dict, problem: str) -> None:
+        """Take the outside pull request out of the queue for a person, and say why on the PR."""
+        try:
+            await self.gh.comment_pr(entry["pr"], (
+                f"### Factory: not merged\n\n{problem}.\n\nThis pull request was made outside the factory and queued "
+                "with `factory queue-pr`, so no agent fixes it. The factory took it out of its merge queue. Fix the "
+                f"branch, then run `factory queue-pr {entry['pr']}` or press Try again on its card to queue it again."))
+        except Exception as e:  # noqa: BLE001 - the page and the CLI still say what happened
+            self.notice(f"couldn't comment on PR #{entry['pr']}: {e}")
+        # No await from here to the end of the turn, so nothing can queue it again while its turn still holds its place.
+        entry["status"], entry["problem"] = "needs-you", problem
+        self._outside_note(entry, f"out of the queue: {problem}")
+        self.notice(f"PR #{entry['pr']} (queued from outside the factory) needs you: {problem}")
+        self._outside_changed()
+
     # ---- human actions ------------------------------------------------------------
 
     def _idle(self, job_id: str, *stages: str) -> dict:
@@ -2299,7 +2693,7 @@ class Factory:
             with contextlib.suppress(asyncio.CancelledError):
                 await self.watcher
             self.watcher = None
-        tasks = list(self.tasks.values())
+        tasks = list(self.tasks.values()) + list(self.outside_tasks.values())
         for task in tasks:
             task.cancel()
         if tasks:

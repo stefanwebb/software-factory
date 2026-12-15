@@ -6,9 +6,10 @@ import asyncio
 import fcntl
 import json
 import os
+import signal
 import subprocess
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from software_factory import config as config_mod
+from software_factory import reap
 from software_factory.factory import Factory
 from software_factory.github import GitHub
 
@@ -242,6 +244,31 @@ class Sandbox:
         sh(clone, "git", "push", "-q", "origin", "HEAD:main")
         return sh(clone, "git", "rev-parse", "HEAD").strip()
 
+    def add_outside_pr(self, branch: str, path: str, text: str, *, base: str = "main", **fields) -> int:
+        """A pull request made outside the factory: `branch`, cut from origin's `base` in a second clone with
+        `path` committed on it, pushed, and opened against `base`. `fields` override the PR's (isDraft, state,
+        cross_repository). Returns its number."""
+        clone = self.repo.parent / "elsewhere"
+        if not clone.exists():
+            sh(self.repo.parent, "git", "clone", "-q", str(self.origin), str(clone))
+            identify(clone)
+        sh(clone, "git", "fetch", "-q", "origin")
+        sh(clone, "git", "checkout", "-q", "-B", branch, f"origin/{base}")
+        (clone / path).parent.mkdir(parents=True, exist_ok=True)
+        (clone / path).write_text(text)
+        sh(clone, "git", "add", path)
+        sh(clone, "git", "commit", "-q", "-m", f"{branch}: {path}")
+        sh(clone, "git", "push", "-q", "-f", "origin", f"HEAD:refs/heads/{branch}")
+        with self.change_gh() as state:
+            number = state.get("next_pr", 100)
+            state["next_pr"] = number + 1
+            state["prs"][str(number)] = {
+                "number": number, "url": f"https://github.com/acme/demo/pull/{number}", "state": "OPEN",
+                "isDraft": False, "head": branch, "base": base, "title": f"Hand-made {branch}", "body": "",
+                "createdAt": self._stamp(state), "comments": [], "reviews": [], "review_comments": [],
+                "author": "someone", **fields}
+        return number
+
     def factory(self, **overrides) -> Factory:
         cfg = config_mod.load(self.repo)
         for k, v in overrides.items():
@@ -249,6 +276,8 @@ class Sandbox:
         f = Factory(cfg, GitHub(self.repo, str(FAKE_BIN / "gh")))
         f.claude_bin = str(FAKE_BIN / "claude")
         f.sandbox.binary = str(FAKE_BIN / "srt")
+        f.sandbox.pid_namespace = False  # the fake srt has no PID namespace: the factory ends what runs leave
+        f.reap_grace = 0.5
         f.startup()
         return f
 
@@ -344,8 +373,19 @@ def build_sandbox(tmp_path: Path, setenv) -> Sandbox:
 
 
 @pytest.fixture
-def sandbox(tmp_path: Path, monkeypatch) -> Sandbox:
-    return build_sandbox(tmp_path, monkeypatch.setenv)
+def sandbox(tmp_path: Path, monkeypatch) -> Iterator[Sandbox]:
+    box = build_sandbox(tmp_path, monkeypatch.setenv)
+    yield box
+    kill_left(box.claude_dir)
+
+
+def kill_left(claude_dir: Path) -> None:
+    """Kill what the fake claude's `_leave` started and the factory didn't end (each writes left-<name>.pid)."""
+    for pid_file in claude_dir.glob("left-*.pid"):
+        with suppress(ValueError, OSError):
+            pid = int(pid_file.read_text())
+            if str(pid_file) in reap.command(pid):  # still that process, not a reused pid
+                os.kill(pid, signal.SIGKILL)
 
 
 async def settle(factory: Factory, timeout: float = 60) -> None:

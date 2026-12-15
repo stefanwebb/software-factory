@@ -86,14 +86,17 @@ git add pyproject.toml src/software_factory/__init__.py uv.lock CHANGELOG.md
 git commit -m "Release vX.(Y+1).0: <one-line summary>"
 git push -u origin release-vX.(Y+1).0
 gh pr create --base main --title "Release vX.(Y+1).0" --body-file "$TMPDIR/release-notes.md"
-gh pr checks <pr> --watch
-gh pr merge <pr> --squash --delete-branch
+factory queue-pr <pr> --wait
 ```
 
-If `main` moved while the checks ran, the merge is refused because the branch is behind:
-`gh pr update-branch <pr>`, wait for the checks again, then merge. If a check fails, find out why before doing
-anything else. Re-run it (`gh run rerun <run> --failed`) only when the failure clearly has nothing to do with the
-release, and say so in your report.
+`factory queue-pr` (`uv run factory queue-pr` in a checkout without the `factory` command) puts the PR in the
+factory's merge queue, so it merges in turn with the factory's own PRs instead of racing them for an up-to-date
+`main`: the factory brings `main` in, waits for the checks and merges. It exits 0 once merged. Exit 1 means the
+PR needs you, with the reason: find out why before doing anything else. Re-run a failed check
+(`gh run rerun <run> --failed`) only when the failure clearly has nothing to do with the release, say so in your
+report, then queue it again. Exit 2 means no factory server is running: then wait for the checks
+(`gh pr checks <pr> --watch`) and merge with `gh pr merge <pr> --squash`, after `gh pr update-branch <pr>` and
+another wait if `main` moved meanwhile. Delete the branch afterwards (`git push origin --delete release-vX.(Y+1).0`).
 
 ### 6. Tag the merge commit
 

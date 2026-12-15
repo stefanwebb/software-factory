@@ -12,6 +12,7 @@
 | Path rules | `pathrules.py` | protected and forbidden paths, checked before every push; escalate paths, checked at approve |
 | Checks | the pull request's checks on GitHub | the repo's lint and tests, as Actions workflows or commit statuses; the merge step waits for them |
 | Sandbox | `sandbox.py` | per-run `srt` profiles for agents; clean environment |
+| Leftovers | `reap.py` | ends the processes a run left running, when it ends or at the next startup |
 | State | `factory/jobs/<job>/` in the target repo | `job.json`, every step's Markdown file, every run's raw log |
 | UI | `static/` | board, live console per run, files, usage, human actions; installable as an app; notifications |
 | Editor | `vscode/` | the VS Code extension: the board in an editor tab, and a button that starts the server |
@@ -177,6 +178,30 @@ macOS with srt 0.0.83: binding a port, loading a page from the agent's own
 dev server, and screenshots. Driving Blender through an MCP server or Unity
 through its CLI rests on the same two settings and has not been tested.
 
+**A run's leftover processes end with it.** An agent may start a dev server in the background
+and forget it, and since `claude` runs in its own session, ending `claude` doesn't reach a server
+that called `setsid`. So `reap.py` ends what a run left running, every time the run ends: it
+finishes, fails, is cancelled, is paused after its step or is stopped with the server. Each run
+gets a random `FACTORY_RUN_MARK` in its environment. While the run goes, its process tree
+(`claude` and its descendants) is sampled about once a second, and the pid and start time of
+each member is kept on the run (`run["processes"]`) with the mark. When the run ends, a process
+counts as the run's when its environment holds exactly that mark, or its pid and start time
+match a sample, or it is in the process group or session of, or descends from, such a process.
+A working directory in the worktree, a listening port or a command name is never proof, so a
+server the operator started in the worktree is left alone. Pid 1, the factory itself, its
+group and session, and other users' processes are never matched. Each process gets SIGTERM,
+then SIGKILL after 5 seconds if it's still running, each signal by pid and only after its start
+time is read again, so a reused pid is skipped. What was ended shows on the run
+(`ended_processes`: each command's first five words, redacted) and in the job's activity. An
+environment is only asked whether it holds the mark: none of its text is logged or stored.
+Process tables come from `/proc` on Linux and from libproc and `sysctl(KERN_PROCARGS2)` on macOS,
+not `ps`, which is setuid there and refused by some sandboxes. macOS lets the factory read only its
+own user's environments, and a process an Apple binary starts and detaches within one sample, with
+an environment that can't be read, can be missed. On Linux, srt runs bwrap with `--unshare-pid
+--die-with-parent`: when a sandboxed run exits, the kernel kills everything left in its PID
+namespace (SIGKILL, with no SIGTERM first), so sandboxed runs there are neither sampled nor swept
+(`Sandbox.pid_namespace`). Unsandboxed runs on Linux and all runs on macOS are.
+
 **MCP servers are opt-in per role.** An agent's `--agents` definition lists
 its tools, and Claude Code drops every tool not in that list, MCP tools
 included. So `[mcp.tools]` adds the named tools (`mcp__<server>` for all of
@@ -319,6 +344,20 @@ wait: the job gets `merge_unordered` and merges without its prerequisites
 holding it back. A feedback round clears both fields. Issues that depend on
 each other in a cycle hold nothing back.
 
+**Pull requests made outside the factory can join the merge queue.** With a
+branch rule that requires PRs to be up to date, a PR merged by hand races the
+factory: every factory merge puts it behind again, and each update costs a run
+of the checks. `factory queue-pr <n>` puts it in the same queue (`pr-<n>` in
+`merge_queue`), so it takes its turn: the base merged into its branch when it
+is behind, its checks waited for, then the merge. It is no job: no stages, no
+slot, no rounds. No merger agent fixes it, since nobody asked the factory to
+change that branch. A conflict or a failing check gives it back to its author
+(Waiting on you, and a comment on the PR) and the queue goes on. Adding one
+merges code no agent reviewed, so only a program run by this computer's user
+may: the request carries a token from a file only that user can read, which the
+agents' sandbox can't, and which works while the page is shared on the tailnet,
+when the server can't tell a local request by its address.
+
 **A merger agent gets approved PRs over the line.** When the branch conflicts
 with the base at the merge step, or the PR's checks fail, the orchestrator
 starts the `merger` role (`[models] merger`) in the job's worktree, with the
@@ -423,7 +462,10 @@ can't express. The forced `decision.md` lists the matching files under
 branch is pushed and only the merge waits for a person.
 
 **Restarts and failures.** Jobs in a running stage when the server stops are
-marked interrupted. A step that fails (agent error, budget cap, git refusal)
+marked interrupted. If the server died without ending what a run left running,
+startup ends it: for each run it marks interrupted, it finds the processes by
+the mark and samples kept on the run, as at a run's end, and ends them all with
+one grace period (older runs, with nothing kept, are left alone). A step that fails (agent error, budget cap, git refusal)
 leaves the job in its stage with `error` set, and **Resume** reruns that
 step. Review resumes only the reviewers whose file is missing. Cancel kills
 the job's process group and parks it as `cancelled`, remembering where to

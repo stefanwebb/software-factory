@@ -8,6 +8,8 @@ import signal
 from dataclasses import dataclass
 from pathlib import Path
 
+GRACE = 5.0  # seconds a process gets after SIGTERM before SIGKILL
+
 
 class CommandError(Exception):
     def __init__(self, cmd: list[str], code: int, output: str):
@@ -41,7 +43,7 @@ async def run(cmd: list[str], cwd: Path, *, input: str | None = None, check: boo
     return res
 
 
-async def terminate(proc: asyncio.subprocess.Process, grace: float = 5.0) -> None:
+async def terminate(proc: asyncio.subprocess.Process, grace: float = GRACE) -> None:
     """Stop a process and its children (each child runs in its own session)."""
     if proc.returncode is not None:
         return

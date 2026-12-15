@@ -2,6 +2,8 @@
 """A stand-in for the `gh` commands the factory uses, backed by $FAKE_GH_STATE (JSON).
 
 `pr merge` also fast-forwards the base branch on `origin` to the PR's pushed head.
+`pr view --json <fields>` gives a PR's `headRefName`, `baseRefName`, `headRefOid` (its branch on `origin`), `isCrossRepository`
+(the PR's `cross_repository`, default false) and `author` (its `author`, default the state's `login`) too.
 `issue list --state all` without `--label` lists every issue as {number, title, state, stateReason, updatedAt}:
 `stateReason` is the issue's `state_reason` (default null, or COMPLETED when closed) and `updatedAt` its
 `updated_at` (default 2026-01-01T00:00:00Z). With `issue_list_fails` set in the state, that call alone fails.
@@ -378,7 +380,12 @@ elif group == "pr":
             save()
             out({"headRefOid": head, "statusCheckRollup": rollup})
         elif cmd == "view":
-            out({k: pr[k] for k in ("number", "url", "state", "isDraft", "body", "createdAt")})
+            fields = {**{k: pr[k] for k in ("number", "url", "state", "isDraft", "body", "createdAt", "title")},
+                      "headRefName": pr["head"], "baseRefName": pr["base"],
+                      "headRefOid": origin_git("rev-parse", f"refs/heads/{pr['head']}"),
+                      "isCrossRepository": pr.get("cross_repository", False),
+                      "author": {"login": pr.get("author", state["login"])}}
+            out({k: fields[k] for k in opt("--json").split(",")})
         elif cmd == "edit":
             pr["body"] = body()
             pr["edits"] = pr.get("edits", 0) + 1
