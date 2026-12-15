@@ -17,6 +17,28 @@
   "main": "./extension.js",
   "activationEvents": ["onStartupFinished", "onWebviewPanel:softwareFactory.board", "onWebviewPanel:softwareFactory.job"],
   "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        { "id": "softwareFactory", "title": "Software Factory", "icon": "media/factory.svg" }
+      ]
+    },
+    "views": {
+      "softwareFactory": [
+        { "id": "softwareFactory.factory", "name": "Factory" }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "softwareFactory.factory",
+        "when": "softwareFactory.serverRunning",
+        "contents": "The factory server is running.\n[Open Board](command:softwareFactory.openBoard)\n[Open Board in Browser](command:softwareFactory.openInBrowser)"
+      },
+      {
+        "view": "softwareFactory.factory",
+        "when": "!softwareFactory.serverRunning",
+        "contents": "The factory server isn't running.\n[Start server](command:softwareFactory.startServer)\n[Open Board](command:softwareFactory.openBoard)\n[Open Board in Browser](command:softwareFactory.openInBrowser)"
+      }
+    ],
     "commands": [
       {
         "command": "softwareFactory.openBoard",
@@ -28,6 +50,11 @@
         "title": "Open Board in Browser",
         "category": "Factory",
         "icon": "$(link-external)"
+      },
+      {
+        "command": "softwareFactory.startServer",
+        "title": "Start Server",
+        "category": "Factory"
       },
       {
         "command": "softwareFactory.comments.create",

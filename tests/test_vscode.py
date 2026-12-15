@@ -16,6 +16,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -56,7 +57,7 @@ STAND_IN = r"""
 const Module = require("module");
 const rec = { commands: {}, serializers: {}, panels: [], statusItems: [], opened: [], terminals: [], info: [],
               dialogs: 0, updates: [], documents: [], executed: [], providers: [], warnings: [], controllers: [],
-              threads: [] };
+              threads: [], treeViews: [], contexts: [] };
 const settings = Object.assign({}, CONFIG.settings || {});
 function event() {
   const listeners = [];
@@ -130,6 +131,7 @@ const vscode = {
     registerCommand(id, fn) { rec.commands[id] = fn; return { dispose() {} }; },
     executeCommand(id, ...args) {
       if (id === "vscode.changes" || id === "vscode.diff") { rec.executed.push([id, ...args]); return Promise.resolve(); }
+      if (id === "setContext") { rec.contexts.push([id, ...args]); return Promise.resolve(); }
       return rec.commands[id](...args);
     },
     async getCommands() {
@@ -144,6 +146,11 @@ const vscode = {
       return item;
     },
     createWebviewPanel,
+    createTreeView(id, options) {
+      const view = { id, options, visible: false, onDidChangeVisibility: event(), dispose() {} };
+      rec.treeViews.push(view);
+      return view;
+    },
     registerWebviewPanelSerializer(viewType, serializer) { rec.serializers[viewType] = serializer; return { dispose() {} }; },
     createTerminal(options) { const t = { options, shown: false, show() { t.shown = true; } }; rec.terminals.push(t); return t; },
     async showOpenDialog() { rec.dialogs++; return CONFIG.pick ? [Uri.file(CONFIG.pick)] : undefined; },
@@ -182,6 +189,7 @@ async function until(check, ms = 15000) {
 }
 const panel = () => rec.panels[rec.panels.length - 1];
 const status = () => rec.statusItems[0];
+const treeView = () => rec.treeViews[0];
 const provider = () => rec.providers[0].provider;
 // The provider's text for a URI, or { refused: <its error's message> }.
 const content = (uri) => provider().provideTextDocumentContent(uri).then((text) => text, (e) => ({ refused: e.message }));
@@ -287,7 +295,7 @@ def test_package_json_and_activation():
     assert pkg["activationEvents"] == ["onStartupFinished", "onWebviewPanel:softwareFactory.board",
                                        "onWebviewPanel:softwareFactory.job"]
     contributes = pkg["contributes"]
-    assert not {"keybindings", "viewsContainers", "views"} & set(contributes)
+    assert "keybindings" not in contributes
     setting = contributes["configuration"]["properties"]["softwareFactory.path"]
     assert setting["type"] == "string" and setting["default"] == "" and setting["scope"] == "machine"
     assert (EXT / "LICENSE").read_text() == (ROOT / "LICENSE").read_text()
@@ -295,7 +303,8 @@ def test_package_json_and_activation():
     commands = {c["command"] for c in contributes["commands"]}
     commands |= {m["command"] for menu in contributes["menus"].values() for m in menu}
     comment_commands = {f"softwareFactory.comments.{c}" for c in ("create", "reply", "edit", "save", "cancel", "delete")}
-    assert commands == {"softwareFactory.openBoard", "softwareFactory.openInBrowser"} | comment_commands
+    assert commands == {"softwareFactory.openBoard", "softwareFactory.openInBrowser",
+                        "softwareFactory.startServer"} | comment_commands
     menus = contributes["menus"]
     assert {m["command"] for m in menus["comments/commentThread/context"]} == {
         "softwareFactory.comments.create", "softwareFactory.comments.reply"}
@@ -307,9 +316,25 @@ def test_package_json_and_activation():
         assert all("commentController == softwareFactory.comments" in m["when"] for m in menus[key])
     assert all("comment == unsent" in m["when"] for m in menus["comments/comment/title"] + menus["comments/comment/context"])
     assert {m["command"] for m in menus["commandPalette"] if m["when"] == "false"} == comment_commands
+
+    assert contributes["viewsContainers"] == {"activitybar": [
+        {"id": "softwareFactory", "title": "Software Factory", "icon": "media/factory.svg"}]}
+    assert (EXT / "media" / "factory.svg").is_file()
+    assert contributes["views"] == {"softwareFactory": [{"id": "softwareFactory.factory", "name": "Factory"}]}
+    welcome = {w["when"]: w["contents"] for w in contributes["viewsWelcome"]}
+    assert len(contributes["viewsWelcome"]) == 2
+    assert all(w["view"] == "softwareFactory.factory" for w in contributes["viewsWelcome"])
+    assert set(welcome) == {"softwareFactory.serverRunning", "!softwareFactory.serverRunning"}
+    for text in welcome.values():
+        assert "(command:softwareFactory.openBoard)" in text and "(command:softwareFactory.openInBrowser)" in text
+    assert "command:softwareFactory.startServer" in welcome["!softwareFactory.serverRunning"]
+    assert "command:softwareFactory.startServer" not in welcome["softwareFactory.serverRunning"]
+
     out = in_vscode("done({ commands: Object.keys(rec.commands), serializers: Object.keys(rec.serializers),"
-                    " controllers: rec.controllers.map((c) => [c.id, c.label]) });")
+                    " controllers: rec.controllers.map((c) => [c.id, c.label]),"
+                    " trees: rec.treeViews.map((t) => [t.id, t.options.treeDataProvider.getChildren()]) });")
     assert set(out["commands"]) >= commands
+    assert out["trees"] == [["softwareFactory.factory", []]]
     assert out["serializers"] == ["softwareFactory.board", "softwareFactory.job"]
     assert out["controllers"] == [["softwareFactory.comments", "Factory"]]
 
@@ -691,6 +716,78 @@ def test_restored_panel_is_adopted(machine_home):
         done({ panels: rec.panels.length, reveals: restored.reveals, options: restored.webview.options });
     """)
     assert out == {"panels": 1, "reveals": 1, "options": {"enableScripts": True, "localResourceRoots": []}}
+
+
+# ---- the activity bar view ------------------------------------------------------------------------------------
+
+
+def test_activity_bar_view_opens_the_board_once(machine_home):
+    out = in_vscode("""
+        await sleep(100);
+        const atActivation = rec.panels.length;
+        treeView().onDidChangeVisibility.fire({ visible: true });
+        const first = { panels: rec.panels.length, viewType: panel().viewType, reveals: panel().reveals };
+        treeView().onDidChangeVisibility.fire({ visible: false });
+        const hidden = { panels: rec.panels.length, reveals: panel().reveals, disposed: panel().disposed };
+        treeView().onDidChangeVisibility.fire({ visible: true });
+        done({ atActivation, first, hidden, panels: rec.panels.length, reveals: panel().reveals });
+    """)
+    assert out["atActivation"] == 0
+    assert out["first"]["panels"] == 1 and out["first"]["viewType"] == "softwareFactory.board"
+    assert out["hidden"] == {"panels": 1, "reveals": out["first"]["reveals"], "disposed": False}
+    assert out["panels"] == 1 and out["reveals"] == out["first"]["reveals"] + 1
+
+
+def test_server_running_context_key(machine_home):
+    with http_server(200, FACTORY_PING) as url:
+        out = in_vscode(f"""
+            const first = rec.contexts[0];
+            require("fs").writeFileSync(process.env.FACTORY_HOME + "/server.lock", JSON.stringify({{ url: {json.dumps(url)} }}));
+            await until(() => status().text === "Factory");
+            const on = rec.contexts[rec.contexts.length - 1];
+            require("fs").writeFileSync(process.env.FACTORY_HOME + "/server.lock", "garbage");
+            await until(() => status().text === "Factory off");
+            done({{ first, on, off: rec.contexts[rec.contexts.length - 1] }});
+        """)
+    assert out["first"] == ["setContext", "softwareFactory.serverRunning", False]
+    assert out["on"] == ["setContext", "softwareFactory.serverRunning", True]
+    assert out["off"] == ["setContext", "softwareFactory.serverRunning", False]
+
+
+def test_start_server_command(tmp_path):
+    record = tmp_path / "record"
+    factory = executable(tmp_path / "factory", f'#!/bin/sh\necho "$@" >> {record}\nexit 0\n')
+    out = in_vscode("""
+        rec.commands["softwareFactory.startServer"]();
+        rec.commands["softwareFactory.startServer"]();  // a second press while it starts only reveals the board
+        await until(() => !panel().webview.html.includes("Starting") && panel().htmls.some((h) => h.includes("Starting")));
+        done({ panels: rec.panels.length, viewType: panel().viewType, reveals: panel().reveals,
+               starting: panel().htmls.filter((h) => h.includes("Starting the factory server…")).length });
+    """, config={"settings": {"softwareFactory.path": str(factory)}})
+    assert out == {"panels": 1, "viewType": "softwareFactory.board", "reveals": 1, "starting": 1}
+    assert record.read_text() == "serve --background\n"
+
+
+def test_activity_bar_icon_svg():
+    path = EXT / "media" / "factory.svg"
+    text = path.read_text()
+    root = ET.fromstring(text)
+    assert root.get("viewBox") == "0 0 24 24"
+    paints = set()
+    elements = list(root.iter())
+    for el in elements:
+        for key in ("fill", "stroke"):
+            if el.get(key) is not None:
+                paints.add(el.get(key).strip().lower())
+        for decl in (el.get("style") or "").split(";"):
+            name, _, value = decl.partition(":")
+            if name.strip() in ("fill", "stroke"):
+                paints.add(value.strip().lower())
+        assert not [k for k in el.attrib if k.endswith("opacity")]
+    assert len(paints - {"none"}) == 1
+    tags = {el.tag.rsplit("}", 1)[-1] for el in elements}
+    assert not tags & {"image", "linearGradient", "radialGradient"}
+    assert "data:" not in text
 
 
 # ---- reviewing a job's changes --------------------------------------------------------------------------------
