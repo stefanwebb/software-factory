@@ -842,6 +842,69 @@ def test_act_keeps_icon_button_children():
     assert "textContent" not in icon_branch
     assert "toast(e.message)" in body
     assert "innerHTML" not in js
+    # disabling the button drops keyboard focus: act() puts it back, so no caller needs its own workaround
+    for part in ("document.activeElement", "isConnected", "data-focus", "preventScroll: true"):
+        assert part in body, part
+    start = js.index("function jobCard(")
+    card = js[start:js.index("\n}\n", start)]
+    pause = card[card.index("pause ? h(\"button\""):card.index('class: "title"')]
+    assert "document.activeElement" not in pause and "querySelector" not in pause
+
+
+def test_act_restores_keyboard_focus():
+    import shutil
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    stubs = """
+const toasts = [];
+function toast(msg) { toasts.push(msg); }
+const document = { body: { name: "body" }, activeElement: null, all: [],
+  querySelectorAll(sel) { return this.all.filter((el) => `[data-focus="${el.key}"]` === sel); } };
+function button(name, { key = null, connected = true, disabled = false } = {}) {
+  return { name, key, isConnected: connected, disabled, textContent: name, focused: null,
+    classList: { contains: () => false, add() {}, remove() {} },
+    getAttribute(attr) { return attr === "data-focus" ? this.key : null; },
+    setAttribute() {}, removeAttribute() {},
+    focus(opts) { document.activeElement = this; this.focused = opts; } };
+}
+async function run(b, { focused = true, during = (b) => { document.activeElement = document.body; }, fail = false,
+                        others = [] } = {}) {
+  document.all = others;
+  document.activeElement = focused ? b : document.body;
+  await act(b, async () => { during(b); if (fail) throw new Error("boom"); });
+  const at = document.activeElement;
+  return { active: at === document.body ? "body" : at && at.name, opts: at && at.focused,
+           disabled: b.disabled, label: b.textContent };
+}
+"""
+    cases = """
+(async () => {
+  const out = {};
+  out.connected = await run(button("b"));
+  const twin = button("twin", { key: "k" });
+  out.twin = await run(button("b", { key: "k", connected: false }),
+    { others: [button("off", { key: "k", disabled: true }), twin, button("later", { key: "k" })] });
+  out.nokey = await run(button("b", { connected: false }), { others: [button("x", { key: "k" })] });
+  out.nomatch = await run(button("b", { key: "k", connected: false }),
+    { others: [button("off", { key: "k", disabled: true }), button("y", { key: "other" })] });
+  const other = button("other");
+  out.moved = await run(button("b"), { during: () => { document.activeElement = other; } });
+  out.unfocused = await run(button("b"), { focused: false });
+  out.fail = await run(button("b"), { fail: true });
+  out.toasts = toasts;
+  console.log(JSON.stringify(out));
+})();
+"""
+    script = stubs + _app_js_declarations("act") + cases
+    out = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    assert out["connected"] == {"active": "b", "opts": {"preventScroll": True}, "disabled": False, "label": "b"}
+    assert out["twin"]["active"] == "twin" and out["twin"]["opts"] == {"preventScroll": True}
+    assert out["nokey"]["active"] == "body" and out["nomatch"]["active"] == "body"
+    assert out["moved"]["active"] == "other" and out["moved"]["opts"] is None
+    assert out["unfocused"]["active"] == "body"
+    assert out["fail"] == {"active": "b", "opts": {"preventScroll": True}, "disabled": False, "label": "b"}
+    assert out["toasts"] == ["boom"]
 
 
 def test_top_bar_state_labels():
@@ -891,7 +954,7 @@ def _app_js_declarations(*names: str) -> str:
     js = resources.files("software_factory").joinpath("static/app.js").read_text()
     out = []
     for name in names:
-        if (start := js.find(f"\nfunction {name}(")) >= 0:
+        if (start := js.find(f"\nfunction {name}(")) >= 0 or (start := js.find(f"\nasync function {name}(")) >= 0:
             out.append(js[start:js.index("\n}\n", start) + 3])
         else:
             start = js.index(f"\nconst {name} = ")
