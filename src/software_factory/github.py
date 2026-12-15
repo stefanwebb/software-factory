@@ -470,3 +470,31 @@ def pr_feedback_markdown(items: list[dict], k: int, pr: int, operator: str, stag
             lines += ["", f"`{i['path']}:{i['line']}`" if i["line"] is not None else f"`{i['path']}`"]
         lines += ["", quote(i["body"])]
     return "\n".join(lines) + "\n"
+
+
+SHOWN_LINE_CHARS = 500  # characters of one commented code line written into feedback-<k>.md
+SHOWN_LINES = 20  # commented code lines written into feedback-<k>.md per comment
+
+
+def comment_place(path: str, line: int, end_line: int | None) -> str:
+    """`path:line`, or `path:line-end_line` for a range."""
+    return f"{path}:{line}" + (f"-{end_line}" if end_line is not None else "")
+
+
+def line_comments_markdown(comments: list[dict]) -> str:
+    """The sections of feedback-<k>.md for line comments sent through the API (`Factory._check_comments`'s
+    entries): each comment's place, notes, the commented code and its text, both quoted as data."""
+    parts = []
+    for i, c in enumerate(comments, 1):
+        section = [f"### Line comment {i}", f"`{comment_place(c['path'], c['line'], c['end_line'])}`"]
+        if c["side"] == "old":
+            section.append("On the old side of the diff (the file before the job's changes).")
+        if c["earlier"]:
+            section.append(f"Written on an earlier round, at commit `{c['commit'][:7]}`; the branch has moved since.")
+        code = [f"{n}: {line[:SHOWN_LINE_CHARS] + ' … (truncated)' if len(line) > SHOWN_LINE_CHARS else line}"
+                for n, line in enumerate(c["lines"][:SHOWN_LINES], c["line"])]
+        if len(c["lines"]) > SHOWN_LINES:
+            code.append(f"… ({len(c['lines']) - SHOWN_LINES} more lines)")
+        section += [quote("\n".join(code)), "Comment:", quote(c["text"])]
+        parts.append("\n\n".join(section))
+    return "\n\n".join(parts)

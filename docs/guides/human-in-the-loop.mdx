@@ -90,6 +90,11 @@ flowchart LR
     it starts with the latest base merged into the branch. It's available from
     `needs-human` and from `approved`, if you want changes before merging.
 
+    Through the [HTTP API](/reference/http-api#line-comments), feedback can
+    also carry comments on lines of the job's diff. Each is checked against
+    the branch and quoted, with the lines it is about, into the same
+    `feedback-<k>.md`.
+
     You can also give feedback on the PR on GitHub: a conversation comment, a
     submitted review, or inline review comments. On the next queue read (a page
     reload, or Auto-refresh's next check), everything you wrote that no round has used yet is quoted

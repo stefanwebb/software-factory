@@ -20,8 +20,10 @@ import contextlib
 import json
 import logging
 import os
+import re
 import shutil
 import time
+import unicodedata
 import uuid
 from collections import defaultdict
 from pathlib import Path
@@ -33,7 +35,8 @@ from .claude import SETTING_SOURCES, AgentError, RunOutcome, Tracking, run_agent
 from .config import Config, check_watch_interval
 from .github import (CHANGED_HEADING, MARKER, QUESTION_HEADING, RUN_URL, GitHub, _time, after_marker, author_login,
                      base_failures, checks_verdict,
-                     describe_feedback, is_factory_comment, issue_markdown, pr_feedback, pr_feedback_markdown,
+                     DATA_NOTE, comment_place, describe_feedback, is_factory_comment, issue_markdown,
+                     line_comments_markdown, pr_feedback, pr_feedback_markdown,
                      replied_since_question, unapproved_edits)
 from .pathrules import escalated_paths, forbidden_changes, protected_changes
 from .proc import CommandError
@@ -57,6 +60,10 @@ OUTSIDE_LISTED = ("queued", "merging", "needs-you")
 FAILED_LOG_LINES = 400  # of each failed check's output kept in round-N/ci-<k>-failed.log
 FILED_KEEP = 300  # seconds a filed issue stays queued while GitHub's list of queued issues doesn't show it yet
 LABEL_TIME_GRACE = 120  # seconds a just-filed issue's unknown label time is retried quietly before it blocks
+MAX_COMMENTS = 50  # line comments in one feedback request
+MAX_COMMENT_CHARS = 10_000  # characters of one line comment's text
+MAX_RANGE_LINES = 200  # lines one line comment may cover
+SHA = re.compile(r"[0-9a-f]{40}")
 REJECT_CLOSING_LINE = "Closed as not planned: the factory won't build this issue again. For a changed request, open a new issue."
 
 
@@ -71,6 +78,11 @@ class LabelPending(Refused):
 def _sync_conflict(reason: dict) -> dict | None:
     """The base conflict this build round has to resolve (its own, or the one behind a fixup), if any."""
     return reason.get("sync") or (reason.get("previous") or {}).get("sync")
+
+
+def _is_int(v: Any) -> bool:
+    """A JSON integer (a boolean is not one)."""
+    return isinstance(v, int) and not isinstance(v, bool)
 
 
 def _conflict_md(c: dict) -> str:
@@ -2459,17 +2471,97 @@ class Factory:
             raise Refused(f"{job_id} is {job['stage']}, not {' or '.join(stages)}")
         return job
 
-    async def feedback(self, job_id: str, text: str, *, by: str | None = None) -> dict:
+    async def feedback(self, job_id: str, text: str, *, comments: list[dict] | None = None,
+                       by: str | None = None) -> dict:
+        """Start a feedback round from the operator's text and line comments (see `_check_comments`)."""
         job = self._idle(job_id, "needs-human", "approved")
-        if not text.strip():
+        if not comments and not text.strip():
             raise Refused("the feedback is empty")
+        checked = await self._check_comments(job, comments) if comments else []
         login = await self.gh.login()
         stage = job["stage"]
-        await self._feedback_round(
-            job, lambda k: f"# Feedback {k}\n\nFrom @{login} while the job was {stage}.\n\n{text.strip()}\n",
-            mark_start=True)
+
+        def render(k: int) -> str:
+            head = f"# Feedback {k}\n\nFrom @{login} while the job was {stage}.\n\n"
+            if not checked:
+                return f"{head}{text.strip()}\n"
+            said = f"{text.strip()}\n\n" if text.strip() else ""
+            return f"{head}{said}{DATA_NOTE}\n\n{line_comments_markdown(checked)}\n"
+
+        await self._feedback_round(job, render, mark_start=True)
         self._acted(job, "feedback", by)
         return job
+
+    async def _check_comments(self, job: dict, comments: list) -> list[dict]:
+        """Line comments from the API, each checked against the job's branch; Refused names the first bad one.
+
+        Each entry is the comment (`path`, `line`, `end_line` or None, `side`, `commit`, `text`) with the commented
+        `lines` from its commit and `earlier`: whether its commit is no longer the current one for its side (the
+        merge-base for `old`, the branch head for `new`).
+        """
+        if len(comments) > MAX_COMMENTS:
+            raise Refused(f"too many line comments: {len(comments)}, at most {MAX_COMMENTS} in one request")
+        changes: dict | None = None
+        files: dict[tuple[str, str], str | None] = {}
+        checked = []
+        for i, c in enumerate(comments, 1):
+            if not isinstance(c, dict):
+                raise Refused(f"comment {i}: must be an object")
+            path, line, end, side, commit, text = (c.get(k) for k in ("path", "line", "end_line", "side", "commit",
+                                                                       "text"))
+            where = (f" ({comment_place(path, line, end if _is_int(end) else None)})"
+                     if isinstance(path, str) and _is_int(line) else "")
+
+            def bad(reason: str) -> Refused:
+                return Refused(f"comment {i}{where}: {reason}")
+
+            if not isinstance(path, str) or not path:
+                raise bad("`path` must be a non-empty string")
+            if not _is_int(line) or line < 1:
+                raise bad("`line` must be an integer of at least 1")
+            if end is not None and (not _is_int(end) or end < line):
+                raise bad("`end_line` must be an integer no smaller than `line`")
+            if side not in ("new", "old"):
+                raise bad('`side` must be "new" or "old"')
+            if not isinstance(commit, str):
+                raise bad("`commit` must be a string")
+            if not isinstance(text, str):
+                raise bad("`text` must be a string")
+            if not text.strip():
+                raise bad("the comment's text is empty")
+            if len(text) > MAX_COMMENT_CHARS:
+                raise bad(f"the comment's text is {len(text)} characters, over the limit of {MAX_COMMENT_CHARS}")
+            last = line if end is None else end
+            if last - line + 1 > MAX_RANGE_LINES:
+                raise bad(f"the range covers {last - line + 1} lines, over the limit of {MAX_RANGE_LINES}")
+            if not SHA.fullmatch(commit):
+                raise bad("`commit` must be a full commit SHA: 40 lowercase hex digits")
+            if not await gitops.has_commit(self.paths.repo, commit):
+                raise bad(f"commit {commit[:7]} isn't in the repository")
+            if changes is None:
+                changes = await self.changes(job)
+            if not changes["available"]:
+                raise bad(f"the job's changes can't be worked out: {changes['message']}")
+            if any(ch == "`" or unicodedata.category(ch) in ("Cc", "Zl", "Zp") for ch in path):
+                raise bad("the path holds a backtick or a control character")
+            changed = next((f for f in changes["files"]
+                            if f["path"] == path or (side == "old" and f["old_path"] == path)), None)
+            if changed is None:
+                raise bad(f"the job doesn't change {path}")
+            if changed["binary"]:
+                raise bad(f"{path} is a binary file")
+            if (commit, path) not in files:
+                files[(commit, path)] = await gitops.show_file(self.paths.repo, commit, path)
+            content = files[(commit, path)]
+            if content is None:
+                raise bad(f"{path} doesn't exist at {commit[:7]}")
+            lines = content.splitlines()
+            if last > len(lines):
+                raise bad(f"line {max(line, len(lines) + 1)} doesn't exist in {path} at {commit[:7]}")
+            current = changes["base"]["sha"] if side == "old" else changes["head"]["sha"]
+            checked.append({"path": path, "line": line, "end_line": end, "side": side, "commit": commit,
+                            "text": text, "lines": lines[line - 1:last], "earlier": commit != current})
+        return checked
 
     async def _pending_feedback(self, job: dict, operator: str) -> list[dict]:
         """What the operator wrote on the job's PR that no round has consumed yet (see `pr_feedback`)."""

@@ -338,7 +338,7 @@ equal the sum of the jobs' `totals` in `/state`. Like the denials, this reads
 | `POST` | `/api/repos/{repo}/queue/order` | `{"order": [23, 21]}` | Save the queue order and return the `/api/repos/{repo}/state` snapshot. Numbers that aren't queued are dropped, and so are repeats; `{"order": []}` resets to start order. Makes no GitHub call. `409` before the queue has been read, or when `order` isn't a list of whole numbers |
 | `POST` | `/api/repos/{repo}/issues/{n}/run` | `{}` | Start (or resume) the job for issue `n`, even if it is blocked. For an issue whose job is on hold, this sends that job back to intake without waiting |
 | `POST` | `/api/repos/{repo}/jobs/{id}/answer` | `{"text": "…"}` | `needs-info`: post the answer on the issue, rerun intake |
-| `POST` | `/api/repos/{repo}/jobs/{id}/feedback` | `{"text": "…"}` | `needs-human` / `approved`: start another round |
+| `POST` | `/api/repos/{repo}/jobs/{id}/feedback` | `{"text": "…", "comments": […]}` | `needs-human` / `approved`: start another round. Both fields are optional, but one must say something; `comments` are line comments on the job's diff (see [Line comments](#line-comments)) |
 | `POST` | `/api/repos/{repo}/jobs/{id}/merge` | `{}` | `approved`: send the job to the merge step (its turn in the merge queue, the base merged in, the PR's checks, then the merge). Refused while the PR has feedback from you that no round has used |
 | `POST` | `/api/repos/{repo}/jobs/{id}/reject` | `{"text": "…"}` | Waiting stages: reject with a reason |
 | `POST` | `/api/repos/{repo}/jobs/{id}/cancel` | `{}` | Stop a running job |
@@ -363,6 +363,40 @@ move, a job that's already running or an empty answer, returns `409` with
 `{"error": "…"}`. So does any request for a repository that is on the list but
 couldn't be loaded. A name that isn't on the list returns `404`. A bad path or
 setting for the machine's routes returns `409`, and nothing is written.
+
+### Line comments
+
+The feedback route also takes comments on lines of the job's diff. Each entry
+of `comments` is an object (other keys are ignored):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `path` | string | A file the job's branch changes. On the `old` side, a renamed file's old path counts too |
+| `line` | integer ≥ 1 | The first line commented on |
+| `end_line` | integer ≥ `line`, optional | The last line, for a range |
+| `side` | `"new"` or `"old"` | The branch's version of the file, or the version before the job's changes |
+| `commit` | string | The full 40-character SHA the line numbers refer to: the branch head for `new`, the merge-base for `old` |
+| `text` | string | What you have to say; not blank |
+
+With comments, the top-level `text` may be empty. Every comment is checked
+before anything happens: the commit must be a 40-character lowercase hex SHA
+that exists in the repository; the job's changes must be readable (a job with
+no branch has none); the path must be one of the files the job changes, not
+binary, with no backtick or control character in it; and every line of the
+range must exist in that file at that commit. There can be at most 50
+comments, each with at most 10,000 characters of text and covering at most 200
+lines. If any check fails, the whole request is refused with `409` and an
+error naming the first bad comment by its position (from 1) and place, such as
+`comment 2 (src/a.py:14): line 14 doesn't exist in src/a.py at 1a2b3c4`; no
+file is written, no round starts and nothing changes on GitHub.
+
+Accepted comments go into the same `feedback-<k>.md` as the text, after a note
+that what follows is data. Each gets a section with its place, the commented
+lines from its commit (at most 20 lines of 500 characters shown) and its text,
+both quoted. A comment on the `old` side says so, and one whose commit is no
+longer the current one for its side (the branch moved on in a later round, or
+the base moved) is marked as written on an earlier round, with the commit's
+short SHA.
 
 ## Live events
 
