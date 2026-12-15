@@ -465,6 +465,13 @@ function callToAction(job) {
   return null;
 }
 
+// The pause control a job's card offers: the same rules as the job page's buttons.
+function cardPauseAction(job) {
+  if (pausing(job)) return { label: "Don't pause", path: "unpause" };
+  if (job.active && PAUSABLE.includes(job.stage)) return { label: "Pause", path: "pause" };
+  return null;
+}
+
 function renderStats() {
   const st = S.state;
   renderAuto();
@@ -539,6 +546,7 @@ function renderAuto() {
 function jobCard(job) {
   const finished = bucket(job) === "done";
   const need = callToAction(job) || mergeStatus(job);
+  const pause = cardPauseAction(job);
   const reviews = Object.entries(job.reviews || {});
   const badges = [
     job.intake && job.intake.risk && !finished ? h("span", { class: "pill" }, `${job.intake.risk} risk`) : null,
@@ -557,7 +565,12 @@ function jobCard(job) {
       job.pr_url ? h("a", { class: "pr", href: job.pr_url, target: "_blank", rel: "noopener",
         onclick: (e) => e.stopPropagation() }, `PR #${job.pr} ↗`) : null,
       h("span", { class: "spacer" }),
-      stagePill(job)),
+      stagePill(job),
+      pause ? h("button", { type: "button", class: "small", "aria-label": `${pause.label} #${job.issue}`,
+        title: `${pause.label} #${job.issue}`, onclick: (e) => {
+          e.stopPropagation();
+          act(e.currentTarget, () => api("POST", repoPath(`/jobs/${job.id}/${pause.path}`)));
+        } }, pause.label) : null),
     h("div", { class: "title", title: job.title }, job.title),
     finished ? null : track(job),
     need ? h("div", { class: `cta ${need.tone}`, title: need.why || null },
