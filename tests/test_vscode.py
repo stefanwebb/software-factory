@@ -55,7 +55,8 @@ def node_value(expr: str, env: dict | None = None, setup: str = ""):
 STAND_IN = r"""
 const Module = require("module");
 const rec = { commands: {}, serializers: {}, panels: [], statusItems: [], opened: [], terminals: [], info: [],
-              dialogs: 0, updates: [], documents: [], executed: [], providers: [], warnings: [] };
+              dialogs: 0, updates: [], documents: [], executed: [], providers: [], warnings: [], controllers: [],
+              threads: [] };
 const settings = Object.assign({}, CONFIG.settings || {});
 function event() {
   const listeners = [];
@@ -88,8 +89,40 @@ function createWebviewPanel(viewType, title, column, options) {
   rec.panels.push(panel);
   return panel;
 }
+class Range {
+  constructor(startLine, startCharacter, endLine, endCharacter) {
+    this.start = { line: startLine, character: startCharacter };
+    this.end = { line: endLine, character: endCharacter };
+  }
+}
+// A comment controller that records its threads; a thread's comments are whatever was last assigned to it.
+function createCommentController(id, label) {
+  const controller = {
+    id, label, commentingRangeProvider: null, disposed: false,
+    createCommentThread(uri, range, comments) {
+      const thread = { uri, range, comments, canReply: true, collapsibleState: 0, disposed: false,
+                       dispose() { thread.disposed = true; } };
+      rec.threads.push(thread);
+      return thread;
+    },
+    dispose() { controller.disposed = true; },
+  };
+  rec.controllers.push(controller);
+  return controller;
+}
+// context.globalState, starting from CONFIG.memento: hand its data to a second activation to play a reload.
+const globalState = {
+  data: JSON.parse(JSON.stringify(CONFIG.memento || {})),
+  get(key, fallback) { return Object.hasOwn(this.data, key) ? JSON.parse(JSON.stringify(this.data[key])) : fallback; },
+  async update(key, value) { this.data[key] = JSON.parse(JSON.stringify(value)); },
+  keys() { return Object.keys(this.data); },
+};
 const vscode = {
   StatusBarAlignment: { Left: 1, Right: 2 },
+  Range,
+  CommentMode: { Editing: 0, Preview: 1 },
+  CommentThreadCollapsibleState: { Collapsed: 0, Expanded: 1 },
+  comments: { createCommentController },
   ViewColumn: { Active: -1, Beside: -2, One: 1 },
   ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
   Uri,
@@ -138,7 +171,7 @@ Module._resolveFilename = function (request, ...rest) {
 require.cache["vscode"] = { id: "vscode", filename: "vscode", loaded: true, exports: vscode };
 const ext = require(EXTENSION);
 const reviewLib = require(require("path").join(require("path").dirname(EXTENSION), "lib", "review.js"));
-const context = { subscriptions: [] };
+const context = { subscriptions: [], globalState };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(check, ms = 15000) {
   const end = Date.now() + ms;
@@ -261,10 +294,24 @@ def test_package_json_and_activation():
 
     commands = {c["command"] for c in contributes["commands"]}
     commands |= {m["command"] for menu in contributes["menus"].values() for m in menu}
-    assert commands == {"softwareFactory.openBoard", "softwareFactory.openInBrowser"}
-    out = in_vscode("done({ commands: Object.keys(rec.commands), serializers: Object.keys(rec.serializers) });")
+    comment_commands = {f"softwareFactory.comments.{c}" for c in ("create", "reply", "edit", "save", "cancel", "delete")}
+    assert commands == {"softwareFactory.openBoard", "softwareFactory.openInBrowser"} | comment_commands
+    menus = contributes["menus"]
+    assert {m["command"] for m in menus["comments/commentThread/context"]} == {
+        "softwareFactory.comments.create", "softwareFactory.comments.reply"}
+    assert {m["command"] for m in menus["comments/comment/title"]} == {
+        "softwareFactory.comments.edit", "softwareFactory.comments.delete"}
+    assert {m["command"] for m in menus["comments/comment/context"]} == {
+        "softwareFactory.comments.save", "softwareFactory.comments.cancel"}
+    for key in ("comments/commentThread/context", "comments/comment/title", "comments/comment/context"):
+        assert all("commentController == softwareFactory.comments" in m["when"] for m in menus[key])
+    assert all("comment == unsent" in m["when"] for m in menus["comments/comment/title"] + menus["comments/comment/context"])
+    assert {m["command"] for m in menus["commandPalette"] if m["when"] == "false"} == comment_commands
+    out = in_vscode("done({ commands: Object.keys(rec.commands), serializers: Object.keys(rec.serializers),"
+                    " controllers: rec.controllers.map((c) => [c.id, c.label]) });")
     assert set(out["commands"]) >= commands
     assert out["serializers"] == ["softwareFactory.board", "softwareFactory.job"]
+    assert out["controllers"] == [["softwareFactory.comments", "Factory"]]
 
 
 def test_theme_ids_cover_the_pages_theme_map():
@@ -767,6 +814,10 @@ def test_review_opens_multi_file_diff(machine_home, tmp_path):
         assert [s and s[:2] for s in (side(left), side(right))] == [want_left, want_right]
         assert {s[2] for s in (side(left), side(right)) if s} == {REPO}
         assert resource == (left if want_right is None else right)
+        for uri, name in ((left, "old"), (right, "new")):  # each side names its job and side, for line comments
+            query = urllib.parse.parse_qs(uri["query"])
+            if query.get("empty") != ["1"]:
+                assert query["job"] == [JOB] and query["side"] == [name]
     assert out["texts"] == [["", "brand new\n"], ["before\n", "after\n"], ["deleted soon\n", ""],
                             ["".join(f"line {i}\n" for i in range(10))] * 2]
 
@@ -800,7 +851,7 @@ def test_review_one_file_and_refused_path(machine_home, tmp_path):
     assert out["warnings"] == [{"message": f"{p} isn't one of the job's changed files", "items": []}
                                for p in ("../secret", "README.md", "img.bin", "old.txt")]
     assert out["opened"] == [] and log.read_text() == ""  # refused before any git call
-    assert not [p for p in requested if p == job_path(REPO, JOB)]  # nor a look for the PR
+    assert requested.count(job_path(REPO, JOB)) == 1  # the opened diff read the stage; no look for the PR after
 
 
 def test_content_provider_refuses_unregistered(machine_home, tmp_path):
@@ -923,6 +974,375 @@ def test_get_json():
         s.listen()
         assert node_value(f"server.getJson('http://127.0.0.1:{s.getsockname()[1]}/', 300)") == {
             "ok": False, "error": "no answer in time"}
+
+
+# ---- line comments in the diff --------------------------------------------------------------------------------
+
+
+COMMENT_KEY = "softwareFactory.comments"
+UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def comment_routes(base: str, head: str, stages: dict[str, str | None]) -> dict:
+    """The routes for each job in `stages`: its /changes (scratch_repo's commits) and, unless None, its stage."""
+    routes = {"/api/ping": (200, FACTORY_PING)}
+    for job, stage in stages.items():
+        routes[f"{job_path(REPO, job)}/changes"] = (200, json.dumps(changes_answer(base, head)))
+        if stage is not None:
+            routes[job_path(REPO, job)] = (200, json.dumps({"id": job, "stage": stage, "pr_url": None}))
+    return routes
+
+
+def comments_body(base: str, head: str, body: str) -> str:
+    """Opens the board, then runs `body` with helpers for the diff's comments (openDiff, ranges, write, stored…)."""
+    return OPEN_REVIEW_BOARD + f"""
+    const R = {json.dumps(REPO)}, J = {json.dumps(JOB)}, BASE = {json.dumps(base)}, HEAD = {json.dumps(head)};
+    const KEY = {json.dumps(COMMENT_KEY)};
+    const controller = rec.controllers[0];
+    const cmd = (name, arg) => rec.commands["softwareFactory.comments." + name](arg);
+    // Opens the job's whole diff from `tab`'s page; its sides by "old:<path>" and "new:<path>".
+    async function openDiff(job = J, tab = panel()) {{
+      const seen = rec.executed.length;
+      tab.send({{ type: "review", repo: R, job }});
+      await until(() => rec.executed.length > seen);
+      const sides = {{}};
+      for (const [, left, right] of rec.executed[rec.executed.length - 1][2]) {{
+        for (const [name, uri] of [["old", left], ["new", right]]) {{
+          if (!uri.query.includes("empty=1")) sides[name + ":" + uri.path.slice(1)] = uri;
+        }}
+      }}
+      return sides;
+    }}
+    const ranges = (uri, lineCount = 10) => controller.commentingRangeProvider.provideCommentingRanges({{ uri, lineCount }});
+    // What VS Code does when someone writes a new comment on lines start–end (0-based).
+    async function write(uri, start, end, text) {{
+      const thread = controller.createCommentThread(uri, new vscode.Range(start, 0, end, 0), []);
+      await cmd("create", {{ thread, text }});
+      return thread;
+    }}
+    const stored = () => globalState.data[KEY] || {{}};
+    const list = (job = J) => stored()[R + "\\n" + job] || [];
+    const shown = (thread) => thread.comments.map((c) => ({{ body: c.body, label: c.label, contextValue: c.contextValue,
+                                                             mode: c.mode }}));
+    const posted = (tab) => tab.posted.filter((m) => m.type === "comments");
+    const threadOf = (t) => ({{ path: t.uri.path, query: t.uri.query, range: [t.range.start.line, t.range.end.line],
+                                comments: t.comments.map((c) => c.body), canReply: t.canReply, disposed: t.disposed }});
+{body}
+"""
+
+
+def stored_comment(head: str, **fields) -> dict:
+    return {"repo": REPO, "job": JOB, "path": "mod.txt", "line": 1, "end_line": None, "side": "new", "commit": head,
+            "text": "x", **fields}
+
+
+def test_comment_write_edit_delete(machine_home, tmp_path):
+    repo, base, head = scratch_repo(tmp_path)
+    list_repos(machine_home, (REPO, repo))
+    with routed_server(comment_routes(base, head, {JOB: "needs-human"})) as (url, requested):
+        write_lock(machine_home, url)
+        out = in_vscode(comments_body(base, head, """
+            const sides = await openDiff();
+            const t = await write(sides["new:mod.txt"], 0, 0, "Rename this");
+            const added = { list: list(), shown: shown(t), canReply: t.canReply };
+            await cmd("reply", { thread: t, text: "And this" });
+            const [first, second] = t.comments;
+            cmd("edit", first);
+            const editing = shown(t);
+            first.body = "Rename it";  // VS Code puts the edited text in the comment's body
+            await cmd("save", first);
+            cmd("edit", second);
+            second.body = "   ";
+            await cmd("save", second);  // only whitespace: not saved
+            cmd("edit", second);
+            second.body = "changed";
+            cmd("cancel", second);
+            const edited = { list: list(), shown: shown(t) };
+            const blank = await write(sides["new:mod.txt"], 3, 3, "  \\n ");
+            const blankState = { disposed: blank.disposed, list: list().length };
+            await cmd("delete", first);
+            const afterOne = { list: list().map((c) => c.text), disposed: t.disposed, shown: shown(t) };
+            await cmd("delete", second);
+            done({ added, editing, edited, blankState, afterOne, end: { stored: stored(), disposed: t.disposed } });
+        """))
+    [c] = out["added"]["list"]
+    assert UUID.match(c.pop("id"))
+    assert c == stored_comment(head, text="Rename this")
+    assert out["added"]["shown"] == [{"body": "Rename this", "label": "Not sent", "contextValue": "unsent", "mode": 1}]
+    assert out["added"]["canReply"] is True
+    assert [s["mode"] for s in out["editing"]] == [0, 1]  # Editing, then Preview
+    assert [c["text"] for c in out["edited"]["list"]] == ["Rename it", "And this"]
+    assert [(c["line"], c["end_line"]) for c in out["edited"]["list"]] == [(1, None)] * 2  # the reply: the same line
+    assert [s["body"] for s in out["edited"]["shown"]] == ["Rename it", "And this"]
+    assert {s["mode"] for s in out["edited"]["shown"]} == {1}
+    assert out["blankState"] == {"disposed": True, "list": 2}
+    assert out["afterOne"] == {"list": ["And this"], "disposed": False,
+                               "shown": [{"body": "And this", "label": "Not sent", "contextValue": "unsent", "mode": 1}]}
+    assert out["end"] == {"stored": {}, "disposed": True}
+    # nothing went to the server: only the ping, the diff's /changes and the job's stage when the diff opened
+    assert set(requested) == {"/api/ping", f"{job_path(REPO, JOB)}/changes", job_path(REPO, JOB)}
+    assert requested.count(job_path(REPO, JOB)) == 1
+
+
+def test_comments_kept_through_a_reload(machine_home, tmp_path):
+    repo, base, head = scratch_repo(tmp_path)
+    list_repos(machine_home, (REPO, repo))
+    with routed_server(comment_routes(base, head, {JOB: "approved"})) as (url, _):
+        write_lock(machine_home, url)
+        first = in_vscode(comments_body(base, head, """
+            const sides = await openDiff();
+            await write(sides["new:mod.txt"], 0, 0, "One");
+            await write(sides["old:old.txt"], 1, 3, "Two");
+            done(globalState.data);
+        """))
+        second = in_vscode(comments_body(base, head, """
+            const before = rec.threads.length;
+            await openDiff();
+            await openDiff();  // opened again: no second thread for the same comment
+            panel().send({ type: "showComments", repo: R, job: J });
+            await until(() => posted(panel()).length);
+            done({ before, threads: rec.threads.map(threadOf), posted: posted(panel()) });
+        """), config={"memento": first})
+    assert second["before"] == 0
+    threads = sorted(second["threads"], key=lambda t: t["path"])
+    assert [(t["path"], urllib.parse.parse_qs(t["query"]), t["range"], t["comments"], t["canReply"]) for t in threads] == [
+        ("/mod.txt", {"repo": [REPO], "sha": [head], "job": [JOB], "side": ["new"]}, [0, 0], ["One"], True),
+        ("/old.txt", {"repo": [REPO], "sha": [base], "job": [JOB], "side": ["old"]}, [1, 3], ["Two"], True)]
+    [message] = second["posted"]
+    assert [c["text"] for c in message["comments"]] == ["One", "Two"]
+
+
+def test_comments_on_both_sides_and_renamed_old_path(machine_home, tmp_path):
+    repo, base, head = scratch_repo(tmp_path)
+    list_repos(machine_home, (REPO, repo))
+    with routed_server(comment_routes(base, head, {JOB: "needs-human"})) as (url, _):
+        write_lock(machine_home, url)
+        out = in_vscode(comments_body(base, head, """
+            const sides = await openDiff();
+            await write(sides["old:old.txt"], 1, 3, "old side of a rename");
+            await write(sides["new:renamed.txt"], 4, 4, "new side of a rename");
+            await write(sides["old:del.txt"], 0, 0, "deleted file");
+            await write(sides["new:new.txt"], 0, 0, "added file");
+            await write(sides["old:mod.txt"], 0, 0, "base of a change");
+            done({ sides: Object.keys(sides).sort(), list: list() });
+        """))
+    assert out["sides"] == ["new:mod.txt", "new:new.txt", "new:renamed.txt", "old:del.txt", "old:mod.txt",
+                            "old:old.txt"]
+    got = [{k: v for k, v in c.items() if k != "id"} for c in out["list"]]
+    assert got == [
+        stored_comment(head, path="old.txt", line=2, end_line=4, side="old", commit=base, text="old side of a rename"),
+        stored_comment(head, path="renamed.txt", line=5, text="new side of a rename"),
+        stored_comment(head, path="del.txt", side="old", commit=base, text="deleted file"),
+        stored_comment(head, path="new.txt", text="added file"),
+        stored_comment(head, side="old", commit=base, text="base of a change")]
+    assert len({c["id"] for c in out["list"]}) == 5
+
+
+def test_no_commenting_on_empty_side_or_other_documents(machine_home, tmp_path):
+    repo, base, head = scratch_repo(tmp_path)
+    list_repos(machine_home, (REPO, repo))
+    with routed_server(comment_routes(base, head, {JOB: "needs-human"})) as (url, _):
+        write_lock(machine_home, url)
+        out = in_vscode(comments_body(base, head, """
+            const side = (sha, path, job, name) => vscode.Uri.from(reviewLib.sideUri(R, sha, path, job, name));
+            const good = side(HEAD, "mod.txt", J, "new");
+            const beforeDiff = ranges(good);
+            await openDiff();
+            const others = [vscode.Uri.from(reviewLib.emptyUri()), vscode.Uri.file("/x/mod.txt"),
+                            vscode.Uri.from({ scheme: "untitled", path: "/mod.txt", query: "" }),
+                            side(HEAD, "mod.txt"), side(HEAD, "mod.txt", J, "sideways"), side(HEAD, "mod.txt", null, "new"),
+                            side("0".repeat(40), "mod.txt", J, "new"), side(HEAD, "README.md", J, "new"),
+                            side(BASE, "new.txt", J, "old")];
+            const refused = others.map((u) => ranges(u));
+            const empty = await write(vscode.Uri.from(reviewLib.emptyUri()), 0, 0, "on nothing");
+            const none = await write(side(HEAD, "mod.txt"), 0, 0, "no job");
+            const r = ranges(good, 7)[0];
+            done({ beforeDiff, refused, disposed: [empty.disposed, none.disposed], stored: stored(),
+                   range: [r.start.line, r.end.line], tiny: ranges(good, 0).map((x) => [x.start.line, x.end.line]) });
+        """))
+    assert out["beforeDiff"] == [] and out["refused"] == [[]] * 9
+    assert out["disposed"] == [True, True] and out["stored"] == {}
+    assert out["range"] == [0, 6] and out["tiny"] == [[0, 0]]
+
+
+def test_commenting_only_in_needs_human_or_approved(machine_home, tmp_path):
+    repo, base, head = scratch_repo(tmp_path)
+    list_repos(machine_home, (REPO, repo))
+    stages = {"7-a": "needs-human", "7-b": "approved", "7-c": "build", "7-d": "merged", "7-e": None}
+    old = {"id": "c-merged", **stored_comment(head, job="7-d", text="from before")}
+    with routed_server(comment_routes(base, head, stages)) as (url, _):
+        write_lock(machine_home, url)
+        out = in_vscode(comments_body(base, head, f"""
+            const offered = {{}};
+            for (const job of {json.dumps(list(stages))}) {{
+              const sides = await openDiff(job);
+              offered[job] = ranges(sides["new:mod.txt"]).length;
+            }}
+            const [old] = rec.threads;
+            const oldThread = threadOf(old);
+            const sides = await openDiff("7-d");
+            const refused = await write(sides["new:mod.txt"], 2, 2, "too late");
+            await cmd("reply", {{ thread: old, text: "reply too late" }});
+            const afterReply = old.comments.length;
+            await cmd("delete", old.comments[0]);
+            done({{ offered, oldThread, refused: refused.disposed, afterReply, stored: stored(), oldDisposed: old.disposed }});
+        """), config={"memento": {COMMENT_KEY: {f"{REPO}\n7-d": [old]}}})
+    assert out["offered"] == {"7-a": 1, "7-b": 1, "7-c": 0, "7-d": 0, "7-e": 0}  # 7-e: the stage couldn't be read
+    assert out["oldThread"]["comments"] == ["from before"] and out["oldThread"]["canReply"] is False
+    assert out["refused"] is True and out["afterReply"] == 1
+    assert out["stored"] == {} and out["oldDisposed"] is True  # still deletable
+
+
+def test_page_gets_comments_and_changes(machine_home, tmp_path):
+    repo, base, head = scratch_repo(tmp_path)
+    list_repos(machine_home, (REPO, repo))
+    other = {"type": "openJob", "repo": REPO, "job": "9-other", "issue": 9, "title": "Other"}
+    with routed_server(comment_routes(base, head, {JOB: "needs-human"})) as (url, _):
+        write_lock(machine_home, url)
+        out = in_vscode(comments_body(base, head, f"""
+            const board = panel();
+            board.send({json.dumps(other)});
+            const tab = rec.panels.find((p) => p.viewType === "softwareFactory.job");
+            await until(() => tab.webview.html.includes("<iframe"));
+            board.send({{ type: "showComments", repo: R, job: J }});
+            tab.send({{ type: "showComments", repo: R, job: "9-other" }});
+            const first = {{ board: posted(board), tab: posted(tab) }};
+            const sides = await openDiff();
+            const t = await write(sides["new:mod.txt"], 0, 1, "Range");
+            await cmd("reply", {{ thread: t, text: "Reply" }});
+            const view = t.comments[0];
+            cmd("edit", view);
+            view.body = "Edited";
+            await cmd("save", view);
+            const id = list()[1].id;
+            board.send({{ type: "deleteComment", repo: R, job: J, id }});
+            await until(() => posted(board).length === 5);
+            tab.send({{ type: "showComments", repo: R, job: J }});  // the job tab now shows this job
+            await until(() => posted(tab).length === 2);
+            await cmd("delete", view);
+            await until(() => posted(tab).length === 3);
+            done({{ first, board: posted(board), tab: posted(tab), threads: rec.threads.map(threadOf) }});
+        """))
+    assert out["first"] == {"board": [{"type": "comments", "repo": REPO, "job": JOB, "comments": []}],
+                            "tab": [{"type": "comments", "repo": REPO, "job": "9-other", "comments": []}]}
+    texts = [[c["text"] for c in m["comments"]] for m in out["board"]]
+    # asked, added, replied, edited, deleted from the page, deleted in the editor
+    assert texts == [[], ["Range"], ["Range", "Reply"], ["Edited", "Reply"], ["Edited"], []]
+    assert out["board"][1]["comments"][0] == {"id": out["board"][1]["comments"][0]["id"], "path": "mod.txt", "line": 1,
+                                              "end_line": 2, "side": "new", "commit": head, "text": "Range"}
+    assert [[c["text"] for c in m["comments"]] for m in out["tab"]] == [[], ["Edited"], []]
+    assert out["tab"][0]["job"] == "9-other" and out["tab"][1]["job"] == JOB
+    assert out["threads"][0]["disposed"] is True
+
+
+def test_comments_sent_removes_only_those_ids(machine_home, tmp_path):
+    repo, base, head = scratch_repo(tmp_path)
+    list_repos(machine_home, (REPO, repo))
+    with routed_server(comment_routes(base, head, {JOB: "needs-human", "8-b": "approved"})) as (url, _):
+        write_lock(machine_home, url)
+        out = in_vscode(comments_body(base, head, """
+            const sides = await openDiff();
+            const threads = [];
+            for (const text of ["a", "b", "c"]) threads.push(await write(sides["new:mod.txt"], 0, 0, text));
+            const otherSides = await openDiff("8-b");
+            const otherThread = await write(otherSides["new:mod.txt"], 0, 0, "other job");
+            const [a, b] = list();
+            panel().send({ type: "showComments", repo: R, job: J });
+            panel().send({ type: "commentsSent", repo: R, job: J, ids: [a.id, b.id, list("8-b")[0].id, "not-a-known-id"] });
+            await until(() => posted(panel()).length === 2);
+            done({ left: list().map((c) => c.text), other: list("8-b").map((c) => c.text),
+                   disposed: threads.map((t) => t.disposed), otherDisposed: otherThread.disposed,
+                   posted: posted(panel()).map((m) => m.comments.map((c) => c.text)) });
+        """))
+    assert out["left"] == ["c"] and out["other"] == ["other job"]
+    assert out["disposed"] == [True, True, False] and out["otherDisposed"] is False
+    assert out["posted"] == [["a", "b", "c"], ["c"]]
+
+
+def test_refused_send_keeps_comments(machine_home, tmp_path):
+    repo, base, head = scratch_repo(tmp_path)
+    list_repos(machine_home, (REPO, repo))
+    with routed_server(comment_routes(base, head, {JOB: "needs-human"})) as (url, _):
+        write_lock(machine_home, url)
+        out = in_vscode(comments_body(base, head, """
+            const sides = await openDiff();
+            const threads = [await write(sides["new:mod.txt"], 0, 0, "a"), await write(sides["old:mod.txt"], 0, 0, "b")];
+            panel().send({ type: "showComments", repo: R, job: J });
+            // the server refused the feedback: the page sends no commentsSent, and asks again when it shows the job
+            panel().send({ type: "showComments", repo: R, job: J });
+            await sleep(100);
+            done({ list: list().map((c) => c.text), disposed: threads.map((t) => t.disposed),
+                   posted: posted(panel()).map((m) => m.comments.map((c) => c.text)) });
+        """))
+    assert out == {"list": ["a", "b"], "disposed": [False, False], "posted": [["a", "b"], ["a", "b"]]}
+
+
+def test_old_commit_comments_not_threaded_in_new_round(machine_home, tmp_path):
+    repo, base, head = scratch_repo(tmp_path)
+    list_repos(machine_home, (REPO, repo))
+    earlier = "1" * 40  # the branch's head in the round the comment was written on
+    memento = {COMMENT_KEY: {f"{REPO}\n{JOB}": [
+        {"id": "c-old", **stored_comment(earlier, text="on the old head")},
+        {"id": "c-old-base", **stored_comment(earlier, side="old", text="on an old base")},
+        {"id": "c-now", **stored_comment(head, text="on this head")},
+        {"id": "c-elsewhere", **stored_comment(head, path="nowhere.txt", text="on a file no longer changed")}]}}
+    with routed_server(comment_routes(base, head, {JOB: "needs-human"})) as (url, _):
+        write_lock(machine_home, url)
+        out = in_vscode(comments_body(base, head, """
+            await openDiff();
+            panel().send({ type: "showComments", repo: R, job: J });
+            done({ threads: rec.threads.map(threadOf), posted: posted(panel()).map((m) => m.comments.map((c) => c.id)) });
+        """), config={"memento": memento})
+    assert [t["comments"] for t in out["threads"]] == [["on this head"]]
+    assert out["posted"] == [["c-old", "c-old-base", "c-now", "c-elsewhere"]]  # still listed, and still sent
+
+
+def test_malformed_comment_messages_are_ignored(machine_home, tmp_path):
+    repo, base, head = scratch_repo(tmp_path)
+    list_repos(machine_home, (REPO, repo))
+    kept = {"id": "c-1", **stored_comment(head)}
+    ok = {"repo": REPO, "job": JOB}
+    bad = [{"type": "showComments", "repo": REPO}, {"type": "showComments", "repo": 3, "job": JOB},
+           {"type": "showComments", "repo": "x" * 101, "job": JOB}, {"type": "showComments", "repo": "a\nb", "job": JOB},
+           {"type": "showComments", **ok, "job": "../x"}, {"type": "deleteComment", **ok},
+           {"type": "deleteComment", **ok, "id": "a b"}, {"type": "deleteComment", **ok, "id": "x" * 65},
+           {"type": "deleteComment", **ok, "id": 3}, {"type": "deleteComment", **ok, "id": ["c-1"]},
+           {"type": "commentsSent", **ok}, {"type": "commentsSent", **ok, "ids": "c-1"},
+           {"type": "commentsSent", **ok, "ids": ["c-1", "a/b"]}, {"type": "commentsSent", **ok, "ids": [3]},
+           {"type": "commentsSent", "repo": REPO, "job": "a b", "ids": ["c-1"]}, [{"type": "showComments", **ok}]]
+    with routed_server(comment_routes(base, head, {JOB: "needs-human"})) as (url, _):
+        write_lock(machine_home, url)
+        out = in_vscode(comments_body(base, head, f"""
+            await openDiff();
+            for (const message of {json.dumps(bad)}) panel().send(message);
+            await sleep(200);
+            done({{ stored: stored(), posted: posted(panel()), threads: rec.threads.map(threadOf), warnings: rec.warnings }});
+        """), config={"memento": {COMMENT_KEY: {f"{REPO}\n{JOB}": [kept]}}})
+    assert out["stored"] == {f"{REPO}\n{JOB}": [kept]} and out["posted"] == [] and out["warnings"] == []
+    assert [t["disposed"] for t in out["threads"]] == [False]
+
+    # lib/comments.js keeps only the listed fields of a good message
+    setup = f"const comments = require({json.dumps(str(EXT / 'lib' / 'comments.js'))});"
+    good = [{"type": "showComments", **ok, "extra": 1}, {"type": "deleteComment", **ok, "id": "c-1", "ids": ["x"]},
+            {"type": "commentsSent", **ok, "ids": [], "id": "x"}]
+    assert node_value(f"{json.dumps(good + bad)}.map(comments.parsePageMessage)", setup=setup) == [
+        {"type": "showComments", **ok}, {"type": "deleteComment", **ok, "id": "c-1"},
+        {"type": "commentsSent", **ok, "ids": []}] + [None] * len(bad)
+
+    # the frame relay drops them too, from either side
+    board = node_value("view.boardHtml('http://localhost:8765/?embed=vscode', 'http://localhost:8765', 'n')")
+    good_comment = {"id": "c-1", "path": "a.py", "line": 2, "end_line": None, "side": "new", "commit": "a" * 40, "text": ""}
+    bad_lists = [{**ok, "comments": "x"}, {"repo": REPO, "job": "../x", "comments": []},
+                 *({**ok, "comments": [{**good_comment, **change}]} for change in (
+                     {"id": "a b"}, {"path": ""}, {"path": "a\u0000b"}, {"line": 0}, {"line": 1.5}, {"end_line": 1},
+                     {"end_line": "3"}, {"side": "both"}, {"commit": "A" * 40}, {"commit": "a" * 39}, {"text": None})),
+                 {**ok, "comments": [good_comment, None]}]
+    relayed = run_frame_script(board, f"""
+        for (const m of {json.dumps(bad)}) fromFrame(m);
+        for (const m of {json.dumps(bad_lists)}) fromExtension({{ type: "comments", ...m }});
+        console.log(JSON.stringify({{ sent, toFrame: toFrame.filter(([d]) => d.type !== "theme") }}));
+    """)
+    assert relayed == {"sent": [], "toFrame": []}
 
 
 # ---- the job tab beside the board -----------------------------------------------------------------------------
@@ -1160,6 +1580,22 @@ def test_frame_script_relays_and_forwards():
     origin = "http://localhost:8765"
     assert out["toFrame"] == [[tab, origin], [tab, origin], [{"type": "jobTab", "repo": None, "job": None}, origin]]
     assert out["state"] is None and out["themes"] == 1
+
+    # the comment messages, each rebuilt with only its fields; the extension's comments go to the frame
+    c = {"id": "c-1", "path": "a b.py", "line": 2, "end_line": 4, "side": "old", "commit": "a" * 40, "text": "<b>x</b>"}
+    out = run_frame_script(board, f"""
+        fromFrame({{ type: "showComments", repo: "r", job: "012-j", extra: 1 }});
+        fromFrame({{ type: "deleteComment", repo: "r", job: "012-j", id: "c-1", ids: ["x"] }});
+        fromFrame({{ type: "commentsSent", repo: "r", job: "012-j", ids: ["c-1", "c-2"] }});
+        fromFrame({{ type: "showComments", repo: "r", job: "012-j" }}, "https://evil");
+        fromExtension({{ type: "comments", repo: "r", job: "012-j", comments: [{{ ...{json.dumps(c)}, repo: "x" }}], x: 1 }});
+        console.log(JSON.stringify({{ sent, toFrame: toFrame.filter(([d]) => d.type !== "theme") }}));
+    """)
+    assert out["sent"] == [{"type": "showComments", "repo": "r", "job": "012-j"},
+                           {"type": "deleteComment", "repo": "r", "job": "012-j", "id": "c-1"},
+                           {"type": "commentsSent", "repo": "r", "job": "012-j", "ids": ["c-1", "c-2"]}]
+    assert out["toFrame"] == [[{"type": "comments", "repo": "r", "job": "012-j", "comments": [c]}, origin]]
+
     target = {"repo": "r", "job": "j", "issue": 3, "title": "t"}
     job = node_value(f"view.jobHtml('http://localhost:8765/?embed=vscode&tab=job#/r/r/job/j', 'http://localhost:8765', "
                      f"'n', {json.dumps({**target, 'label': '#3 t'})})")

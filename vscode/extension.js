@@ -9,6 +9,10 @@
 // The page's Review changes asks for a job's changes by name only. The extension fetches the job's /changes itself,
 // checks the commits are in the local repository and opens them in the diff editor; its content provider reads only
 // the commits and paths of a review it opened. When that can't be done it says why and offers the PR on GitHub.
+//
+// Line comments written in that diff stay unsent, per job, in globalState. A page that shows a job asks for its
+// comments (showComments) and gets them again whenever they change; it sends them with its feedback and says which
+// went (commentsSent). Nothing goes to the server from here.
 
 const crypto = require("crypto");
 const fs = require("fs");
@@ -17,6 +21,7 @@ const path = require("path");
 const vscode = require("vscode");
 
 const cli = require("./lib/cli");
+const comments = require("./lib/comments");
 const repos = require("./lib/repos");
 const review = require("./lib/review");
 const server = require("./lib/server");
@@ -30,8 +35,9 @@ const INSTALL_URL = "https://github.com/stefanwebb/software-factory#install-into
 let timer = null;
 
 function activate(context) {
-  // The window's two tabs, each { panel, shown, target } or null. `shown` is what the panel shows, its state and
-  // framed URL: its HTML is replaced only when that changes. `target` is the job tab's checked job (jobTarget).
+  // The window's two tabs, each { panel, shown, target, watching } or null. `shown` is what the panel shows, its
+  // state and framed URL: its HTML is replaced only when that changes. `target` is the job tab's checked job
+  // (jobTarget). `watching` is the { repo, job } of the page's last showComments.
   let board = null;
   let jobTab = null;
   let found = null; // the last findServer answer; null before the first one
@@ -79,6 +85,7 @@ function activate(context) {
     const key = state.name + "\n" + (state.src || "");
     if (!force && key === tab.shown) return;
     tab.shown = key;
+    tab.watching = null;  // a new page asks again
     const nonce = crypto.randomBytes(18).toString("base64");
     let html;
     if (state.name === "board") html = view.boardHtml(state.src, found.origin, nonce);
@@ -201,6 +208,170 @@ function activate(context) {
   };
   context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider(review.SCHEME, provider));
 
+  // ---- line comments in the diff ----
+
+  const store = comments.createStore(context.globalState);
+  const stages = new Map();  // "<repo>\n<job>" → the job's stage when its diff was last opened; null when unknown
+  const drawn = new Map();  // comment id → { repo, job, thread, view }: the comments shown in the editor
+  const jobKey = (repo, job) => `${repo}\n${job}`;
+  const commentable = (repo, job) => comments.COMMENTABLE.includes(stages.get(jobKey(repo, job)));
+
+  // A side of a diff the extension opened, as review.parseUri gives it, when it names its job and side; else null.
+  function reviewSide(uri) {
+    const side = uri ? review.parseUri({ scheme: uri.scheme, path: uri.path, query: uri.query }) : null;
+    if (!side || side.empty || side.job === null || (side.side !== "new" && side.side !== "old")) return null;
+    return reviews.allows(side.repo, side.sha, side.path) ? side : null;
+  }
+
+  const controller = vscode.comments.createCommentController("softwareFactory.comments", "Factory");
+  controller.commentingRangeProvider = {
+    provideCommentingRanges(document) {
+      const side = reviewSide(document.uri);
+      if (!side || !commentable(side.repo, side.job)) return [];
+      return [new vscode.Range(0, 0, Math.max(document.lineCount - 1, 0), 0)];
+    },
+  };
+  context.subscriptions.push(controller);
+
+  // Sends a job's unsent comments to every tab whose page shows that job.
+  function tellComments(repo, job) {
+    const message = comments.pageMessage(repo, job, store.list(repo, job));
+    for (const tab of [board, jobTab]) {
+      if (tab && tab.watching && tab.watching.repo === repo && tab.watching.job === job) {
+        tab.panel.webview.postMessage(message);
+      }
+    }
+  }
+
+  // Shows comment `c` in `thread`, as not sent yet.
+  function draw(c, thread) {
+    const view = { id: c.id, body: c.text, savedBody: c.text, mode: vscode.CommentMode.Preview,
+                   author: { name: "You" }, label: "Not sent", contextValue: "unsent" };
+    drawn.set(c.id, { repo: c.repo, job: c.job, thread, view });
+    thread.comments = [...thread.comments, view];
+  }
+
+  // Takes comment `id` of the job off its thread, and disposes of the thread when it was the last one.
+  function undraw(repo, job, id) {
+    const at = drawn.get(id);
+    if (!at || at.repo !== repo || at.job !== job) return;
+    drawn.delete(id);
+    at.thread.comments = at.thread.comments.filter((v) => v !== at.view);
+    if (!at.thread.comments.length) at.thread.dispose();
+  }
+
+  async function removeComments(repo, job, ids) {
+    await store.remove(repo, job, ids);
+    for (const id of ids) undraw(repo, job, id);
+    tellComments(repo, job);
+  }
+
+  // Threads for the job's stored comments on the diff's sides that aren't shown yet (grouped by side and lines), and
+  // replies only while the job takes feedback.
+  function showThreads(repo, job, entries) {
+    const list = store.list(repo, job).filter((c) => !drawn.has(c.id));
+    const threads = new Map();
+    for (const entry of entries) {
+      for (const sideParts of [entry.left, entry.right]) {
+        const side = review.parseUri(sideParts);
+        if (side.empty) continue;
+        for (const c of comments.forSide(list, side.sha, side.path, side.side)) {
+          const key = JSON.stringify([sideParts.path, sideParts.query, c.line, c.end_line]);
+          let thread = threads.get(key);
+          if (!thread) {
+            const last = (c.end_line ?? c.line) - 1;
+            thread = controller.createCommentThread(toUri(sideParts), new vscode.Range(c.line - 1, 0, last, 0), []);
+            threads.set(key, thread);
+          }
+          draw(c, thread);
+        }
+      }
+    }
+    const canReply = commentable(repo, job);
+    for (const at of drawn.values()) {
+      if (at.repo === repo && at.job === job) at.thread.canReply = canReply;
+    }
+  }
+
+  // Comment (a new thread) and Reply: a new comment on the thread's lines.
+  async function addComment(reply) {
+    const thread = reply && reply.thread;
+    if (!thread) return;
+    const side = reviewSide(thread.uri);
+    const range = thread.range;
+    const c = side && range && commentable(side.repo, side.job)
+      ? comments.makeComment(side, { start: range.start.line, end: range.end.line }, reply.text, crypto.randomUUID())
+      : null;
+    if (!c) {
+      if (!thread.comments.length) thread.dispose();
+      return;
+    }
+    await store.add(c);
+    draw(c, thread);
+    thread.canReply = true;
+    tellComments(c.repo, c.job);
+  }
+
+  const redraw = (at) => { at.thread.comments = [...at.thread.comments]; };
+  const bodyText = (body) => (typeof body === "string" ? body : body && typeof body.value === "string" ? body.value : "");
+
+  function editComment(view) {
+    const at = view && drawn.get(view.id);
+    if (!at) return;
+    at.view.mode = vscode.CommentMode.Editing;
+    redraw(at);
+  }
+
+  // Save: keeps the edited text, unless it is only whitespace.
+  async function saveComment(view) {
+    const at = view && drawn.get(view.id);
+    if (!at) return;
+    const text = bodyText(at.view.body);
+    if (text.trim()) {
+      await store.edit(at.repo, at.job, view.id, text);
+      at.view.savedBody = text;
+    }
+    at.view.body = at.view.savedBody;
+    at.view.mode = vscode.CommentMode.Preview;
+    redraw(at);
+    tellComments(at.repo, at.job);
+  }
+
+  function cancelEdit(view) {
+    const at = view && drawn.get(view.id);
+    if (!at) return;
+    at.view.body = at.view.savedBody;
+    at.view.mode = vscode.CommentMode.Preview;
+    redraw(at);
+  }
+
+  async function deleteComment(view) {
+    const at = view && drawn.get(view.id);
+    if (at) await removeComments(at.repo, at.job, [view.id]);
+  }
+
+  // The page's showComments, deleteComment and commentsSent, checked again here.
+  async function pageComments(message, tab) {
+    const asked = comments.parsePageMessage(message);
+    if (!asked) return;
+    const { repo, job } = asked;
+    if (asked.type === "showComments") {
+      tab.watching = { repo, job };
+      tab.panel.webview.postMessage(comments.pageMessage(repo, job, store.list(repo, job)));
+      return;
+    }
+    await removeComments(repo, job, asked.type === "deleteComment" ? [asked.id] : asked.ids);
+  }
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand("softwareFactory.comments.create", addComment),
+    vscode.commands.registerCommand("softwareFactory.comments.reply", addComment),
+    vscode.commands.registerCommand("softwareFactory.comments.edit", editComment),
+    vscode.commands.registerCommand("softwareFactory.comments.save", saveComment),
+    vscode.commands.registerCommand("softwareFactory.comments.cancel", cancelEdit),
+    vscode.commands.registerCommand("softwareFactory.comments.delete", deleteComment),
+  );
+
   // Says why the changes can't be shown here, offering the job's PR on GitHub when it has one.
   async function fallback(repo, job, reason) {
     let url = null;
@@ -252,8 +423,13 @@ function activate(context) {
         return fallback(repo, job, `The commit ${sha.slice(0, 7)} isn't in ${entry.path}`);
       }
     }
+    // new comments only while the job takes feedback; when its stage can't be read, none
+    const about = await server.getJson(jobUrl(repo, job));
+    const stage = about.ok && about.data && typeof about.data.stage === "string" ? about.data.stage : null;
+    stages.set(jobKey(repo, job), stage);
     reviews.register(repo, base, head, files);
-    const entries = review.diffEntries(repo, base, head, files);
+    const entries = review.diffEntries(repo, base, head, files, job);
+    showThreads(repo, job, entries);
     if (file !== null) {
       const { left, right } = entries[index];
       return vscode.commands.executeCommand("vscode.diff", toUri(left), toUri(right), `${job}: ${file}`);
@@ -269,8 +445,14 @@ function activate(context) {
       entries.map((e) => [toUri(e.resource), toUri(e.left), toUri(e.right)]));
   }
 
-  function onMessage(message) {
+  function onMessage(message, tab) {
     if (!message || typeof message !== "object") return;
+    if (["showComments", "deleteComment", "commentsSent"].includes(message.type)) {
+      pageComments(message, tab).catch((err) => {
+        vscode.window.showWarningMessage(`Couldn't update the job's comments: ${err && err.message}`);
+      });
+      return;
+    }
     if (message.type === "open") {
       const url = view.safeExternal(message.url);
       if (url) vscode.env.openExternal(vscode.Uri.parse(url, true));
@@ -301,7 +483,7 @@ function activate(context) {
   function adopt(p, tab, onClose) {
     p.webview.options = { enableScripts: true, localResourceRoots: [] };
     context.subscriptions.push(
-      p.webview.onDidReceiveMessage(onMessage),
+      p.webview.onDidReceiveMessage((message) => onMessage(message, tab)),
       p.onDidDispose(onClose),
     );
     if (found) render(tab, true);
@@ -310,7 +492,7 @@ function activate(context) {
 
   // Makes `p` the window's one board.
   function adoptBoard(p) {
-    const tab = { panel: p, shown: null, target: null };
+    const tab = { panel: p, shown: null, target: null, watching: null };
     board = tab;
     adopt(p, tab, () => {
       if (board === tab) board = null;
@@ -319,7 +501,7 @@ function activate(context) {
 
   // Makes `p` the window's one job tab, showing `target`, and tells the board.
   function adoptJob(p, target) {
-    const tab = { panel: p, shown: null, target };
+    const tab = { panel: p, shown: null, target, watching: null };
     jobTab = tab;
     p.title = target.label;
     adopt(p, tab, () => {

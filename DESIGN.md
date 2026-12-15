@@ -896,7 +896,9 @@ origin of the last message it accepted. The browser and the editor run the same 
 both. Questions are asked in the page rather than with `confirm`, which a webview silently answers "no".
 The frame is the extension in `vscode/`: it points the iframe straight at the server found through `server.lock` and
 `/api/ping`, with no proxy, and starts the server with `factory serve --background` only when someone presses Start,
-so the server never lives and dies with the editor.
+so the server never lives and dies with the editor. Line comments written in the editor's diff of a job stay in the
+extension (its `globalState`) until the job's page sends them with feedback: the server sees them only then, in the
+feedback request, and the page asks for the comments of the job it shows rather than being told.
 
 **Someone is told when a job needs them, once.** A job "needs you" when it
 enters `needs-info`, `needs-human` or `approved`, or stops with an error

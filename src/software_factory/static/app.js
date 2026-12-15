@@ -37,6 +37,8 @@ const S = {
   usagePeriod: "all",  // all | 7d | 30d: the Usage view's period, not kept across reloads
   usageSort: { key: "cost_usd", dir: -1 },  // the Usage view's job table order
   beside: null,  // embedded: the { repo, job } open in the editor's job tab beside this board (its jobTab message)
+  comments: null,  // embedded: { repo, job, list }, the shown job's unsent line comments (its comments message)
+  changeShas: null,  // { repo, job, base, head }: the commits of the shown job's last /changes
 };
 
 // The front views, one tab each under the top bar: their address after #/r/<repo>, and the job view's back link.
@@ -276,12 +278,18 @@ function applyTheme({ scheme, tokens: values }) {
 //       the editor's theme; invalid when themeTokens(kind, colors) is null
 //       { type: "jobTab", repo: string | null, job: string | null }
 //       the job open in the editor's job tab beside the board (both null: none is); invalid unless validJobTab(data)
+//       { type: "comments", repo, job, comments: [{ id, path, line, end_line, side, commit, text }, …] }
+//       the line comments written in the editor's diff of that job and not sent yet; invalid unless validComments(data)
 //   out (page → parent): { type: "open", url: "https://…" }
 //       open this address outside the page (an outside link was clicked)
 //       { type: "openJob", repo: string, job: string, issue: number, title: string }
 //       show this job in the editor's job tab (a job was chosen): names only, the extension builds the address
 //       { type: "review", repo: "<name>", job: "<job id>", path?: "<path>" }
 //       review this job's changes (one file when `path` is given); the editor finds the commits itself
+//       { type: "showComments", repo, job }
+//       this page shows that job: send its comments now and whenever they change
+//       { type: "deleteComment", repo, job, id }  /  { type: "commentsSent", repo, job, ids: [id, …] }
+//       drop that comment / the comments that went with the feedback just accepted
 // Only a vscode-webview:// parent is listened to, and the page posts only to the origin of the last message it
 // accepted, never to "*" and never before one: it can't read its parent's origin otherwise.
 function acceptMessage(event, parent, self) {
@@ -293,6 +301,7 @@ function acceptMessage(event, parent, self) {
   if (Object.prototype.toString.call(data) !== "[object Object]") return null;
   if (data.type === "theme" && themeTokens(data.kind, data.colors)) return data;
   if (data.type === "jobTab" && validJobTab(data)) return data;
+  if (data.type === "comments" && validComments(data)) return data;
   return null;
 }
 
@@ -304,6 +313,47 @@ const validRepoName = (v) => typeof v === "string" && v.length >= 1 && v.length 
 function validJobTab(data) {
   if (data.repo === null && data.job === null) return true;
   return validRepoName(data.repo) && typeof data.job === "string" && JOB_ID.test(data.job);
+}
+
+// A comments message names a repository and a job, and lists comments each of the shape the extension keeps.
+function validComments(data) {
+  return validRepoName(data.repo) && typeof data.job === "string" && JOB_ID.test(data.job)
+    && Array.isArray(data.comments) && data.comments.every(validComment);
+}
+
+function validComment(c) {
+  return Object.prototype.toString.call(c) === "[object Object]"
+    && typeof c.id === "string" && /^[A-Za-z0-9-]{1,64}$/.test(c.id)
+    && typeof c.path === "string" && c.path.length > 0 && !/\p{Cc}/u.test(c.path)
+    && Number.isInteger(c.line) && c.line >= 1
+    && (c.end_line === null || (Number.isInteger(c.end_line) && c.end_line >= c.line))
+    && (c.side === "new" || c.side === "old")
+    && typeof c.commit === "string" && /^[0-9a-f]{40}$/.test(c.commit)
+    && typeof c.text === "string";
+}
+
+// Where a comment is: "path:line" or "path:start-end", with "(old side)" for the base side.
+function commentPlace(c) {
+  const lines = c.end_line === null ? `${c.line}` : `${c.line}-${c.end_line}`;
+  return `${c.path}:${lines}${c.side === "old" ? " (old side)" : ""}`;
+}
+
+// Whether a comment was written on an earlier round: its commit isn't the current one for its side (`shas`, the
+// { base, head } of the job's last /changes). False while those aren't known.
+function earlierRound(c, shas) {
+  if (!shas) return false;
+  return c.commit !== (c.side === "old" ? shas.base : shas.head);
+}
+
+// The comments as the feedback endpoint takes them: without the extension's ids.
+function sentComments(list) {
+  return list.map(({ path, line, end_line, side, commit, text }) => ({ path, line, end_line, side, commit, text }));
+}
+
+// The sentence the Merge prompts start with when comments are still unsent, or null when none are.
+function unsentNote(n) {
+  if (!n) return null;
+  return `This job has ${n} unsent comment${n === 1 ? "" : "s"}. Merging doesn't send them.`;
 }
 
 // The repository and job a #/r/<repo>/job/<id> address names, decoded as route() does; null for any other address.
@@ -1442,12 +1492,13 @@ function buildDetail() {
     h("div", { class: "detail-head" },
       h("div", { id: "d-title" }), h("div", { id: "d-track" }), h("div", { id: "d-kpis", class: "kpis" }),
       h("div", { id: "d-leaks" }), h("div", { id: "d-banner" }), h("div", { id: "d-actions", class: "actions" }),
-      h("div", { id: "d-changes" })),
+      h("div", { id: "d-comments" }), h("div", { id: "d-changes" })),
     h("nav", { class: "tabs" }, tabs.map((t) =>
       h("button", { class: `tab${S.tab === t ? " active" : ""}`, dataset: { tab: t }, onclick: () => setTab(t) },
         { live: "Live", files: "Files", usage: "Usage", activity: "Activity" }[t]))),
     h("div", { id: "d-body", class: "tab-body" }),
   );
+  askComments();
   renderDetail(true);
 }
 
@@ -1492,8 +1543,58 @@ function renderDetail(full) {
   renderLeaks(job);
   renderBanner(job);
   renderActions(job);
+  if (full) renderComments(job);
   renderChanges(job);
   renderBody(full);
+}
+
+// ---- line comments from the editor's diff (embedded only) ----
+
+// Embedded with a parent that has spoken: ask the editor for the shown job's unsent comments. Its answer, and every
+// change after, comes as a comments message.
+function askComments() {
+  if (!(EMBED && parentOrigin) || !S.selected) return;
+  if (!S.comments || S.comments.repo !== S.repo || S.comments.job !== S.selected) S.comments = null;
+  postToParent({ type: "showComments", repo: S.repo, job: S.selected });
+}
+
+// The shown job's unsent comments: empty when not embedded, before the parent has spoken or before its answer.
+function unsentComments(job) {
+  if (!(EMBED && parentOrigin)) return [];
+  const c = S.comments;
+  return c && c.repo === S.repo && c.job === job.id ? c.list : [];
+}
+
+// The commits of the job's last /changes, or null before they are known.
+function changeShas(job) {
+  const s = S.changeShas;
+  return s && s.repo === S.repo && s.job === job.id ? s : null;
+}
+
+function renderComments(job) {
+  const el = $("d-comments");
+  if (!el) return;
+  const known = EMBED && parentOrigin && S.comments && S.comments.repo === S.repo && S.comments.job === job.id;
+  if (!known) return fill(el);
+  const list = unsentComments(job);
+  const shas = changeShas(job);
+  // the old side of a renamed file is under its new path in the job's changed files
+  const reviewPath = (c) => (c.side === "old" && shas && shas.renamed.has(c.path) ? shas.renamed.get(c.path) : c.path);
+  fill(el, h("section", { class: "comments" },
+    h("div", { class: "comments-head" }, list.length
+      ? `${list.length} unsent comment${list.length === 1 ? "" : "s"}`
+      : "No unsent comments. Comments written in the job's diff in the editor show here until they are sent."),
+    list.length ? h("ul", { class: "comments-list" }, list.map((c) => h("li", {},
+      h("div", { class: "comment-where" },
+        h("span", { class: "comment-place" }, commentPlace(c)),
+        earlierRound(c, shas) ? h("span", { class: "comment-earlier" }, "Written on an earlier round") : null),
+      h("div", { class: "comment-text" }, c.text),
+      h("div", { class: "buttons" },
+        h("button", { type: "button", class: "small",
+          onclick: () => postToParent(reviewMessage(S.repo, job.id, reviewPath(c))) }, "Open"),
+        h("button", { type: "button", class: "small",
+          onclick: () => postToParent({ type: "deleteComment", repo: S.repo, job: job.id, id: c.id }) }, "Delete")))))
+      : null));
 }
 
 // The files the job's branch changes since its merge-base with the base. Fetched again only when the job moves
@@ -1525,6 +1626,11 @@ async function renderChanges(job) {
     return;
   }
   if (S.selected !== job.id || el.dataset.key !== key) return;
+  if (data.available && data.base && data.head) {  // what the unsent comments' commits are compared with
+    S.changeShas = { repo: S.repo, job: job.id, base: data.base.sha, head: data.head.sha,
+                     renamed: new Map(data.files.filter((f) => f.old_path).map((f) => [f.old_path, f.path])) };
+    renderComments(job);
+  }
   const t = data.totals;
   fill(summary, "Changed files",
     data.available && t.files ? h("span", { class: "changes-totals" },
@@ -1597,13 +1703,15 @@ async function renderBanner(job) {
   }
 }
 
-function textForm(placeholder, submitLabel, onSubmit, cancel) {
+// `allowEmpty()` says whether empty text may go (feedback with line comments may); the field clears once `onSubmit`
+// succeeds.
+function textForm(placeholder, submitLabel, onSubmit, cancel, { allowEmpty = () => false } = {}) {
   // on a phone the keyboard slides up over the page: once it is up, bring the field back into sight
   const ta = h("textarea", { placeholder, onfocus: () => setTimeout(() => ta.scrollIntoView({ block: "nearest" }), 300) });
   const submit = h("button", {
     class: "primary",
     onclick: (e) => act(e.currentTarget, async () => {
-      if (!ta.value.trim()) throw new Error("Write something first.");
+      if (!ta.value.trim() && !allowEmpty()) throw new Error("Write something first.");
       await onSubmit(ta.value);
       ta.value = "";
     }),
@@ -1627,12 +1735,22 @@ function renderActions(job) {
       "Reject job", (text) => post("reject", { text })));
     return [toggle, holder];
   };
+  // A merge prompt's first line: how many comments are unsent when it opens, hidden when none are.
+  const unsentLine = () => h("p", { class: "unsent-note", hidden: true });
+  const opened = (holder, note) => {
+    const text = unsentNote(unsentComments(job).length);
+    fill(note, text);
+    note.hidden = !text;
+    holder.style.display = "grid";
+  };
   const mergeToggle = () => {
     const holder = h("div", { class: "action-form", style: "display:none" });
+    const note = unsentLine();
     const toggle = h("button", { class: "primary", onclick: () => {
-      holder.style.display = holder.style.display === "none" ? "grid" : "none";
+      if (holder.style.display === "none") opened(holder, note);
+      else holder.style.display = "none";
     } }, `Merge PR #${job.pr}…`);
-    holder.append(
+    holder.append(note,
       `Merge PR #${job.pr} into ${job.base}? The factory merges ${job.base} into the branch, waits for the PR's `
         + "checks, has the merger agent fix a conflict or a failing check, then merges. "
         + "A merge can't be undone from here.",
@@ -1643,10 +1761,12 @@ function renderActions(job) {
   };
   const approveToggle = () => {
     const holder = h("div", { class: "action-form", style: "display:none" });
+    const note = unsentLine();
     const toggle = h("button", { class: "primary", onclick: () => {
-      holder.style.display = holder.style.display === "none" ? "grid" : "none";
+      if (holder.style.display === "none") opened(holder, note);
+      else holder.style.display = "none";
     } }, "Approve & merge…");
-    holder.append(
+    holder.append(note,
       `Merge PR #${job.pr} into ${job.base} as it is, without another review? It goes through the merge step: `
         + `the factory merges ${job.base} into the branch, waits for the PR's checks and has the merger agent fix a `
         + "conflict or a failing check, then merges. A merge can't be undone from here.",
@@ -1674,8 +1794,15 @@ function renderActions(job) {
   } else if (job.stage === "needs-human" || job.stage === "approved") {
     if (job.stage === "approved") parts.push(...mergeToggle());
     if (approveEscalation(job)) parts.push(...approveToggle());
+    // the unsent line comments go with the text, in one request; once it is accepted the editor drops them
+    const sendFeedback = async (text) => {
+      const repo = S.repo, list = unsentComments(job);
+      await post("feedback", list.length ? { text, comments: sentComments(list) } : { text });
+      if (list.length) postToParent({ type: "commentsSent", repo, job: job.id, ids: list.map((c) => c.id) });
+    };
     parts.push(textForm("Feedback for the builder. It starts another round with a fresh round budget.",
-      "Send feedback to the builder", (text) => post("feedback", { text })), ...rejectToggle());
+      "Send feedback to the builder", sendFeedback, null, { allowEmpty: () => unsentComments(job).length > 0 }),
+    ...rejectToggle());
   }
   fill(el, ...parts);
 }
@@ -2674,9 +2801,14 @@ if (EMBED) {
       S.beside = msg.repo ? { repo: msg.repo, job: msg.job } : null;
       if (S.state) renderBoard();
     }
-    // the parent has spoken: the shown job's Changed files now open the editor's diff
+    if (msg.type === "comments" && msg.repo === S.repo && msg.job === S.selected) {  // another job's list is ignored
+      S.comments = { repo: msg.repo, job: msg.job, list: msg.comments };
+      if (S.jobs[S.selected]) renderComments(S.jobs[S.selected]);
+    }
+    // the parent has spoken: the shown job's Changed files now open the editor's diff, and it has comments to ask for
     const job = first ? S.jobs[S.selected] : null;
     if (job && $("d-changes")) {
+      askComments();
       delete $("d-changes").dataset.key;
       renderChanges(job);
     }

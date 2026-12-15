@@ -98,8 +98,34 @@ its commits isn't in the local repository, or this version of VS Code has no mul
 In a browser, the same button opens the pull request's files on GitHub, and is shown only once the job has a pull
 request.
 
+## Comment on lines in the diff
+
+While a job is waiting in `needs-human` or `approved`, you can comment on its diff as you would on a pull request,
+and send the comments to the builder with your feedback. The stage is read when you open the diff, so open it again
+after the job moves on.
+
+- **Write.** Hover over a line on either side of a file's diff and click **+**, or select several lines first to
+  comment on all of them. Type the comment and click **Comment**. **Reply** in a thread adds another comment on the
+  same lines. Nothing can be written on the empty side of an added or deleted file.
+- **Change.** Each comment is marked **Not sent**. Its **Edit** and **Delete** buttons change or remove it; a
+  thread goes when its last comment does. A comment with no text isn't kept.
+- **Kept.** Comments are kept by the extension until they are sent, per repository and job, through closing the
+  diff, reloading the window and restarting VS Code. Opening the diff again shows them on the lines they were
+  written on. A comment written on an earlier round's commits is no longer shown in the newer diff, but is still
+  kept and listed. Nothing is sent to the server or to GitHub while you write.
+- **Send.** The job's page in the Factory tabs lists the unsent comments under its buttons: where each one is, its
+  text, **Open** (the file's diff) and **Delete**. A comment written on commits from an earlier round is marked
+  "Written on an earlier round". **Send feedback to the builder** sends your text and all the listed comments as one
+  feedback round; with comments, the text may be empty. Once the server takes them, the comments are dropped. If
+  it refuses them or can't be reached, the page shows why and they stay.
+- **Merge.** When comments are still unsent, **Merge PR** and **Approve & merge** say how many before you confirm.
+  Merging neither sends nor drops them.
+
+After a job is merged or rejected, its comments are still listed on its page and can be deleted, but not sent. In
+a browser, the page shows no comments.
+
 ## Not yet
 
-The extension doesn't show counts of running jobs or jobs that need you, can't add a repository to the list, has
-no command to stop the server, and doesn't send comments from the diff as feedback. Use the board's Settings view or `factory add` for repositories, and
-`factory stop` to stop the server.
+The extension doesn't show counts of running jobs or jobs that need you, can't add a repository to the list, and has
+no command to stop the server. Use the board's Settings view or `factory add` for repositories, and `factory stop`
+to stop the server.

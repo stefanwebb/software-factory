@@ -72,10 +72,12 @@ const BOARD_STYLE = "html, body { margin: 0; padding: 0; width: 100%; height: 10
   + " iframe { display: block; border: 0; width: 100%; height: 100%; }";
 
 // Sends the frame the editor's theme ({ type: "theme", kind, colors }, as the page's acceptMessage takes it) on
-// load and on every theme change, and relays the page's { type: "open", url }, { type: "openJob", … } and
-// { type: "review", repo, job, path? } to the extension, each as a new object with only those fields. The last
-// well-formed { type: "jobTab", repo, job } from the extension goes to the frame on receipt and on every load. A job
-// tab passes `state` ({ repo, job, issue, title }), kept for VS Code to restore it with.
+// load and on every theme change, and relays the page's { type: "open", url }, { type: "openJob", … },
+// { type: "review", repo, job, path? } and its well-formed { type: "showComments", repo, job },
+// { type: "deleteComment", repo, job, id } and { type: "commentsSent", repo, job, ids } to the extension, each as a new
+// object with only those fields. The last well-formed { type: "jobTab", repo, job } from the extension goes to the
+// frame on receipt and on every load; a well-formed { type: "comments", repo, job, comments } goes to it on receipt,
+// rebuilt the same way. A job tab passes `state` ({ repo, job, issue, title }), kept for VS Code to restore it with.
 function frameScript(origin, state) {
   return `(function () {
   const vscode = acquireVsCodeApi();
@@ -112,6 +114,33 @@ function frameScript(origin, state) {
     return typeof data.repo === "string" && data.repo.length >= 1 && data.repo.length <= ${MAX_REPO}
       && !/\\p{Cc}/u.test(data.repo) && typeof data.job === "string" && JOB_ID.test(data.job);
   }
+  // the comment messages: a repository and a job always, and ids, paths, lines, sides and commits of their shape
+  const validRepo = (v) => typeof v === "string" && v.length >= 1 && v.length <= ${MAX_REPO} && !/\\p{Cc}/u.test(v);
+  const validJob = (v) => typeof v === "string" && JOB_ID.test(v);
+  const validId = (v) => typeof v === "string" && /^[A-Za-z0-9-]{1,64}$/.test(v);
+  function cleanComment(c) {
+    if (!c || typeof c !== "object" || !validId(c.id) || typeof c.path !== "string" || !c.path
+        || /\\p{Cc}/u.test(c.path) || !Number.isInteger(c.line) || c.line < 1
+        || !(c.end_line === null || (Number.isInteger(c.end_line) && c.end_line >= c.line))
+        || (c.side !== "new" && c.side !== "old") || typeof c.commit !== "string" || !/^[0-9a-f]{40}$/.test(c.commit)
+        || typeof c.text !== "string") return null;
+    return { id: c.id, path: c.path, line: c.line, end_line: c.end_line, side: c.side, commit: c.commit, text: c.text };
+  }
+  function cleanComments(data) {
+    if (!validRepo(data.repo) || !validJob(data.job) || !Array.isArray(data.comments)) return null;
+    const list = data.comments.map(cleanComment);
+    return list.every(Boolean) ? { type: "comments", repo: data.repo, job: data.job, comments: list } : null;
+  }
+  function cleanPageComments(data) {
+    if (!validRepo(data.repo) || !validJob(data.job)) return null;
+    const out = { type: data.type, repo: data.repo, job: data.job };
+    if (data.type === "showComments") return out;
+    if (data.type === "deleteComment" && validId(data.id)) return Object.assign(out, { id: data.id });
+    if (data.type === "commentsSent" && Array.isArray(data.ids) && data.ids.every(validId)) {
+      return Object.assign(out, { ids: data.ids.slice() });
+    }
+    return null;
+  }
   frame.addEventListener("load", () => {
     sendTheme();
     sendJobTab();
@@ -122,6 +151,11 @@ function frameScript(origin, state) {
     const data = event.data;
     if (!data || typeof data !== "object") return;
     if (event.source !== frame.contentWindow) {  // from the extension
+      if (data.type === "comments") {
+        const list = cleanComments(data);
+        if (list && frame.contentWindow) frame.contentWindow.postMessage(list, ORIGIN);
+        return;
+      }
       if (data.type !== "jobTab" || !validJobTab(data)) return;
       jobTab = { type: "jobTab", repo: data.repo, job: data.job };
       sendJobTab();
@@ -141,6 +175,10 @@ function frameScript(origin, state) {
       const review = { type: "review", repo: data.repo, job: data.job };
       if (typeof data.path === "string") review.path = data.path;
       vscode.postMessage(review);
+    }
+    if (data.type === "showComments" || data.type === "deleteComment" || data.type === "commentsSent") {
+      const out = cleanPageComments(data);
+      if (out) vscode.postMessage(out);
     }
   });
 })();`;
