@@ -171,8 +171,11 @@ breakpoint (1100px) the board scrolls sideways instead, and on a phone it shows 
 | **Next steps** | Open follow-ups that agents suggested, across all jobs, newest first. |
 | **Done** | Only when opened: the last 30 merged or rejected jobs, newest first, with their total spend. |
 
-A job's card shows its issue number, a link to its PR, the stage, the title,
-round, risk, the review verdicts, cost and elapsed time. Once the merge step
+A job's card shows its issue number, a link to its PR, the stage and the title,
+then a footer line with the round on the left and the cost and elapsed time on
+the right, and below it the badges: risk, the review verdicts and (see below)
+checks. A card with no badges has no second line, and on a narrow card the
+round shows as `2/3`. Once the merge step
 has waited for the PR's checks, a `checks` pill shows the last verdict it saw
 (`✓` for PASS, `✗` for FAIL, `?` when there were no checks or they didn't
 finish in time). A card in **Merging** says where it stands in the

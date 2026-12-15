@@ -534,6 +534,11 @@ function jobCard(job) {
   const finished = bucket(job) === "done";
   const need = callToAction(job) || mergeStatus(job);
   const reviews = Object.entries(job.reviews || {});
+  const badges = [
+    job.intake && job.intake.risk && !finished ? h("span", { class: "pill" }, `${job.intake.risk} risk`) : null,
+    job.ci && !finished ? verdictPill("checks", job.ci) : null,
+    ...(finished ? [] : reviews.map(([r, v]) => verdictPill(r, v))),
+  ].filter(Boolean);
   return h("div", {
       class: `card${S.selected === job.id ? " selected" : ""}${finished ? " finished" : ""}`,
       role: "button",
@@ -553,15 +558,14 @@ function jobCard(job) {
       need.url ? h("a", { href: need.url, target: "_blank", rel: "noopener", onclick: (e) => e.stopPropagation() },
         need.text) : need.text,
       need.why ? h("span", { class: "why" }, need.why) : null) : null,
-    h("div", { class: "meta" },
-      job.round ? h("span", {}, `round ${job.round}/${job.round_limit}`) : null,
-      job.intake && job.intake.risk && !finished ? h("span", { class: "pill" }, `${job.intake.risk} risk`) : null,
-      job.ci && !finished ? verdictPill("checks", job.ci) : null,
-      finished ? null : reviews.map(([r, v]) => verdictPill(r, v)),
+    h("div", { class: "card-foot" },
+      job.round ? h("span", { class: "round", title: `round ${job.round} of ${job.round_limit}` },
+        h("span", { class: "word" }, "round "), `${job.round}/${job.round_limit}`) : null,
       h("span", { class: "spacer" }),
       h("span", {}, fmtUSD(job.totals.cost_usd)),
       h("span", {}, "·"),
       since(job.started, job.ended)),
+    badges.length ? h("div", { class: "card-badges" }, badges) : null,
   );
 }
 
