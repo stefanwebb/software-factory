@@ -38,8 +38,8 @@ USAGE_EXIT = 2
 
 USAGE = ("usage: browser run [--wait=<seconds>] [--window-size=<W>,<H>] <step>... "
          "(steps: goto <url>, wait <selector>, click <selector>, type <selector> <text>, press <key>, "
-         "screenshot <path>, dom, text <selector>)")
-ARITY = {"goto": 1, "wait": 1, "click": 1, "type": 2, "press": 1, "screenshot": 1, "dom": 0, "text": 1}
+         "screenshot <path>, dom, text <selector>, eval <expression>)")
+ARITY = {"goto": 1, "wait": 1, "click": 1, "type": 2, "press": 1, "screenshot": 1, "dom": 0, "text": 1, "eval": 1}
 # key: (code, windowsVirtualKeyCode, text)
 KEYS: dict[str, tuple[str, int, str]] = {
     "Enter": ("Enter", 13, "\r"), "Tab": ("Tab", 9, ""), "Escape": ("Escape", 27, ""),
@@ -332,6 +332,11 @@ class Runner:
     def text(self, selector: str) -> None:
         self.wait(selector)
         self.print(evaluate(self.session, f"{query(selector)}.innerText"))
+
+    def eval(self, expression: str) -> None:
+        """Run the expression once, without waiting: strings print as-is, other values as JSON."""
+        value = evaluate(self.session, expression)
+        self.print(value if value is None or isinstance(value, str) else json.dumps(value))
 
     def print(self, value: Any) -> None:
         self.out.write(f"{'' if value is None else value}\n")
