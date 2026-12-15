@@ -72,9 +72,10 @@ const BOARD_STYLE = "html, body { margin: 0; padding: 0; width: 100%; height: 10
   + " iframe { display: block; border: 0; width: 100%; height: 100%; }";
 
 // Sends the frame the editor's theme ({ type: "theme", kind, colors }, as the page's acceptMessage takes it) on
-// load and on every theme change, and relays the page's { type: "open", url } and { type: "openJob", … } to the
-// extension. The last well-formed { type: "jobTab", repo, job } from the extension goes to the frame on receipt and
-// on every load. A job tab passes `state` ({ repo, job, issue, title }), kept for VS Code to restore it with.
+// load and on every theme change, and relays the page's { type: "open", url }, { type: "openJob", … } and
+// { type: "review", repo, job, path? } to the extension, each as a new object with only those fields. The last
+// well-formed { type: "jobTab", repo, job } from the extension goes to the frame on receipt and on every load. A job
+// tab passes `state` ({ repo, job, issue, title }), kept for VS Code to restore it with.
 function frameScript(origin, state) {
   return `(function () {
   const vscode = acquireVsCodeApi();
@@ -134,6 +135,12 @@ function frameScript(origin, state) {
         if (typeof data[key] === type) out[key] = data[key];
       }
       vscode.postMessage(out);
+    }
+    if (data.type === "review" && typeof data.repo === "string" && typeof data.job === "string"
+        && (data.path === undefined || typeof data.path === "string")) {
+      const review = { type: "review", repo: data.repo, job: data.job };
+      if (typeof data.path === "string") review.path = data.path;
+      vscode.postMessage(review);
     }
   });
 })();`;

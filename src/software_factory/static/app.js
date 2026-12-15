@@ -280,6 +280,8 @@ function applyTheme({ scheme, tokens: values }) {
 //       open this address outside the page (an outside link was clicked)
 //       { type: "openJob", repo: string, job: string, issue: number, title: string }
 //       show this job in the editor's job tab (a job was chosen): names only, the extension builds the address
+//       { type: "review", repo: "<name>", job: "<job id>", path?: "<path>" }
+//       review this job's changes (one file when `path` is given); the editor finds the commits itself
 // Only a vscode-webview:// parent is listened to, and the page posts only to the origin of the last message it
 // accepted, never to "*" and never before one: it can't read its parent's origin otherwise.
 function acceptMessage(event, parent, self) {
@@ -350,6 +352,19 @@ function openExternal(url) {
   const outside = EMBED && parentOrigin ? externalUrl(url, location.origin) : null;
   if (outside) postToParent({ type: "open", url: outside });
   else window.open(url, "_blank", "noopener");
+}
+
+// The page's ask to the editor to show a job's changes, or one file's: names only, never commits or addresses.
+function reviewMessage(repo, jobId, path) {
+  const msg = { type: "review", repo, job: jobId };
+  if (typeof path === "string") msg.path = path;
+  return msg;
+}
+
+// A pull request's files page on GitHub, or null when there is no pull request address.
+function prFilesUrl(url) {
+  if (typeof url !== "string" || !url) return null;
+  return url.replace(/\/+$/, "") + "/files";
 }
 
 function stagePill(job) {
@@ -1488,7 +1503,8 @@ const CHANGE_STATUS = { added: "A", modified: "M", deleted: "D", renamed: "R" };
 async function renderChanges(job) {
   const el = $("d-changes");
   const finished = job.runs.filter((r) => r.status !== "running").length;
-  const key = `${job.id}:${job.stage}:${job.round}:${job.active}:${finished}`;
+  const inEditor = EMBED && !!parentOrigin;  // VS Code mode: Review and file rows open the editor's diff
+  const key = `${job.id}:${job.stage}:${job.round}:${job.active}:${finished}:${inEditor}:${!!job.pr_url}`;
   if (el.dataset.key === key) return;
   const sameJob = el.dataset.job === job.id;
   el.dataset.key = key;
@@ -1516,9 +1532,18 @@ async function renderChanges(job) {
       h("span", { class: "add" }, `+${t.additions}`), " ", h("span", { class: "del" }, `−${t.deletions}`)) : null);
   if (!data.available) return fill(body, h("p", { class: "fine" }, data.message));
   if (!data.files.length) return fill(body, h("p", { class: "fine" }, "The branch doesn't change any files yet."));
-  fill(body, h("ul", { class: "changes-list" }, data.files.map((f) => h("li", {},
+  const review = inEditor
+    ? h("button", { type: "button", class: "small change-review",
+      onclick: () => postToParent(reviewMessage(S.repo, job.id)) }, "Review changes")
+    : prFilesUrl(job.pr_url) ? h("button", { type: "button", class: "small change-review",
+      onclick: () => openExternal(prFilesUrl(job.pr_url)) }, "Review changes") : null;
+  const pathText = (f) => f.old_path ? `${f.old_path} → ${f.path}` : f.path;
+  fill(body, review, h("ul", { class: "changes-list" }, data.files.map((f) => h("li", {},
     h("span", { class: `change-status ${f.status}`, title: f.status }, CHANGE_STATUS[f.status] || f.status),
-    h("span", { class: "change-path" }, f.old_path ? `${f.old_path} → ${f.path}` : f.path),
+    inEditor && !f.binary
+      ? h("button", { type: "button", class: "change-path change-open",
+        onclick: () => postToParent(reviewMessage(S.repo, job.id, f.path)) }, pathText(f))
+      : h("span", { class: "change-path" }, pathText(f)),
     f.binary ? h("span", { class: "change-counts" }, "binary")
       : h("span", { class: "change-counts" }, h("span", { class: "add" }, `+${f.additions}`), " ",
         h("span", { class: "del" }, `−${f.deletions}`))))));
@@ -2642,11 +2667,18 @@ if (EMBED) {
   window.addEventListener("message", (e) => {
     const msg = acceptMessage(e, window.parent, window);
     if (!msg) return;
+    const first = !parentOrigin;
     parentOrigin = e.origin;
     if (msg.type === "theme") applyTheme(themeTokens(msg.kind, msg.colors));
     if (msg.type === "jobTab") {
       S.beside = msg.repo ? { repo: msg.repo, job: msg.job } : null;
       if (S.state) renderBoard();
+    }
+    // the parent has spoken: the shown job's Changed files now open the editor's diff
+    const job = first ? S.jobs[S.selected] : null;
+    if (job && $("d-changes")) {
+      delete $("d-changes").dataset.key;
+      renderChanges(job);
     }
   });
   // outside links go to the editor; propagation goes on, so a card's own link handlers still keep it shut

@@ -1084,6 +1084,33 @@ def test_embed_mode():
     assert out == [True, True, False, False, False, False, False]
 
 
+def test_app_js_review_message():
+    out = _run_app_js(("reviewMessage",), "[reviewMessage('r', '1-x'), reviewMessage('r', '1-x', 'a/b.py'),"
+                      " reviewMessage('r', '1-x', null)]")
+    assert out == [{"type": "review", "repo": "r", "job": "1-x"},
+                   {"type": "review", "repo": "r", "job": "1-x", "path": "a/b.py"},
+                   {"type": "review", "repo": "r", "job": "1-x"}]
+
+
+def test_app_js_pr_files_url():
+    cases = ["https://github.com/o/r/pull/3", "https://github.com/o/r/pull/3/", None, "", 3]
+    out = _run_app_js(("prFilesUrl",), f"{json.dumps(cases)}.map((u) => prFilesUrl(u))")
+    assert out == ["https://github.com/o/r/pull/3/files"] * 2 + [None] * 3
+
+
+def test_app_js_review_changes_button():
+    from importlib import resources
+    js = resources.files("software_factory").joinpath("static/app.js").read_text()
+    body = js[js.index("async function renderChanges("):]
+    body = body[:body.index("\n}\n")]
+    assert "innerHTML" not in body
+    assert "postToParent(reviewMessage(S.repo, job.id))" in body
+    assert "postToParent(reviewMessage(S.repo, job.id, f.path))" in body
+    assert "openExternal(prFilesUrl(job.pr_url))" in body
+    assert "inEditor && !f.binary" in body  # binary rows stay text
+    assert "${inEditor}:${!!job.pr_url}" in body  # a new mode or PR rebuilds the section
+
+
 def test_app_js_approve_escalation():
     def job(stage, *requests):
         return {"stage": stage, "requests": [{"step": s, "cause": c} for s, c in requests]}

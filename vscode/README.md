@@ -13,6 +13,9 @@ mode (`?embed=vscode`), so the board takes the editor's theme and outside links 
 - Choosing a job on the board opens it in one job tab beside the board, without the side list of jobs or the link
   back to the board. Choosing another job reuses that tab, wherever it is, and the board marks the job open beside
   it. Both tabs come back after a window reload.
+- On a job's page, **Review changes** opens the job's changes in VS Code's multi-file diff editor, and a click on a
+  changed file opens its diff. Both are read from the local repository; when that can't be done, a message says
+  why and offers the pull request on GitHub.
 
 It works in desktop VS Code on macOS and Linux, in windows on local folders. It isn't published to the Marketplace.
 

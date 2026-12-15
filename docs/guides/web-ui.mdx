@@ -504,7 +504,10 @@ Under the buttons, **Changed files** lists what the job's branch changes, the wa
 where the branch left the base to the branch's latest commit, so what a merge of the base brought in isn't
 listed. The line beside the heading gives the totals (`3 files changed, +12 −4`), and each row has a status
 letter (`A` added, `M` modified, `D` deleted, `R` renamed; hover it for the word), the path (`old → new` for a
-rename) and the lines added and removed, or `binary`. Paths are plain text, in a browser and in VS Code alike.
+rename) and the lines added and removed, or `binary`. Once the job has a pull request, **Review changes** above
+the list opens the pull request's files on GitHub; in a browser the paths are plain text. In the
+[VS Code extension](/guides/vscode#review-a-jobs-changes), the button and each text file's path open the changes
+in the editor's diff instead.
 The list comes from the factory's own copy of the repository, with no fetch, and reloads when the job moves on
 (a new stage or round, a run finishing). Click the heading to fold it away. A muted line takes the list's place
 when there is nothing to show: the branch changes no files yet, the job has no branch yet (before intake accepts
@@ -709,7 +712,9 @@ origin starts with `vscode-webview://`; it posts only to the origin of the last 
   replaces the last theme whole.
 - **To the page:** `{ type: "jobTab", repo, job }`, the job open in VS Code's job tab beside the board, or both
   `null` when none is. The board marks that job's card and graph node.
-- **From the page:** `{ type: "open", url }`, with an `https:` address on another site, for VS Code to open.
+- **From the page:** `{ type: "open", url }`, with an `https:` address on another site, for VS Code to open; and
+  `{ type: "review", repo, job, path? }`, to show a job's changes (one file's, with `path`) in the diff editor. It
+  names the job only: the extension looks up the commits and files itself.
 - **From the page:** `{ type: "openJob", repo, job, issue, title }`, when a job the page knows is chosen after VS Code
   has spoken. The page doesn't show the job itself: VS Code shows it in its job tab. It carries names only; VS Code
   builds the job's address.
