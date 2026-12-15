@@ -353,8 +353,11 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
   font-variant-numeric: tabular-nums;
 }
 .column-head .caption { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
-/* collapsed, Done is a narrow strip: its arrows button with the count under it */
-.column.done.collapsed .column-head { flex-direction: column; padding: 9px 6px; }
+/* collapsed, Done is a narrow strip: its button, arrows pointing down, with the count under it, both as wide as the wider */
+.column.done.collapsed .column-head { flex-direction: column; align-items: stretch; padding: 9px 2px; }
+.column.done.collapsed .done-toggle { padding: 2px 4px; }
+.done-glyph { display: inline-block; }
+.column.done.collapsed .done-glyph { transform: rotate(-90deg); }
 .column.done.collapsed .column-head :is(.dot, h2, .caption) { display: none; }
 .column.done.collapsed { background: transparent; }  /* collapsed, no panel: just the button and the count on the page */
 .column-body { flex: 1; overflow-y: auto; padding: 3px 10px 12px; display: flex; flex-direction: column; gap: 8px; }
