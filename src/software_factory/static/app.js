@@ -798,9 +798,6 @@ function renderKanban(groups) {
   root.classList.toggle("no-done", !S.showDone);
   const st = S.state;
   const captions = st ? {
-    queue: [`label “${st.config.labels.queue}”`,
-      groups.queue.some((i) => (i.blocked_by || []).length) ? "blocked issues wait their turn" : null]
-      .filter(Boolean).join(" · "),
     running: `${Object.values(S.jobs).filter(holdsSlot).length}/${st.config.concurrency} slots`,
     done: groups.done.length ? fmtUSD(groups.done.reduce((a, j) => a + j.totals.cost_usd, 0)) : "",
   } : {};

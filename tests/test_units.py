@@ -1022,9 +1022,11 @@ def test_top_bar_shows_base_checks():
         start = css.index(f"@media {query} {{")
         return css[start:css.index("\n}\n", start)]
     assert "base-checks" not in block("(max-width: 1100px)") and "base-pill" not in block("(max-width: 1100px)")
+    shared = block("(max-width: 600px), (max-width: 900px) and (max-height: 500px)")  # upright or sideways
+    assert ".base-pill .long { display: none; }" in shared and ".base-pill .short { display: inline; }" in shared
+    assert re.search(r"a\.base-pill \{ min-height: 44px; \}", shared)
     phone = block("(max-width: 600px)")
-    assert ".base-pill .long { display: none; }" in phone and ".base-pill .short { display: inline; }" in phone
-    assert re.search(r"a\.base-pill \{ min-height: 44px; \}", phone)
+    assert "base-pill" not in phone and ".base-checks { flex: 0 1 auto; }" in phone  # moved, not copied
     assert re.search(r"^\.base-pill \.short \{ display: none; \}", css, re.M)
 
 
@@ -1046,7 +1048,8 @@ def test_app_js_board_has_a_merging_column():
     start = js.index("const captions = st ? {")
     captions = js[start:js.index("} : {};", start)]
     assert "merging:" not in captions
-    assert all(key in captions for key in ("queue:", "running:", "done:"))
+    assert "queue:" not in captions
+    assert all(key in captions for key in ("running:", "done:"))
     start = css.index("\n.kanban {")
     assert "repeat(6, minmax(250px, 1fr))" in css[start:css.index("}", start)]
     start = css.index(".kanban.no-done {")
@@ -1439,7 +1442,7 @@ def test_app_js_reorders_the_queue():
     assert "{ reorder: true }" in body("renderKanban")
     rail = body("renderRail")
     assert "cardsFor(key, items)" in rail and "reorder" not in rail
-    assert "blocked issues wait their turn" in js
+    assert "blocked issues wait their turn" not in js
     html = static.joinpath("index.html").read_text()
     assert '<div id="queue-live" class="visually-hidden" aria-live="polite"></div>' in html
     css = static.joinpath("app.css").read_text()
