@@ -19,7 +19,7 @@ the server is up another starts with a spec-writer that runs all session and
 is asked to pause, so its card says it is pausing after spec.
 Everything lives in a temporary folder (or --dir), and $FACTORY_HOME points
 there too, so this machine's list of repositories and its settings are neither
-read nor changed. Ctrl-C (or SIGTERM) stops it.
+read nor changed. Ctrl-C (or SIGTERM) stops it, and so does Shut down server… in #/settings, as Ctrl-C does.
 
 The page is at http://127.0.0.1:<port>/ and the demo repository is `repo`:
 its views are #/r/repo, #/r/repo/graph, #/r/repo/pipeline, #/r/repo/usage,

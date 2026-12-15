@@ -1122,6 +1122,37 @@ def test_app_js_pr_files_url():
     assert out == ["https://github.com/o/r/pull/3/files"] * 2 + [None] * 3
 
 
+def test_app_js_shutdown_question():
+    repos = {"a": {"state": {"jobs": [{"active": True}, {"active": False}, {"active": "yes"}]}},
+             "b": {"state": None},
+             "c": {"state": {"jobs": [{"active": True}, {"active": True}, {}]}}}
+    out = _run_app_js(("runningJobs", "shutdownQuestion"),
+                      f"[runningJobs({json.dumps(repos)}), runningJobs({{}}), [0, 1, 3].map(shutdownQuestion)]")
+    question = "Shut down the factory server? The menu bar icon closes too."
+    assert out[0] == 3 and out[1] == 0
+    assert out[2] == [question] + [
+        f"{question} {n} job(s) are running; stopping the server cancels their steps, and you can resume them later."
+        for n in (1, 3)]
+
+
+def test_app_js_shutdown_button():
+    from importlib import resources
+    static = resources.files("software_factory").joinpath("static")
+    js = static.joinpath("app.js").read_text()
+    render = js[js.index("function renderServerSettings("):]
+    render = render[:render.index("\n}\n")]
+    button = render[render.index('h("button", { class: "danger"'):]
+    assert "disabled: off" in button[:button.index("Shut down server…")]
+    body = js[js.index("async function shutDown("):]
+    body = body[:body.index("\n}\n")]
+    assert 0 <= body.index("ask(") < body.index('api("POST", "/api/shutdown"')
+    assert "S.stopped = true" in body and "S.es.close()" in body and '$("stopped").hidden = false' in body
+    html = static.joinpath("index.html").read_text()
+    stopped = html[html.index('id="stopped"'):]
+    stopped = stopped[:stopped.index("</div>")]
+    assert " hidden>" in stopped and "<code>factory serve</code>" in stopped
+
+
 def test_app_js_review_changes_button():
     from importlib import resources
     js = resources.files("software_factory").joinpath("static/app.js").read_text()

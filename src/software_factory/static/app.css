@@ -321,6 +321,7 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
 .settings .why { color: var(--bad); white-space: pre-wrap; }
 .settings code { font: 12.5px var(--mono); }
 .settings ul.notes { color: var(--muted); font-size: 12px; margin: 10px 0 0; padding-left: 18px; }
+.settings .shutdown { margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--border); }  /* apart from the fields */
 .repo-row { display: flex; align-items: flex-start; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border); }
 .repo-row .what { flex: 1; min-width: 0; }
 .repo-row .fine { margin: 2px 0 0; word-break: break-all; }
