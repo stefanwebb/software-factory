@@ -2789,6 +2789,8 @@ def test_vsix_manifest_and_content_types(tmp_path):
     assert [n for n in names if n.startswith("extension/")] == [f"extension/{rel}" for rel, _ in
                                                                  vsix.shipped_files(ROOT / "vscode")] + [
         "extension/fingerprint.json"]
+    for icon in ("media/factory-light.svg", "media/factory-dark.svg"):
+        assert icon in [rel for rel, _ in vsix.shipped_files(ROOT / "vscode")] and f"extension/{icon}" in names
     bare = tmp_path / "bare"
     bare.mkdir()
     (bare / "package.json").write_text(json.dumps({"name": "a&b", "description": "<x>"}))
@@ -2927,6 +2929,7 @@ def test_wheel_contains_the_extension(tmp_path):
     package = tmp_path / "unpacked" / "software_factory"
     shipped = [rel for rel, _ in vsix.shipped_files(ROOT / "vscode")]
     assert "package.json" in shipped and "lib/update.js" in shipped
+    assert "media/factory-light.svg" in shipped and "media/factory-dark.svg" in shipped
     assert [rel for rel, _ in vsix.shipped_files(package / "vscode_extension")] == shipped
     assert vsix.source_dir(package) == package / "vscode_extension"
     assert vsix.fingerprint(package / "vscode_extension") == vsix.fingerprint(ROOT / "vscode")
