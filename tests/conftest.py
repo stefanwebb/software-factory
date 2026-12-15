@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import json
+import os
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -49,6 +53,14 @@ def sh(cwd: Path, *cmd: str) -> str:
     return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout
 
 
+def write_atomically(path: Path, text: str) -> None:
+    """Write `text` to a temporary file next to `path`, then move it into place, so a reader never sees it partly
+    written. Callers hold a lock, so the fixed temporary name is never shared."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
+
+
 @dataclass
 class Sandbox:
     repo: Path
@@ -69,81 +81,83 @@ class Sandbox:
     def gh_calls(self) -> list[list[str]]:
         return self.gh().get("calls", [])
 
+    @contextmanager
+    def change_gh(self) -> Iterator[dict]:
+        """Change the fake gh's state under its lock (gh.lock, as tests/fake_bin/gh takes it) and replace the file
+        atomically; nothing is written if the block raises."""
+        with self.gh_state.with_suffix(".lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            state = self.gh()
+            yield state
+            write_atomically(self.gh_state, json.dumps(state))
+
     def add_issue(self, number: int, title: str, labels=("factory",), author: str | None = "alice",
                   body="Please add it.", label_events=True) -> None:
         """An open issue; each initial label gets a label event by the operator unless `label_events` is off.
 
         `author=None` is an issue whose author account was deleted."""
-        state = self.gh()
-        state["issues"][str(number)] = {
-            "number": number, "title": title, "body": body, "author": {"login": author} if author else None,
-            "labels": list(labels), "state": "OPEN", "url": f"https://github.com/acme/demo/issues/{number}",
-            "comments": [], "edits": [],
-            "label_events": [{"label": name, "actor": "operator", "at": self._stamp(state)}
-                             for name in labels] if label_events else [],
-        }
-        self.gh_state.write_text(json.dumps(state))
+        with self.change_gh() as state:
+            state["issues"][str(number)] = {
+                "number": number, "title": title, "body": body, "author": {"login": author} if author else None,
+                "labels": list(labels), "state": "OPEN", "url": f"https://github.com/acme/demo/issues/{number}",
+                "comments": [], "edits": [],
+                "label_events": [{"label": name, "actor": "operator", "at": self._stamp(state)}
+                                 for name in labels] if label_events else [],
+            }
 
     def set_labels(self, number: int, labels) -> None:
-        state = self.gh()
-        state["issues"][str(number)]["labels"] = list(labels)
-        self.gh_state.write_text(json.dumps(state))
+        with self.change_gh() as state:
+            state["issues"][str(number)]["labels"] = list(labels)
 
     def close_issue(self, number: int, merged_pr: int | None = None, reason: str = "COMPLETED") -> None:
         """Close an issue with state reason `reason`; with `merged_pr`, as closed by that pull request, merged."""
-        state = self.gh()
-        issue = state["issues"][str(number)]
-        issue["state"], issue["state_reason"] = "CLOSED", reason
-        if merged_pr is not None:
-            issue["closed_by_pr"] = merged_pr
-            pr = state["prs"].setdefault(str(merged_pr), {
-                "number": merged_pr, "url": f"https://github.com/acme/demo/pull/{merged_pr}", "head": "elsewhere",
-                "base": "main", "title": f"Closes #{number}", "body": f"Closes #{number}", "isDraft": False,
-                "createdAt": "2026-01-01T00:00:00Z", "comments": [], "reviews": [], "review_comments": []})
-            pr["state"] = "MERGED"
-        self.gh_state.write_text(json.dumps(state))
+        with self.change_gh() as state:
+            issue = state["issues"][str(number)]
+            issue["state"], issue["state_reason"] = "CLOSED", reason
+            if merged_pr is not None:
+                issue["closed_by_pr"] = merged_pr
+                pr = state["prs"].setdefault(str(merged_pr), {
+                    "number": merged_pr, "url": f"https://github.com/acme/demo/pull/{merged_pr}", "head": "elsewhere",
+                    "base": "main", "title": f"Closes #{number}", "body": f"Closes #{number}", "isDraft": False,
+                    "createdAt": "2026-01-01T00:00:00Z", "comments": [], "reviews": [], "review_comments": []})
+                pr["state"] = "MERGED"
 
     def edit_body_as(self, number: int, login: str, body: str) -> str:
         """Edit the issue's body as `login`; returns the edit's time."""
-        state = self.gh()
-        issue, at = state["issues"][str(number)], self._stamp(state)
-        issue["body"] = body
-        issue["edits"].append({"at": at, "editor": login})
-        self.gh_state.write_text(json.dumps(state))
+        with self.change_gh() as state:
+            issue, at = state["issues"][str(number)], self._stamp(state)
+            issue["body"] = body
+            issue["edits"].append({"at": at, "editor": login})
         return at
 
     def relabel(self, number: int, actor: str = "operator", label: str = "factory") -> str:
         """Remove and re-apply `label`: a new label event; returns its time."""
-        state = self.gh()
-        issue, at = state["issues"][str(number)], self._stamp(state)
-        if label not in issue["labels"]:
-            issue["labels"].append(label)
-        issue["label_events"].append({"label": label, "actor": actor, "at": at})
-        self.gh_state.write_text(json.dumps(state))
+        with self.change_gh() as state:
+            issue, at = state["issues"][str(number)], self._stamp(state)
+            if label not in issue["labels"]:
+                issue["labels"].append(label)
+            issue["label_events"].append({"label": label, "actor": actor, "at": at})
         return at
 
     def set_offline(self, flag: bool) -> None:
-        state = self.gh()
-        state["offline"] = flag
-        self.gh_state.write_text(json.dumps(state))
+        with self.change_gh() as state:
+            state["offline"] = flag
 
     def set_ci(self, mode: str | None = None, **fields) -> None:
         """How the fake gh plays PR checks: `mode` is auto, pass, fail, none, status or flaky; `fields` are
         ci_late, ci_pending, ci_stale, ci_base_moves, ci_log, ci_rerun_stale or ci_rerun_error (see fake_bin/gh)."""
-        state = self.gh()
-        if mode is not None:
-            state["ci"] = mode
-        state.update(fields)
-        self.gh_state.write_text(json.dumps(state))
+        with self.change_gh() as state:
+            if mode is not None:
+                state["ci"] = mode
+            state.update(fields)
 
     def set_base_ci(self, plays: dict | None = None, **fields) -> None:
         """How the fake gh plays a base commit's checks: `plays` is base_ci, {"<sha>" or "*": {"<job>": state}};
         `fields` are base_ci_error, base_ci_pending or ci_from_base (see fake_bin/gh)."""
-        state = self.gh()
-        if plays is not None:
-            state["base_ci"] = plays
-        state.update(fields)
-        self.gh_state.write_text(json.dumps(state))
+        with self.change_gh() as state:
+            if plays is not None:
+                state["base_ci"] = plays
+            state.update(fields)
 
     def base_sha(self) -> str:
         """The base branch's commit on origin."""
@@ -151,33 +165,28 @@ class Sandbox:
 
     def set_issue_list_fails(self, flag: bool) -> None:
         """Make `gh issue list --state all` (the read of every issue) fail, and no other call."""
-        state = self.gh()
-        state["issue_list_fails"] = flag
-        self.gh_state.write_text(json.dumps(state))
+        with self.change_gh() as state:
+            state["issue_list_fails"] = flag
 
     def set_queue_list_fails(self, flag: bool) -> None:
         """Make `gh issue list --label` (the open queued issues) fail, and no other call."""
-        state = self.gh()
-        state["queue_list_fails"] = flag
-        self.gh_state.write_text(json.dumps(state))
+        with self.change_gh() as state:
+            state["queue_list_fails"] = flag
 
     def comment_as(self, number: int, login: str | None, body: str) -> None:
         """A comment on an issue; `login=None` is one whose author account was deleted."""
-        state = self.gh()
-        state["issues"][str(number)]["comments"].append(
-            {"author": {"login": login} if login else None, "body": body, "createdAt": self._stamp(state), "includesCreatedEdit": False})
-        self.gh_state.write_text(json.dumps(state))
+        with self.change_gh() as state:
+            state["issues"][str(number)]["comments"].append(
+                {"author": {"login": login} if login else None, "body": body, "createdAt": self._stamp(state), "includesCreatedEdit": False})
 
     def edit_comment_as(self, number: int, index: int, body: str) -> None:
         """Edit the issue's `index`th comment (its author is unchanged); gh then reports it as edited."""
-        state = self.gh()
-        state["issues"][str(number)]["comments"][index].update(body=body, includesCreatedEdit=True)
-        self.gh_state.write_text(json.dumps(state))
+        with self.change_gh() as state:
+            state["issues"][str(number)]["comments"][index].update(body=body, includesCreatedEdit=True)
 
     def set_issue(self, number: int, **fields) -> None:
-        state = self.gh()
-        state["issues"][str(number)].update(fields)
-        self.gh_state.write_text(json.dumps(state))
+        with self.change_gh() as state:
+            state["issues"][str(number)].update(fields)
 
     @staticmethod
     def _stamp(state: dict) -> str:
@@ -191,25 +200,23 @@ class Sandbox:
         return state["next_id"]
 
     def pr_comment_as(self, pr: int, login: str, body: str) -> int:
-        state = self.gh()
-        cid = self._id(state)
-        state["prs"][str(pr)]["comments"].append(
-            {"id": cid, "author": {"login": login}, "body": body, "createdAt": self._stamp(state)})
-        self.gh_state.write_text(json.dumps(state))
+        with self.change_gh() as state:
+            cid = self._id(state)
+            state["prs"][str(pr)]["comments"].append(
+                {"id": cid, "author": {"login": login}, "body": body, "createdAt": self._stamp(state)})
         return cid
 
     def pr_review_as(self, pr: int, login: str, body: str = "", state: str = "COMMENTED", inline=()) -> int:
         """A review with inline comments [(path, line or None, body)]; PENDING ones have no submitted_at."""
-        gh = self.gh()
-        p = gh["prs"][str(pr)]
-        rid = self._id(gh)
-        for path, line, text in inline:
-            p["review_comments"].append({"id": self._id(gh), "user": {"login": login}, "body": text, "path": path,
-                                         "line": line, "pull_request_review_id": rid,
-                                         "created_at": self._stamp(gh)})
-        p["reviews"].append({"id": rid, "user": {"login": login}, "body": body, "state": state,
-                             "submitted_at": None if state == "PENDING" else self._stamp(gh)})
-        self.gh_state.write_text(json.dumps(gh))
+        with self.change_gh() as gh:
+            p = gh["prs"][str(pr)]
+            rid = self._id(gh)
+            for path, line, text in inline:
+                p["review_comments"].append({"id": self._id(gh), "user": {"login": login}, "body": text, "path": path,
+                                             "line": line, "pull_request_review_id": rid,
+                                             "created_at": self._stamp(gh)})
+            p["reviews"].append({"id": rid, "user": {"login": login}, "body": body, "state": state,
+                                 "submitted_at": None if state == "PENDING" else self._stamp(gh)})
         return rid
 
     def advance_base(self, path: str, text: str) -> str:
