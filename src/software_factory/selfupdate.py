@@ -222,13 +222,14 @@ def outcome_dialog(outcome: Outcome, own: str | None) -> updates.Dialog:
             text.append("The server wasn't touched.")
         text.append(f"The full output is in {machine.menubar_log_path()}.")
         return updates.Dialog("The update wasn't installed", "\n\n".join(text))
-    again = f"The menu bar icon still runs {_short(own)}: quit it and run `factory menubar` again."
+    again = (f"The menu bar icon still runs {_short(own)}: Quit Factory from its menu, then run `factory serve` to "
+             "start both on the new commit.")
     commit = _short(installed.commit)
     if outcome.stop_error is not None:
         return updates.Dialog("The update is installed, but the server wasn't restarted",
                               f"{commit} is installed, but the server couldn't be stopped: {outcome.stop_error}\n\n"
-                              "The server still runs the old commit: restart it with Stop server…, then Start "
-                              f"server.\n\n{again}")
+                              "The server still runs the old commit: restart it with Quit Factory, then run "
+                              f"`factory serve`.\n\n{again}")
     if outcome.start_error is not None:
         return updates.Dialog("The update is installed, but the server didn't start again",
                               f"{commit} is installed and the server was stopped, but it didn't start again: "

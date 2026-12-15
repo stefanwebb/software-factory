@@ -2837,7 +2837,7 @@ def test_watch_interval_below_minimum_is_refused(sandbox, capsys):
     assert [check_watch_interval(v) for v in (0, 30, 600)] == [0, 30, 600]
     with pytest.raises(ConfigError):
         sandbox.factory(watch={"interval": 10})
-    assert cli.main(["serve", "--repo", str(sandbox.repo), "--watch", "10"]) == 1
+    assert cli.main(["serve", "--foreground", "--repo", str(sandbox.repo), "--watch", "10"]) == 1
     assert "factory: [watch] interval must be 0 (off) or at least 30 seconds, got 10" in capsys.readouterr().err
 
 

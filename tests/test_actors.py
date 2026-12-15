@@ -146,7 +146,7 @@ def test_bad_tailnet_users_stops_serve(sandbox, machine_home, monkeypatch, capsy
     (machine_home / "config.toml").write_text(f"[server]\nport = 8799\ntailnet_users = {value}\n")
     with pytest.raises(ConfigError, match=r"tailnet_users must be a list"):
         machine.tailnet_users()
-    assert cli.main(["serve", "--tailnet"]) == 1
+    assert cli.main(["serve", "--foreground", "--tailnet"]) == 1
     assert capsys.readouterr().err == f"factory: {machine.TAILNET_USERS_ERROR}\n"
     assert not log.exists() and started == []
 
@@ -159,7 +159,7 @@ def test_good_tailnet_users_reach_the_app_and_the_banner(sandbox, machine_home, 
     monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: started.append(app.state.tailnet_users))
     monkeypatch.chdir(sandbox.repo)
     (machine_home / "config.toml").write_text('[server]\nport = 8799\ntailnet_users = [" Alice@Example.com", "b"]\n')
-    assert cli.main(["serve", "--tailnet"]) == 0
+    assert cli.main(["serve", "--foreground", "--tailnet"]) == 0
     assert started == [("alice@example.com", "b")]
     out = capsys.readouterr().out
     assert "  only the 2 logins in [server] tailnet_users can use this page" in out and "warning: anyone" not in out

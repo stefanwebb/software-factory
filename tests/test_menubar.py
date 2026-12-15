@@ -7,6 +7,7 @@ import contextlib
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -101,16 +102,15 @@ def test_the_menu_with_one_repository():
         "Running", "#2 Issue 2 · build", "---",
         "2 queued issue(s)", "---",
         "Auto-refresh", "---",
-        "Open the board", "Stop server…", "Check for updates…", "About Software Factory", "---",
-        "Quit menu bar icon"]
+        "Open the board", "Check for updates…", "About Software Factory", "---",
+        "Quit Factory"]
     by = {i.title: i for i in items}
     assert not by["Needs you"].enabled and not by["Running"].enabled
     assert by["#2 Issue 2 · build"].action == ("open", "http://localhost:8765/#/r/repo/job/002-b")
     assert by["2 queued issue(s)"].action == ("open", "http://localhost:8765/#/r/repo")
     assert by["Auto-refresh"].checked and by["Auto-refresh"].action == ("auto", "repo", False)
     assert by["Open the board"].action == ("open", "http://localhost:8765/#/r/repo")
-    assert by["Stop server…"].action == ("stop", 1)
-    assert by["Quit menu bar icon"].action == ("quit",)
+    assert by["Quit Factory"].action == ("quit", 1) and by["Quit Factory"].enabled
     sub = by["#1 Issue 1 · Approved: PR #11 is ready to merge"].submenu
     assert [(i.title, i.action) for i in sub] == [
         ("Open job in browser", ("open", "http://localhost:8765/#/r/repo/job/001-a")),
@@ -130,8 +130,8 @@ def test_the_menu_with_several_repositories_groups_jobs():
         "Running", "alpha", "#1 Issue 1 · spec", "---",
         "alpha: 1 queued issue(s)", "---",
         "Auto-refresh: alpha", "Auto-refresh: beta", "---",
-        "Open the board", "Stop server…", "Check for updates…", "About Software Factory", "---",
-        "Quit menu bar icon"]
+        "Open the board", "Check for updates…", "About Software Factory", "---",
+        "Quit Factory"]
     by = {i.title: i for i in items}
     assert not by["alpha"].enabled and by["alpha"].action is None
     assert by["Auto-refresh: alpha"].checked and by["Auto-refresh: alpha"].action == ("auto", "alpha", False)
@@ -143,10 +143,10 @@ def test_the_menu_with_several_repositories_groups_jobs():
 def test_empty_sections_are_left_out():
     items = menubar.menu(connected(repo(jobs=[job("001-a", stage="merged")], issues=[{"number": 1, "job": None}])))
     # Issue 1 has a job, so the queued line (0) isn't there either.
-    assert titles(items) == ["Auto-refresh", "---", "Open the board", "Stop server…", "Check for updates…",
-                             "About Software Factory", "---", "Quit menu bar icon"]
+    assert titles(items) == ["Auto-refresh", "---", "Open the board", "Check for updates…",
+                             "About Software Factory", "---", "Quit Factory"]
     by = {i.title: i for i in items}
-    assert by["Stop server…"].action == ("stop", 0)
+    assert by["Quit Factory"].action == ("quit", 0)
     assert by["About Software Factory"].action == ("about",) and by["About Software Factory"].enabled
 
 
@@ -181,8 +181,9 @@ def test_merge_only_for_an_approved_job_with_a_pr():
 def test_the_menu_with_no_server(machine_home):
     items = menubar.menu(Status())
     assert titles(items) == ["Start server", "Show log", "Check for updates…", "About Software Factory",
-                             "Quit menu bar icon"]
+                             "Quit Factory"]
     assert items[0].action == ("start",)
+    assert items[4].action == ("quit", None) and items[4].enabled
     assert items[2].action == ("check_updates",) and items[2].enabled
     assert items[3].action == ("about",) and items[3].enabled
     assert items[1].action == ("open_file", str(machine.log_path())) and not items[1].enabled
@@ -191,7 +192,7 @@ def test_the_menu_with_no_server(machine_home):
 
     items = menubar.menu(Status(start_error="port 8765 is\nbusy"))
     assert titles(items) == ["Couldn't start: port 8765 is busy", "Start server", "Show log", "Check for updates…",
-                             "About Software Factory", "Quit menu bar icon"]
+                             "About Software Factory", "Quit Factory"]
     assert not items[0].enabled
 
     items = menubar.menu(Status(starting=True, start_error="old"))
@@ -453,13 +454,13 @@ def test_start_and_stop_commands(machine_home):
 
     assert menubar.start_server(run(completed(0))) is None
     argv, kw = calls[-1]
-    assert argv == [sys.executable, "-m", "software_factory.cli", "serve", "--background"]
+    assert argv == [sys.executable, "-m", "software_factory.cli", "serve", "--background", "--no-menubar"]
     assert kw["cwd"] == machine.home()
     assert menubar.stop_server(run(completed(0))) is None
-    assert calls[-1][0] == [sys.executable, "-m", "software_factory.cli", "stop", "--yes"]
+    assert calls[-1][0] == [sys.executable, "-m", "software_factory.cli", "stop", "--yes", "--keep-menubar"]
     assert calls[-1][1]["cwd"] == machine.home()
     assert menubar.start_server(run(completed(0)), ["--port", "9000", "--tailnet"]) is None
-    assert calls[-1][0][3:] == ["serve", "--background", "--port", "9000", "--tailnet"]
+    assert calls[-1][0][3:] == ["serve", "--background", "--no-menubar", "--port", "9000", "--tailnet"]
 
     failed = ("Added x\nfactory: the background server didn't start (it exited with status 1); "
               f"the end of {machine.log_path()}:\n  Traceback\n")
@@ -468,6 +469,19 @@ def test_start_and_stop_commands(machine_home):
     assert menubar.start_server(run(completed(2, "Traceback\n"))) == "exited with status 2"
     assert menubar.stop_server(run(completed(1, "Stopping…\nfactory: it hasn't stopped\n\n"))) == "factory: it hasn't stopped"
     assert menubar.stop_server(run(completed(1))) == "exited with status 1"
+
+
+def test_quit_factory(machine_home):
+    calls = []
+
+    def run(result):
+        return lambda argv, **kw: calls.append(argv) or result
+
+    assert menubar.quit_factory(True, run(completed(0))) is None
+    assert calls == [[sys.executable, "-m", "software_factory.cli", "stop", "--yes", "--keep-menubar"]]
+    assert menubar.quit_factory(True, run(completed(1, "factory: it hasn't stopped\n"))) == "factory: it hasn't stopped"
+    calls.clear()
+    assert menubar.quit_factory(False, run(completed(1))) is None and calls == []  # off: nothing to stop
 
 
 def test_a_start_from_the_menu_reports_through_the_status(machine_home):
@@ -754,7 +768,7 @@ def test_an_other_install_never_offers_to_update(machine_home):
     assert c.answer(check) == (updates.Dialog(
         "A newer commit of the factory is available",
         "Menu bar icon: a1b2c3d\nNewest on GitHub: ccccccc\n\nThis install can't be updated from the menu. Update it "
-        "the way it was made, then restart the server and the menu bar icon."), False)
+        "the way it was made, then Quit Factory from the menu and run `factory serve` again."), False)
     assert not c.installable and not selfupdate.install("other", None, LATEST).ok
 
 
@@ -804,8 +818,8 @@ def test_the_menu_while_updating(machine_home):
         items = [i for i in menubar.menu(status) if i is not SEPARATOR]
         assert Item("Updating…", enabled=False) in items
         off = {i.title for i in items if i.action is not None and not i.enabled}
-        assert off == ({"Start server", "Quit menu bar icon"} if status.snapshot is None
-                       else {"Stop server…", "Quit menu bar icon"})
+        assert off == ({"Start server", "Quit Factory"} if status.snapshot is None else {"Quit Factory"})
+        assert "Stop server…" not in titles(items)
         assert not any(t.startswith("Update to") or t == "Check for updates…" for t in titles(items))
         if status.snapshot is not None:
             assert {"Open the board", "About Software Factory", "Auto-refresh", "1 queued issue(s)"} <= {
@@ -870,20 +884,20 @@ def test_a_uv_tool_install_upgrades_and_restarts_the_server(machine_home, fake_u
     outcome = c.update(first)
     assert again == [None]
     assert fake_uv() == [{"argv": ["tool", "upgrade", "software-factory"], "cwd": str(machine.home().resolve())}]
-    assert factory_calls(calls) == [["stop", "--yes"], ["serve", "--background", "--host", "0.0.0.0", "--port",
+    assert factory_calls(calls) == [["stop", "--yes", "--keep-menubar"], ["serve", "--background", "--no-menubar", "--host", "0.0.0.0", "--port",
                                                          "9000", "--watch=", "--tailnet"]]
     assert outcome.installed.ok and outcome.installed.commit == LATEST  # not a git install: the check's commit
     assert [s.updating for s in seen] == [True, True, False]  # marked, installed, cleared
     assert c.status.installed == LATEST and not c.status.updating
     assert selfupdate.outcome_dialog(outcome, OWN) == updates.Dialog(
         "The factory is updated to ccccccc",
-        "ccccccc is installed. The server was restarted on it.\n\nThe menu bar icon still runs a1b2c3d: quit it and "
-        "run `factory menubar` again.")
+        "ccccccc is installed. The server was restarted on it.\n\nThe menu bar icon still runs a1b2c3d: Quit Factory "
+        "from its menu, then run `factory serve` to start both on the new commit.")
     # The installed commit isn't offered again; a newer one is.
     assert "Check for updates…" in titles(menubar.menu(c.status))
     assert c.answer(found(own_behind=True)) == (updates.Dialog(
-        "The factory is updated", "ccccccc is installed; the menu bar icon still runs a1b2c3d until you quit it and "
-        "run `factory menubar` again."), False)
+        "The factory is updated", "ccccccc is installed; the menu bar icon still runs a1b2c3d until you Quit Factory "
+        "from its menu and run `factory serve` again."), False)
     newer = replace(found(own_behind=True), latest="d" * 40)
     c.status = replace(c.status, update=newer)
     assert "Update to ddddddd…" in titles(menubar.menu(c.status))
@@ -912,25 +926,26 @@ def test_restarting_the_server(machine_home, fake_uv):
     assert factory_calls(calls) == [] and outcome.installed.ok
     assert selfupdate.outcome_dialog(outcome, OWN).text == (
         "ccccccc is installed. No server was running, so none was started.\n\nThe menu bar icon still runs a1b2c3d: "
-        "quit it and run `factory menubar` again.")
+        "Quit Factory from its menu, then run `factory serve` to start both on the new commit.")
 
     calls = []
     updatable("uv-tool", OLD_LOCK, True).update(recording(calls))  # from before `flags`: where it ran
-    assert factory_calls(calls) == [["stop", "--yes"], ["serve", "--background", "--host", "127.0.0.1", "--port",
+    assert factory_calls(calls) == [["stop", "--yes", "--keep-menubar"], ["serve", "--background", "--no-menubar", "--host", "127.0.0.1", "--port",
                                                          "8765"]]
     calls = []
     updatable("uv-tool", LOCK | {"flags": {"host": None, "port": None, "tailnet": False, "watch": None}},
               True).update(recording(calls))
-    assert factory_calls(calls) == [["stop", "--yes"], ["serve", "--background"]]
+    assert factory_calls(calls) == [["stop", "--yes", "--keep-menubar"], ["serve", "--background", "--no-menubar"]]
 
     calls = []
     outcome = updatable("uv-tool", LOCK, True).update(recording(calls, stop=1))
-    assert factory_calls(calls) == [["stop", "--yes"]]
+    assert factory_calls(calls) == [["stop", "--yes", "--keep-menubar"]]
     assert selfupdate.outcome_dialog(outcome, OWN) == updates.Dialog(
         "The update is installed, but the server wasn't restarted",
         "ccccccc is installed, but the server couldn't be stopped: factory: it hasn't stopped within 30 seconds\n\n"
-        "The server still runs the old commit: restart it with Stop server…, then Start server.\n\n"
-        "The menu bar icon still runs a1b2c3d: quit it and run `factory menubar` again.")
+        "The server still runs the old commit: restart it with Quit Factory, then run `factory serve`.\n\n"
+        "The menu bar icon still runs a1b2c3d: Quit Factory from its menu, then run `factory serve` to start both on "
+        "the new commit.")
 
     calls = []
     outcome = updatable("uv-tool", LOCK, True).update(recording(calls, start=1))
@@ -938,7 +953,41 @@ def test_restarting_the_server(machine_home, fake_uv):
     assert selfupdate.outcome_dialog(outcome, OWN) == updates.Dialog(
         "The update is installed, but the server didn't start again",
         "ccccccc is installed and the server was stopped, but it didn't start again: port 9000 is in use. Show log "
-        "has the rest.\n\nThe menu bar icon still runs a1b2c3d: quit it and run `factory menubar` again.")
+        "has the rest.\n\nThe menu bar icon still runs a1b2c3d: Quit Factory from its menu, then run `factory serve` "
+        "to start both on the new commit.")
+
+
+def test_the_update_restart_keeps_the_icon(machine_home, tmp_path, monkeypatch):
+    """The restart after an update, for real: `factory stop` and `serve` from the icon never end it or start another."""
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.resolve().parent))  # no repository gets listed
+    monkeypatch.chdir(tmp_path)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    pids = []
+    try:
+        # From a process of its own, so the server isn't this one's child (whose zombie would look alive to stop).
+        subprocess.run(FACTORY + ["serve", "--background", "--no-menubar", "--port", str(port)], check=True,
+                       capture_output=True, timeout=60)
+        before = machine.read_server()
+        pids.append(before["pid"])
+        assert menubar.launch() == 0
+        icon_pid = machine.read_menubar()["pid"]
+        pids.append(icon_pid)
+        outcome = menubar.restart(selfupdate.Installed(ok=True, commit=LATEST), True, before)
+        assert outcome.stop_error is None and outcome.start_error is None
+        after = machine.read_server()
+        pids.append(after["pid"])
+        assert after["pid"] != before["pid"] and cli.running_server(port) is not None
+        assert after["flags"] == before["flags"]
+        assert machine.read_menubar() == {"pid": icon_pid} and machine.lock_menubar() is None
+        os.kill(icon_pid, 0)  # still the same icon
+        log = tmp_path / "menubar.jsonl"
+        assert len(log.read_text().splitlines()) == 1  # and no second one was started
+    finally:
+        for pid in pids:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(pid, signal.SIGKILL)
 
 
 def scratch_checkout(tmp_path: Path) -> tuple[Path, Path]:
@@ -973,7 +1022,7 @@ def test_a_checkout_fast_forwards_main_and_syncs(machine_home, fake_uv, tmp_path
     assert outcome.installed.ok and outcome.installed.commit == new
     assert sh(checkout, "git", "rev-parse", "HEAD").strip() == new and (checkout / "feature.py").exists()
     assert fake_uv() == [{"argv": ["sync", "--extra", "menubar"], "cwd": str(checkout.resolve())}]
-    assert factory_calls(calls)[0] == ["stop", "--yes"]
+    assert factory_calls(calls)[0] == ["stop", "--yes", "--keep-menubar"]
     # Already current: only the sync.
     outcome = updatable("checkout", None, False, checkout=checkout).update(recording(calls))
     assert outcome.installed.ok and outcome.installed.commit == new
@@ -1024,12 +1073,14 @@ def test_importing_never_loads_pyobjc():
 
 
 def test_menubar_is_for_macos_only(monkeypatch, capsys):
+    monkeypatch.delenv("FACTORY_MENUBAR")
     monkeypatch.setattr(sys, "platform", "linux")
     assert cli.main(["menubar"]) == 1
     assert capsys.readouterr().err == "factory: factory menubar is for macOS only\n"
 
 
 def test_menubar_needs_its_extra(monkeypatch, capsys):
+    monkeypatch.delenv("FACTORY_MENUBAR")
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(menubar, "has_pyobjc", lambda: False)
     assert cli.main(["menubar"]) == 1
@@ -1069,10 +1120,13 @@ sys.exit(3)
 def test_menubar_starts_a_detached_child_that_holds_the_lock(monkeypatch, capsys):
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(menubar, "has_pyobjc", lambda: True)
+    assert menubar._child_argv(7) == [os.environ["FACTORY_MENUBAR"], "--lock-fd", "7"]  # the tests' stand-in
+    monkeypatch.delenv("FACTORY_MENUBAR")
     assert menubar._child_argv(7) == [sys.executable, "-m", "software_factory.menubar", "--lock-fd", "7"]
     monkeypatch.setattr(menubar, "_child_argv", lambda fd: [sys.executable, "-c", READY, str(fd)])
     assert cli.main(["menubar"]) == 0
-    assert capsys.readouterr().out == "The factory's menu bar icon is running. Quit it from its menu.\n"
+    assert capsys.readouterr().out == ("The factory's menu bar icon is running. Quit Factory in its menu stops it and "
+                                       "the server.\n")
     pid = machine.read_menubar()["pid"]
     try:
         assert os.getpgid(pid) == pid  # its own session

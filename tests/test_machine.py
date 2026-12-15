@@ -111,7 +111,7 @@ def test_serve_lists_the_repository_it_starts_in(sandbox, fakes, monkeypatch, ca
     started = []
     monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: started.append((app, kwargs)))
     monkeypatch.chdir(sandbox.repo)
-    assert cli.main(["serve", "--port", "8799"]) == 0
+    assert cli.main(["serve", "--foreground", "--port", "8799"]) == 0
     out = capsys.readouterr().out
     assert "Added repo" in out and "http://localhost:8799/" in out and f"serving repo ({sandbox.repo})" in out
     app, kwargs = started[0]
@@ -122,7 +122,7 @@ def test_serve_lists_the_repository_it_starts_in(sandbox, fakes, monkeypatch, ca
     asked = []
     monkeypatch.setattr(cli, "running_server", lambda port: {"app": "software-factory"})
     monkeypatch.setattr(cli, "_local", lambda port, path, post=False: asked.append((port, path, post)) or {})
-    assert cli.main(["serve", "--port", "8799"]) == 0
+    assert cli.main(["serve", "--foreground", "--port", "8799"]) == 0
     assert "already running" in capsys.readouterr().out
     assert asked == [(8799, "/api/repos/sync", True)] and len(started) == 1
 
@@ -142,7 +142,7 @@ def test_serve_warns_when_loopback_roles_have_no_browser(sandbox, fakes, tmp_pat
 
     def serve(sandbox_lines: str) -> list[str]:
         cfg.write_text(plain.replace("[sandbox]\nenabled = true\n", f"[sandbox]\n{sandbox_lines}"))
-        assert cli.main(["serve", "--port", "8799"]) == 0
+        assert cli.main(["serve", "--foreground", "--port", "8799"]) == 0
         out = capsys.readouterr().out
         assert f"serving repo ({sandbox.repo})" in out
         return [line for line in out.splitlines() if "warning:" in line]
@@ -250,7 +250,7 @@ def test_serve_tailnet_starts_and_stops_tailscale_serve(sandbox, monkeypatch, ca
         (machine_home / "config.toml").write_text("[server]\nport = 8798\n")
         monkeypatch.setattr(cli, "running_server", lambda port: None)
     port = 8798 if from_config else 8799
-    assert cli.main(["serve", "--tailnet"] if from_config else ["serve", "--port", "8799", "--tailnet"]) == 0
+    assert cli.main(["serve", "--foreground", "--tailnet"] if from_config else ["serve", "--foreground", "--port", "8799", "--tailnet"]) == 0
     out = capsys.readouterr().out
     assert "  https://mac.tail1234.ts.net/ (on your tailnet)" in out and "  warning: anyone your tailnet" in out
     assert f"http://localhost:{port}/" in out and "not shared" not in out and "tailscale serve stopped" not in out
@@ -267,7 +267,7 @@ def test_serve_tailnet_leaves_an_existing_serve_alone(sandbox, monkeypatch, caps
     mode("serving:8799")
     started = serve_capturing(monkeypatch)
     monkeypatch.chdir(sandbox.repo)
-    assert cli.main(["serve", "--port", "8799", "--tailnet"]) == 0
+    assert cli.main(["serve", "--foreground", "--port", "8799", "--tailnet"]) == 0
     assert "https://mac.tail1234.ts.net/ (on your tailnet)" in capsys.readouterr().out
     assert started[0][0] == "mac.tail1234.ts.net"
     assert calls() == [["status", "--json"], ["serve", "status", "--json"]]
@@ -318,7 +318,7 @@ def test_serve_tailnet_waits_while_serve_isnt_enabled(sandbox, monkeypatch, caps
 
     ran = serve_running(monkeypatch, check)
     monkeypatch.chdir(sandbox.repo)
-    assert cli.main(["serve", "--port", "8799", "--tailnet"]) == 0
+    assert cli.main(["serve", "--foreground", "--port", "8799", "--tailnet"]) == 0
     out = capsys.readouterr().out
     assert "  tailnet: not shared yet:\n    Serve is not enabled on your tailnet.\n" in out
     assert "    https://login.tailscale.com/f/serve?node=nFAKE123" in out
@@ -351,7 +351,7 @@ def test_serve_tailnet_shares_once_tailscale_serves(sandbox, monkeypatch, capsys
 
     ran = serve_running(monkeypatch, check)
     monkeypatch.chdir(sandbox.repo)
-    assert cli.main(["serve", "--port", "8799", "--tailnet"]) == 0
+    assert cli.main(["serve", "--foreground", "--port", "8799", "--tailnet"]) == 0
     assert f"  https://{TAILNET_NAME}/ (on your tailnet)\n  warning: anyone your tailnet" in ran[0]
 
 
@@ -372,7 +372,7 @@ def test_serve_tailnet_reports_a_late_exit(sandbox, monkeypatch, capsys, tailsca
 
     ran = serve_running(monkeypatch, check)
     monkeypatch.chdir(sandbox.repo)
-    assert cli.main(["serve", "--port", "8799", "--tailnet"]) == 0
+    assert cli.main(["serve", "--foreground", "--port", "8799", "--tailnet"]) == 0
     out = capsys.readouterr().out
     assert "(on your tailnet)" in out
     assert [line for line in out.splitlines() if "tailscale serve stopped" in line] == [
@@ -388,7 +388,7 @@ def test_serve_tailnet_refuses_when_funnel_turned_on_while_starting(sandbox, mon
     (tmp_path / "tailscale.jsonl.funnel").touch()  # the started serve's status has Funnel on
     started = serve_capturing(monkeypatch, calls)
     monkeypatch.chdir(sandbox.repo)
-    assert cli.main(["serve", "--port", "8799", "--tailnet"]) == 0
+    assert cli.main(["serve", "--foreground", "--port", "8799", "--tailnet"]) == 0
     out = capsys.readouterr().out
     assert [line for line in out.splitlines() if line.startswith("  tailnet: not shared")] == [
         f"  tailnet: not shared: {tailnet.FUNNEL_ON}"]
@@ -417,7 +417,7 @@ def test_serve_tailnet_refuses_when_funnel_turned_on_while_pending(sandbox, monk
 
     ran = serve_running(monkeypatch, check)
     monkeypatch.chdir(sandbox.repo)
-    assert cli.main(["serve", "--port", "8799", "--tailnet"]) == 0
+    assert cli.main(["serve", "--foreground", "--port", "8799", "--tailnet"]) == 0
     out = capsys.readouterr().out
     assert [line for line in out.splitlines() if line.startswith("  tailnet: not shared:")] == [
         f"  tailnet: not shared: {tailnet.FUNNEL_ON}"]
@@ -442,7 +442,7 @@ def test_serve_tailnet_failures_only_print_a_line(sandbox, monkeypatch, capsys, 
         set_mode(mode)
     started = serve_capturing(monkeypatch)
     monkeypatch.chdir(sandbox.repo)
-    assert cli.main(["serve", "--port", "8799", "--tailnet"]) == 0
+    assert cli.main(["serve", "--foreground", "--port", "8799", "--tailnet"]) == 0
     out = capsys.readouterr().out
     assert [line for line in out.splitlines() if line.startswith("  tailnet: not shared:")] == [
         f"  tailnet: not shared: {reason}"]
@@ -456,7 +456,7 @@ def test_serve_without_tailnet_never_calls_tailscale(sandbox, monkeypatch, capsy
     _, calls = tailscale
     started = serve_capturing(monkeypatch)
     monkeypatch.chdir(sandbox.repo)
-    assert cli.main(["serve", "--port", "8799"]) == 0
+    assert cli.main(["serve", "--foreground", "--port", "8799"]) == 0
     assert "ts.net" not in capsys.readouterr().out
     assert started == [(None, False, None)] and calls() is None
 
@@ -465,7 +465,7 @@ def test_serve_tailnet_with_a_running_server(sandbox, monkeypatch, capsys, tails
     _, calls = tailscale
     monkeypatch.setattr(cli, "running_server", lambda port: {"app": "software-factory"})
     monkeypatch.setattr(cli, "_local", lambda port, path, post=False: {})
-    assert cli.main(["serve", "--port", "8799", "--tailnet"]) == 0
+    assert cli.main(["serve", "--foreground", "--port", "8799", "--tailnet"]) == 0
     out = capsys.readouterr().out
     assert "already running" in out and "--tailnet doesn't change the running server" in out
     assert calls() is None
@@ -542,7 +542,7 @@ def test_serve_hands_over_to_the_lock_holder_on_another_port(sandbox, fakes, mon
     asked = []
     monkeypatch.setattr(cli, "_local", lambda port, path, post=False: asked.append((port, path, post)) or {})
     with hold_lock({"pid": 1, "host": "127.0.0.1", "port": p, "url": f"http://localhost:{p}/"}):
-        assert cli.main(["serve", "--port", str(q)]) == 0
+        assert cli.main(["serve", "--foreground", "--port", str(q)]) == 0
     out = capsys.readouterr().out
     assert "already running" in out and f"http://localhost:{p}/" in out and f":{q}/" not in out
     assert asked == [(p, "/api/repos/sync", True)] and started == []
@@ -557,7 +557,7 @@ def test_serve_gives_up_when_the_lock_holder_never_answers(sandbox, fakes, monke
     monkeypatch.setattr(cli, "SERVE_POLL", 0.05)
     port = free_port()
     with hold_lock({"pid": 1, "host": "127.0.0.1", "port": port, "url": f"http://localhost:{port}/"}):
-        assert cli.main(["serve", "--port", "8799"]) == 1
+        assert cli.main(["serve", "--foreground", "--port", "8799"]) == 1
     captured = capsys.readouterr()
     assert captured.out.count("Another factory server is starting on this machine; waiting for it to answer") == 1
     assert captured.err.splitlines() == [
@@ -571,7 +571,7 @@ def test_a_killed_servers_lock_doesnt_block_the_next(sandbox, fakes, monkeypatch
     with hold_lock({"pid": 1, "host": "127.0.0.1", "port": 8797, "url": "http://localhost:8797/"}) as (proc, _):
         proc.send_signal(signal.SIGKILL)
         proc.wait()
-        assert cli.main(["serve", "--port", str(free_port())]) == 0
+        assert cli.main(["serve", "--foreground", "--port", str(free_port())]) == 0
     assert len(started) == 1 and "already running" not in capsys.readouterr().out
 
 
@@ -584,7 +584,7 @@ def test_serve_refuses_a_port_another_program_holds(sandbox, fakes, monkeypatch,
         other.bind(("127.0.0.1", 0))
         other.listen()
         port = other.getsockname()[1]
-        assert cli.main(["serve", "--port", str(port)]) == 1
+        assert cli.main(["serve", "--foreground", "--port", str(port)]) == 1
     assert capsys.readouterr().err.splitlines() == [
         f"factory: 127.0.0.1:{port} is already in use by another program; stop it or choose another --port"]
     assert started == [] and path.read_bytes() == before
@@ -597,7 +597,7 @@ def test_the_lock_file_says_where_the_server_is(sandbox, fakes, monkeypatch):
     seen = []
     monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: seen.append(machine.read_server()))
     port = free_port()
-    assert cli.main(["serve", "--port", str(port)]) == 0
+    assert cli.main(["serve", "--foreground", "--port", str(port)]) == 0
     assert seen == [{"pid": os.getpid(), "host": "127.0.0.1", "port": port, "url": f"http://localhost:{port}/",
                      "flags": {"host": None, "port": port, "tailnet": False, "watch": None}}]
 
@@ -607,7 +607,7 @@ def test_the_lock_file_records_the_flags_as_given(sandbox, fakes, machine_home, 
     monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: seen.append(machine.read_server()))
     port = free_port()
     (machine_home / "config.toml").write_text(f"[server]\nport = {port}\n")
-    assert cli.main(["serve", "--host", "0.0.0.0", "--watch"]) == 0
+    assert cli.main(["serve", "--foreground", "--host", "0.0.0.0", "--watch"]) == 0
     [info] = seen
     assert info["host"] == "0.0.0.0" and info["port"] == port  # resolved from config.toml; the flags aren't
     assert info["flags"] == {"host": "0.0.0.0", "port": None, "tailnet": False, "watch": ""}
@@ -670,10 +670,11 @@ def spawned(tmp_path, monkeypatch):
                 p.wait()
 
 
-def start_background(spawned: list, port: int, *extra: str) -> subprocess.Popen:
+def start_background(spawned: list, port: int, *extra: str, icon: bool = False) -> subprocess.Popen:
+    """`factory serve --background` in a process of its own; with no icon unless `icon`."""
     proc = subprocess.Popen([sys.executable, "-m", "software_factory.cli", "serve", "--background", "--port", str(port),
-                             *extra], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                            start_new_session=True, env=os.environ.copy())
+                             *([] if icon else ["--no-menubar"]), *extra], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, start_new_session=True, env=os.environ.copy())
     spawned.append(proc)
     return proc
 
@@ -707,17 +708,19 @@ def test_background_serve_detaches_and_logs(spawned):
 def test_background_serve_records_the_same_flags_in_starter_and_child(spawned, monkeypatch):
     port = free_port()
     flags = {"host": "127.0.0.1", "port": port, "tailnet": False, "watch": "30"}
-    starter = []
+    monkeypatch.setattr(cli, "_start_menubar", lambda: None)
+    for mode in (["--background"], [], ["--background", "--no-menubar"], ["--no-menubar"]):
+        starter = []
 
-    def spawn(args, fd):
-        starter.append(machine.read_server())
-        return cli._child_argv(args, fd)
-    monkeypatch.setattr(cli, "_spawn_background", spawn)
-    monkeypatch.setattr(cli, "_await_background", lambda argv, args, port, url: starter.append(argv) or 0)
-    assert cli.main(["serve", "--background", "--host", "127.0.0.1", "--port", str(port), "--watch=30"]) == 0
-    record, argv = starter
-    assert "pid" not in record and record["flags"] == flags
-    assert argv[argv.index("serve") + 1:-2] == ["--host", "127.0.0.1", "--port", str(port), "--watch=30"]
+        def spawn(args, fd):
+            starter.append(machine.read_server())
+            return cli._child_argv(args, fd)
+        monkeypatch.setattr(cli, "_spawn_background", spawn)
+        monkeypatch.setattr(cli, "_await_background", lambda argv, args, port, url: starter.append(argv) or 0)
+        assert cli.main(["serve", *mode, "--host", "127.0.0.1", "--port", str(port), "--watch=30"]) == 0
+        record, argv = starter
+        assert "pid" not in record and record["flags"] == flags  # --no-menubar isn't recorded
+        assert argv[argv.index("serve") + 1:-2] == ["--host", "127.0.0.1", "--port", str(port), "--watch=30"]
 
     proc = start_background(spawned, port, "--host", "127.0.0.1", "--watch=30")
     assert proc.communicate(timeout=60) and proc.returncode == 0
@@ -811,8 +814,8 @@ def test_background_serve_refuses_bad_watch_before_starting(spawned, monkeypatch
 
 def test_stop_ends_a_foreground_server(spawned, capsys):
     port = free_port()
-    proc = subprocess.Popen([sys.executable, "-m", "software_factory.cli", "serve", "--port", str(port)],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=os.environ.copy())
+    proc = subprocess.Popen([sys.executable, "-m", "software_factory.cli", "serve", "--foreground", "--no-menubar",
+                             "--port", str(port)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=os.environ.copy())
     spawned.append(proc)
     wait_ping(port)
     threading.Thread(target=proc.wait, daemon=True).start()  # reap it, or its zombie looks alive
@@ -879,6 +882,209 @@ def test_stop_points_at_a_lockless_server(spawned, machine_home, monkeypatch, ca
     assert capsys.readouterr().err.splitlines() == [
         f"factory: a factory server answers on port {port} but doesn't hold the machine's lock (an older version); "
         "stop it where it was started"]
+
+
+# ---- the menu bar icon that serve starts and stop ends -------------------------------------
+
+ICON_UP = "The factory's menu bar icon is running. Quit Factory in its menu stops it and the server."
+
+
+def icon_starts(tmp_path) -> list[dict]:
+    """The starts fake_bin/menubar recorded."""
+    log = tmp_path / "menubar.jsonl"
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+def icon_up() -> int:
+    """A stand-in icon (fake_bin/menubar), started as `factory serve` starts one; its pid."""
+    from software_factory import menubar
+    assert menubar.launch() == 0
+    return machine.read_menubar()["pid"]
+
+
+def icon_lock_free() -> bool:
+    fd = machine.lock_menubar()
+    if fd is not None:
+        os.close(fd)
+    return fd is not None
+
+
+def started_in_background(monkeypatch) -> list:
+    """Stand in for the detached server: it 'starts' and answers at once. Records each start."""
+    starts = []
+    monkeypatch.setattr(cli, "_spawn_background", lambda args, fd: starts.append(args) or None)
+    monkeypatch.setattr(cli, "_await_background", lambda proc, args, port, url: 0)
+    return starts
+
+
+def test_serve_defaults_to_the_background_with_the_menubar_icon(spawned, tmp_path):
+    port = free_port()
+    proc = subprocess.Popen([sys.executable, "-m", "software_factory.cli", "serve", "--port", str(port)],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+                            env=os.environ.copy())
+    spawned.append(proc)
+    out, err = proc.communicate(timeout=60)
+    assert proc.returncode == 0, err
+    assert out.splitlines()[-5:] == ["The factory server is running in the background:", f"  http://localhost:{port}/",
+                                     f"  log: {machine.log_path()}", "Stop it with `factory stop`.", ICON_UP]
+    pid = server_pid(spawned)
+    assert os.getsid(pid) == pid and cli.running_server(port)
+    [start] = icon_starts(tmp_path)
+    assert start["argv"][0] == "--lock-fd" and machine.read_menubar() == {"pid": start["pid"]}
+    assert not icon_lock_free() and os.getsid(start["pid"]) == start["pid"]
+
+
+@pytest.mark.parametrize("mode, icon", [([], True), (["--background"], True), (["--foreground"], True),
+                                        (["--no-menubar"], False), (["--foreground", "--no-menubar"], False)])
+def test_serve_menubar_icon_flags(spawned, tmp_path, monkeypatch, capsys, mode, icon):
+    starts = started_in_background(monkeypatch)
+    ran = []
+
+    def run(app, **kwargs):  # the foreground server: up until the thread starting its icon is done
+        ran.append(kwargs)
+        until(lambda: not any(t.name == "menubar-start" for t in threading.enumerate()), timeout=15)
+    monkeypatch.setattr("uvicorn.run", run)
+    monkeypatch.setattr(cli, "running_server", lambda port: {"app": "software-factory"} if ran else None)
+    monkeypatch.setattr(cli, "SERVE_POLL", 0.05)
+    assert cli.main(["serve", *mode, "--port", str(free_port())]) == 0
+    foreground = "--foreground" in mode
+    assert (len(ran), len(starts)) == ((1, 0) if foreground else (0, 1))
+    assert len(icon_starts(tmp_path)) == (1 if icon else 0)
+    assert (ICON_UP in capsys.readouterr().out) == icon
+
+
+def test_serve_menubar_foreground_and_background_together_is_a_usage_error(spawned, capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["serve", "--foreground", "--background"])
+    assert exc.value.code == 2 and "not allowed with argument" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("platform, pyobjc, line", [
+    ("linux", True, "No menu bar icon: it's for macOS only."),
+    ("darwin", False, "No menu bar icon: it needs the menubar extra; install it with: "
+                      "uv tool install --reinstall 'software-factory[menubar] @ "
+                      "git+https://github.com/stefanwebb/software-factory' (in a checkout: uv sync --extra menubar)")])
+def test_serve_without_a_menubar_icon_says_why(spawned, tmp_path, monkeypatch, capsys, platform, pyobjc, line):
+    from software_factory import menubar
+    monkeypatch.delenv("FACTORY_MENUBAR")
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(menubar, "has_pyobjc", lambda: pyobjc)
+    starts = started_in_background(monkeypatch)
+    assert cli.main(["serve", "--port", str(free_port())]) == 0
+    captured = capsys.readouterr()
+    assert len(starts) == 1 and captured.out.splitlines() == [line] and captured.err == ""
+    assert icon_starts(tmp_path) == [] and icon_lock_free()
+
+
+def test_a_menubar_icon_that_fails_to_start_is_a_warning(spawned, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("FAKE_MENUBAR_FAIL", "no status bar here")
+    started_in_background(monkeypatch)
+    assert cli.main(["serve", "--port", str(free_port())]) == 0
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[0] == (f"factory: the menu bar icon didn't start (it exited with status 3); the end of "
+                        f"{machine.menubar_log_path()}:")
+    assert "  no status bar here" in lines
+    assert lines[-1] == ("factory: warning: the server is running, but the menu bar icon didn't start; "
+                         "try `factory menubar`")
+    assert len(icon_starts(tmp_path)) == 1 and icon_lock_free()
+
+
+def test_serve_already_running_and_icon(spawned, tmp_path, monkeypatch, capsys):
+    port = free_port()
+    monkeypatch.setattr(cli, "running_server", lambda p: {"app": "software-factory"} if p == port else None)
+    monkeypatch.setattr(cli, "_local", lambda p, path, post=False: {})
+    starts = started_in_background(monkeypatch)
+    monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: pytest.fail("started a second server"))
+    assert cli.main(["serve", "--foreground", "--port", str(port)]) == 0
+    out = capsys.readouterr().out
+    assert "The factory is already running on this machine:" in out and out.splitlines()[-1] == ICON_UP
+    assert len(icon_starts(tmp_path)) == 1 and not icon_lock_free()
+
+    # The icon is up now, so a second start leaves it be.
+    assert cli.main(["serve", "--port", str(port)]) == 0
+    out = capsys.readouterr().out
+    assert "The factory is already running on this machine:" in out
+    assert out.splitlines()[-1] == "The factory's menu bar icon is already running."
+    assert len(icon_starts(tmp_path)) == 1 and starts == []
+
+    assert cli.main(["serve", "--no-menubar", "--port", str(port)]) == 0
+    assert "menu bar icon" not in capsys.readouterr().out
+
+
+@contextlib.contextmanager
+def server_to_stop(monkeypatch):
+    """A server holding the machine's lock with no jobs running, which a `factory stop` ends."""
+    monkeypatch.setattr(cli, "_local", lambda port, path, post=False: {"repos": []} if path == "/api/state" else None)
+    with hold_lock({"pid": 1, "port": 8797}) as (proc, _):
+        machine.lock_path().write_text(json.dumps({"pid": proc.pid, "port": 8797}))  # the holder's own pid
+        threading.Thread(target=proc.wait, daemon=True).start()
+        yield proc
+
+
+def test_stop_ends_the_icon(spawned, monkeypatch, capsys):
+    pid = icon_up()
+    capsys.readouterr()
+    with server_to_stop(monkeypatch) as proc:
+        assert cli.main(["stop"]) == 0
+        assert proc.poll() is not None
+    assert capsys.readouterr().out.splitlines()[-2:] == ["The factory server has stopped.", "The menu bar icon has quit."]
+    assert os.waitpid(pid, 0)[0] == pid  # it has exited
+    assert icon_lock_free()
+
+
+def test_stop_keep_menubar_leaves_the_icon(spawned, monkeypatch, capsys):
+    pid = icon_up()
+    capsys.readouterr()
+    with server_to_stop(monkeypatch):
+        assert cli.main(["stop", "--yes", "--keep-menubar"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "The factory server has stopped."
+    assert alive(pid) and not icon_lock_free() and machine.read_menubar() == {"pid": pid}
+
+
+def test_stop_with_no_server_leaves_the_icon(spawned, capsys):
+    pid = icon_up()
+    capsys.readouterr()
+    assert cli.main(["stop"]) == 0
+    assert capsys.readouterr().out == "No factory server is running on this machine.\n"
+    assert alive(pid) and not icon_lock_free()
+
+
+def test_stop_never_signals_a_stale_menubar_pid_but_ends_the_server_icon_free(spawned, monkeypatch, capsys):
+    sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    spawned.append(sleeper)
+    (machine.home() / machine.MENUBAR_LOCK).write_text(json.dumps({"pid": sleeper.pid}))  # nobody holds it
+    with server_to_stop(monkeypatch):
+        assert cli.main(["stop"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "The factory server has stopped."
+    time.sleep(0.2)
+    assert sleeper.poll() is None
+
+
+def test_stop_warns_when_the_icon_wont_quit(spawned, monkeypatch, capsys):
+    monkeypatch.setenv("FAKE_MENUBAR_IGNORE_TERM", "1")
+    monkeypatch.setattr(cli, "MENUBAR_STOP_WAIT", 0.5)
+    pid = icon_up()
+    capsys.readouterr()
+    with server_to_stop(monkeypatch):
+        assert cli.main(["stop"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.splitlines()[-1] == "The factory server has stopped."
+    assert captured.err.splitlines() == [
+        f"factory: warning: the menu bar icon (pid {pid}) hasn't quit; quit it from its menu"]
+    assert alive(pid) and not icon_lock_free()
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+
+    # An icon still starting (it hasn't written its pid yet) is left alone, with a warning.
+    fd = machine.lock_menubar()
+    machine.write_menubar(fd, {})
+    try:
+        with server_to_stop(monkeypatch):
+            assert cli.main(["stop"]) == 0
+    finally:
+        os.close(fd)
+    assert capsys.readouterr().err.splitlines() == [
+        "factory: warning: couldn't end the menu bar icon (it is still starting); quit it from its menu"]
 
 
 # ---- the hub ------------------------------------------------------------------------

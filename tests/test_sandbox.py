@@ -527,7 +527,7 @@ async def test_a_repository_without_the_sandbox_is_never_loaded(sandbox, monkeyp
     monkeypatch.setenv("FACTORY_SRT", "/nonexistent/srt")
     monkeypatch.setattr("uvicorn.run", lambda *args, **kwargs: None)
     # The one server still starts, for the machine's other repositories, and says why this one is left out.
-    assert cli.main(["serve", "--repo", str(sandbox.repo)]) == 0
+    assert cli.main(["serve", "--foreground", "--repo", str(sandbox.repo)]) == 0
     assert "repo can't be served" in (err := capsys.readouterr().err) and "isn't installed" in err
 
     assert [r.name for r in machine.repos()] == ["repo"]

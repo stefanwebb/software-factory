@@ -1,4 +1,4 @@
-"""`factory` command line: init, serve (--background), stop, menubar, add, remove, repos, status, replay, doctor,
+"""`factory` command line: init, serve (--foreground), stop, menubar, add, remove, repos, status, replay, doctor,
 token."""
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -46,6 +47,7 @@ SERVE_POLL = 0.25
 BACKGROUND_WAIT = 30.0  # how long `factory serve --background` waits for its server to answer
 BACKGROUND_KILL_WAIT = 5.0  # how long a background server that didn't start gets to end before SIGKILL
 STOP_WAIT = 30.0  # how long `factory stop` waits; more than the server's own 15 s wait for its steps to end
+MENUBAR_STOP_WAIT = 5.0  # how long `factory stop` waits for the menu bar icon to quit
 LOG_TAIL = 20  # lines of server.log printed when a background start fails
 
 
@@ -270,6 +272,9 @@ def cmd_serve(args: argparse.Namespace) -> int:
         if added:
             print(f"Added {repo.name} ({repo.path}) to this machine's list.")
 
+    # Detached by default; the child it starts (--lock-fd) runs in the foreground, and never starts an icon.
+    background = not args.foreground and args.lock_fd is None
+    icon = not args.no_menubar and args.lock_fd is None
     remote = host not in ("127.0.0.1", "localhost", "::1")
     url = f"http://{host if remote else 'localhost'}:{port}/"
     # The machine's lock, taken before any repository loads: a second server starting up would mark the
@@ -280,26 +285,50 @@ def cmd_serve(args: argparse.Namespace) -> int:
     else:
         fd = machine.lock_server()
     if fd is None:
-        return _wait_for_holder(args)
+        return _wait_for_holder(args, icon)
     # The flags as given, so the menu bar icon can start the server again the same way after an update.
     flags = {"host": args.host, "port": args.port, "tailnet": bool(args.tailnet), "watch": args.watch}
     try:
-        if args.background:  # no pid yet: a `factory stop` meanwhile mustn't signal an older server's
+        if background:  # no pid yet: a `factory stop` meanwhile mustn't signal an older server's
             machine.write_server(fd, {"host": host, "port": port, "url": url, "flags": flags})
         else:
             machine.write_server(fd, {"pid": os.getpid(), "host": host, "port": port, "url": url, "flags": flags})
         if running_server(port):  # a server from before the lock, which doesn't take it
-            return _already_running(port, url, args)
+            return _already_running(port, url, args, icon)
         if _port_in_use(host, port):
             print(f"factory: {host}:{port} is already in use by another program; stop it or choose another --port",
                   file=sys.stderr)
             return 1
-        if not args.background:
-            return _serve(args, host, port, url, remote, settings, users)
+        if not background:
+            return _serve(args, host, port, url, remote, settings, users, icon)
         proc = _spawn_background(args, fd)
     finally:
         machine.unlock_server(fd)  # once the child runs, only it holds the lock
-    return _await_background(proc, args, port, url)
+    code = _await_background(proc, args, port, url)
+    if code == 0 and icon:
+        _start_menubar()
+    return code
+
+
+def _start_menubar() -> None:
+    """Start the menu bar icon once the server answers, unless one runs already; say why when none can run here."""
+    from . import menubar
+    if (why := menubar.unavailable()) is not None:
+        print(why)
+        return
+    if menubar.launch() != 0:
+        print("factory: warning: the server is running, but the menu bar icon didn't start; try `factory menubar`",
+              file=sys.stderr)
+
+
+def _menubar_when_up(port: int, done: threading.Event) -> None:
+    """A foreground server's icon: started once the server answers, never if it stops first or takes too long."""
+    deadline = time.monotonic() + BACKGROUND_WAIT
+    while not done.is_set() and time.monotonic() < deadline:
+        if running_server(port):
+            _start_menubar()
+            return
+        done.wait(SERVE_POLL)
 
 
 def _child_argv(args: argparse.Namespace, fd: int) -> list[str]:
@@ -432,6 +461,8 @@ def cmd_stop(args: argparse.Namespace) -> int:
                 os.kill(pid, 0)
             except ProcessLookupError:
                 print("The factory server has stopped.")
+                if not args.keep_menubar:
+                    _end_menubar()
                 return 0
             except PermissionError:
                 pass
@@ -443,7 +474,33 @@ def cmd_stop(args: argparse.Namespace) -> int:
     return 1
 
 
-def _already_running(port: int, url: str, args: argparse.Namespace) -> int:
+def _end_menubar() -> None:
+    """After the server stopped: end the menu bar icon holding menubar.lock, if one does. Never signals the pid of a
+    lock nobody holds; whatever happens, `factory stop` has done its job."""
+    fd = machine.lock_menubar()
+    if fd is not None:  # no icon is running
+        os.close(fd)
+        return
+    pid = (machine.read_menubar() or {}).get("pid")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1 or pid == os.getpid():
+        print("factory: warning: couldn't end the menu bar icon (it is still starting); quit it from its menu",
+              file=sys.stderr)
+        return
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(pid, signal.SIGTERM)
+    deadline = time.monotonic() + MENUBAR_STOP_WAIT
+    while True:
+        if (fd := machine.lock_menubar()) is not None:
+            os.close(fd)
+            print("The menu bar icon has quit.")
+            return
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(SERVE_POLL)
+    print(f"factory: warning: the menu bar icon (pid {pid}) hasn't quit; quit it from its menu", file=sys.stderr)
+
+
+def _already_running(port: int, url: str, args: argparse.Namespace, icon: bool) -> int:
     _local(port, "/api/repos/sync", post=True)
     print(f"The factory is already running on this machine:\n  {url}")
     if args.tailnet:
@@ -451,10 +508,12 @@ def _already_running(port: int, url: str, args: argparse.Namespace) -> int:
               "`factory serve --tailnet` to share it on your tailnet.")
     if args.open:
         webbrowser.open(url)
+    if icon:
+        _start_menubar()
     return 0
 
 
-def _wait_for_holder(args: argparse.Namespace) -> int:
+def _wait_for_holder(args: argparse.Namespace, icon: bool) -> int:
     """Another process holds the server lock: wait for it to answer, then hand over to it."""
     deadline = time.monotonic() + SERVE_WAIT
     said = False
@@ -465,7 +524,7 @@ def _wait_for_holder(args: argparse.Namespace) -> int:
             port = info["port"]
             if running_server(port):
                 url = info.get("url")
-                return _already_running(port, url if isinstance(url, str) else f"http://localhost:{port}/", args)
+                return _already_running(port, url if isinstance(url, str) else f"http://localhost:{port}/", args, icon)
         if time.monotonic() >= deadline:
             break
         if not said:
@@ -493,13 +552,16 @@ def _port_in_use(host: str, port: int) -> bool:
 
 
 def _serve(args: argparse.Namespace, host: str, port: int, url: str, remote: bool,
-           settings: dict, users: tuple[str, ...]) -> int:
+           settings: dict, users: tuple[str, ...], icon: bool) -> int:
     import uvicorn
 
     from .hub import Hub, usable
     from .server import create_app
 
     share, not_shared = None, None
+    done = threading.Event()
+    if icon:  # the server never waits for it
+        threading.Thread(target=_menubar_when_up, args=(port, done), daemon=True, name="menubar-start").start()
     if args.tailnet:
         try:
             share = tailnet.start(port)
@@ -576,6 +638,7 @@ def _serve(args: argparse.Namespace, host: str, port: int, url: str, remote: boo
         # (Ctrl+C, or a restart to pick up an upgrade) would wait for every page and app window to close.
         uvicorn.run(app, host=host, port=port, log_level="info", timeout_graceful_shutdown=3)
     finally:
+        done.set()
         if share:
             share.stop()
     return 0
@@ -921,8 +984,10 @@ def main(argv: list[str] | None = None) -> int:
                                    "machine's list (see `factory repos`). Run inside a repository that has a "
                                    "factory/ folder, it adds that repository to the list first. If the server is "
                                    "already running it says so and exits. With --tailnet it also shares the UI on "
-                                   "this machine's Tailscale tailnet while it runs. With --background it runs "
-                                   "detached, logging to server.log, until `factory stop`.")
+                                   "this machine's Tailscale tailnet while it runs. It runs detached, logging to "
+                                   "server.log, until `factory stop`, and on a Mac it also starts the menu bar icon "
+                                   "(whose Quit Factory stops both). With --foreground it runs in the terminal "
+                                   "until Ctrl-C.")
     p.add_argument("--repo", help="a repository to put on the list before starting")
     p.add_argument("--host", help="default: [server] host in ~/.software-factory/config.toml, or 127.0.0.1")
     p.add_argument("--port", type=int, help="default: [server] port in ~/.software-factory/config.toml, or 8765")
@@ -932,16 +997,23 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--watch", nargs="?", const="", metavar="SECONDS",
                    help="start every repository with Auto-refresh on, overriding its saved state and [watch] "
                         "interval (bare: its own interval, or 60); 0 starts it off. Not saved")
-    p.add_argument("--background", action="store_true",
-                   help="start the server as a detached process writing to ~/.software-factory/server.log (the "
-                        "previous one kept as server.log.1) and return once it answers; stop it with `factory stop`")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--foreground", action="store_true",
+                      help="run the server in this terminal until Ctrl-C instead of in the background")
+    mode.add_argument("--background", action="store_true",
+                      help="the default: start the server as a detached process writing to "
+                           "~/.software-factory/server.log (the previous one kept as server.log.1) and return once "
+                           "it answers; stop it with `factory stop`")
+    p.add_argument("--no-menubar", action="store_true", help="don't start the macOS menu bar icon")
     p.add_argument("--lock-fd", type=int, help=argparse.SUPPRESS)  # the locked descriptor --background passes on
     p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("stop", help="stop this machine's factory server",
                        description="Asks the server holding this machine's lock to shut down, as Ctrl-C does, and "
-                                   "waits until it has. When jobs are running it asks first.")
+                                   "waits until it has, then quits the menu bar icon. When jobs are running it asks "
+                                   "first.")
     p.add_argument("--yes", "-y", action="store_true", help="don't ask when jobs are running")
+    p.add_argument("--keep-menubar", action="store_true", help=argparse.SUPPRESS)  # the icon's own stops
     p.set_defaults(func=cmd_stop)
 
     p = sub.add_parser("menubar", help="show the factory's state in the macOS menu bar",
