@@ -102,6 +102,7 @@ def describe(config: Config) -> dict[str, Any]:
         edge("review", "build", "loop", f"CHANGES, rounds left (max {rounds})"),
         edge("review", "needs-human", "exit", f"CHANGES in round {rounds}"),
         edge("approve", "needs-human", "exit", "ESCALATE"),
+        edge("needs-human", "merging", "loop", "you press Approve & merge"),
     ]
     if escalate:
         edges.append(edge("approve", "needs-human", "exit", "branch touches escalate_paths"))

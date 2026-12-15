@@ -583,6 +583,175 @@ async def test_escalate_paths_invalid_value_stops_the_job(sandbox):
     assert sandbox.gh()["prs"][str(job["pr"])]["state"] == "OPEN"
 
 
+def pr_bodies(sandbox, job) -> list[str]:
+    """The job's PR comments, without the factory's marker line."""
+    return [c["body"].removeprefix(f"{MARKER}\n") for c in sandbox.gh()["prs"][str(job["pr"])]["comments"]]
+
+
+def label_log(sandbox, number: int) -> list[list]:
+    """Each label change on the issue: [added, removed]."""
+    return [c[2:] for c in sandbox.gh().get("log", []) if c[:2] == ["issue-labels", number]]
+
+
+def latest_request(job) -> tuple[str, str]:
+    return job["requests"][-1]["step"], job["requests"][-1]["cause"]
+
+
+def approvers(sandbox) -> int:
+    return [c["role"] for c in sandbox.calls()].count("approver")
+
+
+async def test_approve_and_merge_escalate_paths(sandbox):
+    sandbox.add_issue(60, "Touches the lockfile")
+    sandbox.scenario(builder=[{"_files": {"uv.lock": "lock\n"}}])
+    f = sandbox.factory()
+    job = await f.run_issue(60)
+    await settle(f)
+    assert job["stage"] == "needs-human", job.get("error")
+    assert latest_request(job) == ("approve", "escalate-paths")
+    assert job["approval"] is None
+    head = sh(Path(job["worktree"]), "git", "rev-parse", "HEAD").strip()
+
+    await f.approve(job["id"])
+    await settle(f)
+    assert job["stage"] == "merged", job.get("error")
+    approval = job["approval"]
+    assert approval["login"] == "operator" and approval["at"] and approval["head"] == head
+    assert approval["cause"] == "escalate-paths" and approval["by"] is None
+    comment = next(c for c in pr_bodies(sandbox, job) if c.startswith("### Factory: approved by @"))
+    assert comment.startswith("### Factory: approved by @operator\n") and head[:7] in comment
+    assert "- `A uv.lock` (matches `uv.lock`)" in comment
+    labels = sandbox.gh()["issues"]["60"]["labels"]
+    assert "factory:needs-human" not in labels and "factory:approved" not in labels
+    assert [["factory:approved"], ["factory:needs-human"]] in label_log(sandbox, 60)
+    assert approvers(sandbox) == 1
+    assert job["actions"][-1]["action"] == "approve"
+    assert any("approved by @operator" in a["text"] and "escalate-paths" in a["text"] for a in job["activity"])
+    assert sandbox.gh()["prs"][str(job["pr"])]["state"] == "MERGED"
+
+
+async def test_approve_and_merge_approver_escalate(sandbox):
+    sandbox.add_issue(61, "Approver is unsure")
+    sandbox.scenario(approver=[{"decision": "ESCALATE", "for_human": "Is this wanted?"}])
+    f = sandbox.factory()
+    job = await f.run_issue(61)
+    await settle(f)
+    assert latest_request(job) == ("approve", "approver-escalate")
+
+    await f.approve(job["id"], by="alice@example.com")
+    await settle(f)
+    assert job["stage"] == "merged", job.get("error")
+    assert job["approval"]["cause"] == "approver-escalate" and job["approval"]["by"] == "alice@example.com"
+    comment = next(c for c in pr_bodies(sandbox, job) if c.startswith("### Factory: approved by @"))
+    assert "Is this wanted?" in comment
+    assert approvers(sandbox) == 1
+
+
+async def test_approve_and_merge_ignores_auto_merge(sandbox):
+    sandbox.add_issue(62, "Lockfile with auto_merge")
+    sandbox.scenario(builder=[{"_files": {"uv.lock": "lock\n"}}])
+    f = sandbox.factory(auto_merge=True)
+    job = await f.run_issue(62)
+    await settle(f)
+    assert job["stage"] == "needs-human", job.get("error")
+    await f.approve(job["id"])
+    await settle(f)
+    assert job["stage"] == "merged", job.get("error")
+    assert approvers(sandbox) == 1 and job["actions"][-1]["action"] == "approve"
+
+
+async def test_approve_and_merge_feedback_clears_approval(sandbox):
+    sandbox.add_issue(63, "Approved, then commented on")
+    sandbox.scenario(builder=[{"_files": {"uv.lock": "lock\n"}}])
+    f = sandbox.factory()
+    job = await f.run_issue(63)
+    await settle(f)
+    await f.approve(job["id"])
+    assert job["stage"] == "merging" and job["approval"]
+    # Written after the approval but before the merge step looks: a feedback round instead of a merge.
+    sandbox.pr_comment_as(job["pr"], "operator", "Actually, also say hello.")
+    await settle(f)
+
+    assert job["stage"] == "needs-human", job.get("error")
+    assert job["approval"] is None and job["round"] == 2
+    assert latest_request(job) == ("approve", "escalate-paths")
+    assert approvers(sandbox) == 2
+    assert sandbox.gh()["prs"][str(job["pr"])]["state"] == "OPEN"
+    labels = sandbox.gh()["issues"]["63"]["labels"]
+    assert "factory:approved" not in labels and "factory:needs-human" in labels
+    assert [[], ["factory:approved"]] in label_log(sandbox, 63)
+
+
+async def test_approve_and_merge_options_in_the_needs_human_comment(sandbox):
+    sandbox.add_issue(64, "Lockfile")
+    sandbox.scenario(builder=[{"_files": {"uv.lock": "lock\n"}}])
+    f = sandbox.factory()
+    paths = await f.run_issue(64)
+    await settle(f)
+    sandbox.add_issue(65, "Unsure")
+    sandbox.scenario(approver=[{"decision": "ESCALATE", "for_human": "OK?"}])
+    asked = await f.run_issue(65)
+    await settle(f)
+    options = "What you can do: **Approve & merge** to merge it as it is, **Feedback** for another round, or **Reject**."
+    for job in (paths, asked):
+        comment = pr_bodies(sandbox, job)[-1]
+        assert comment.startswith("### Factory: needs a human") and comment.endswith(options)
+
+    # A needs-human comment from any other step doesn't offer it.
+    sandbox.add_issue(66, "Blocked")
+    sandbox.scenario(builder=[{"status": "BLOCKED", "blocked": "No way.", "_action": "none"}])
+    blocked = await f.run_issue(66)
+    await settle(f)
+    assert latest_request(blocked) == ("build", "builder-blocked")
+    assert "Approve & merge" not in sandbox.gh()["issues"]["66"]["comments"][-1]["body"]
+
+
+async def test_approve_refused_for_other_causes_and_stages(sandbox):
+    f = sandbox.factory()
+    changes = {"verdict": "CHANGES", "findings": [{"location": "feature.txt:1", "problem": "say more"}]}
+    sandbox.add_issue(67, "Rounds run out")
+    sandbox.scenario(**{"reviewer-code": [changes] * 3})
+    used_up = await f.run_issue(67)
+    await settle(f)
+    assert latest_request(used_up) == ("review", "rounds-used-up")
+
+    sandbox.scenario()
+    sandbox.add_issue(68, "Approved")
+    approved = await f.run_issue(68)
+    await settle(f)
+    assert approved["stage"] == "approved"
+
+    sandbox.scenario(builder=[{"_files": {"uv.lock": "lock\n"}}])
+    sandbox.add_issue(69, "Escalated, then back in review")
+    reviewing = await f.run_issue(69)
+    await settle(f)
+    reviewing["stage"] = "review"  # as a job that stopped there; its last request is still the approve step's
+
+    for job, said in ((used_up, "for rounds-used-up, not from the approve step"), (approved, "is approved"),
+                      (reviewing, "is review")):
+        stage, labels = job["stage"], list(sandbox.gh()["issues"][str(job["issue"])]["labels"])
+        comments = len(sandbox.gh()["prs"][str(job["pr"])]["comments"])
+        with pytest.raises(Refused, match=said):
+            await f.approve(job["id"])
+        assert job["stage"] == stage and job.get("approval") is None
+        assert sandbox.gh()["issues"][str(job["issue"])]["labels"] == labels
+        assert len(sandbox.gh()["prs"][str(job["pr"])]["comments"]) == comments
+
+
+async def test_approve_refused_with_pending_pr_feedback(sandbox):
+    sandbox.add_issue(70, "Escalated with a comment waiting")
+    sandbox.scenario(builder=[{"_files": {"uv.lock": "lock\n"}}])
+    f = sandbox.factory()
+    job = await f.run_issue(70)
+    await settle(f)
+    sandbox.pr_comment_as(job["pr"], "operator", "Please rename the file.")
+    labels = list(sandbox.gh()["issues"]["70"]["labels"])
+    with pytest.raises(Refused, match="feedback the builder hasn't seen"):
+        await f.approve(job["id"])
+    assert job["stage"] == "needs-human" and job["approval"] is None
+    assert sandbox.gh()["issues"]["70"]["labels"] == labels
+
+
 async def test_reject_at_intake(sandbox):
     sandbox.add_issue(11, "Mine crypto")
     sandbox.scenario(intake=[{"decision": "REJECT", "why": "Not this project."}])

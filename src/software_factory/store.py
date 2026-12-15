@@ -30,7 +30,7 @@ TRANSITIONS: dict[str, set[str]] = {
     "review": {"approve", "build", "needs-human", "rejected", "paused"},
     "approve": {"merging", "approved", "needs-human", "rejected", "paused"},
     "merging": {"merged", "needs-human", "build", "approved", "rejected"},
-    "needs-human": {"build", "rejected"},
+    "needs-human": {"build", "rejected", "merging"},
     "approved": {"build", "rejected", "merging"},
     "cancelled": {*RUNNING, "rejected"},
     "paused": {*RUNNING, "rejected"},
@@ -132,6 +132,7 @@ def blank_job(config: Config, job_id: str, number: int, issue_fields: dict, bran
         "runs": [],
         "follow_ups": [],  # what agents suggested doing next (see followups.py)
         "actions": [],  # who ran, answered, merged… the job: {"action", "by" (a Tailscale login or None), "at"}
+        "approval": None,  # a person's Approve & merge: {login, by, at, head, cause}; cleared by a new round
         "requests": [],  # each move to needs-info or needs-human, by step and cause (see input_requests.py)
         "error": None,
         "started": now(),

@@ -15,7 +15,8 @@ that wandered off the job branch might; it is safe to repeat.
 _no_output makes a successful run end with no structured output (and no StructuredOutput tool_use).
 _output is used verbatim as the structured output, without the role's defaults. It may be any JSON;
 the StructuredOutput tool_use is sent only when it is an object.
-_files ({path: contents}) makes the builder write those files too, next to feature.txt.
+_files ({path: contents}) makes the builder or the merger write those files too, next to feature.txt (with
+`commit` and the like, or `resolve`).
 Builder, reviewer and approver outputs default to `"follow_ups": []`; set `follow_ups` in an entry to a list of
 {title, body} objects to return suggested follow-ups, as with any other field.
 _denials is a list of permission_denials entries ({tool_name, tool_use_id, tool_input}) for the
@@ -184,7 +185,10 @@ if writer and action in ("commit", "bad", "dirty", "switch", "leak"):
 if writer and action == "resolve":
     subprocess.run(["git", "merge", "--no-edit", f"origin/{base}"], capture_output=True)
     Path("feature.txt").write_text(f"ok resolved round {round_no}\n")
-    git("add", "feature.txt")
+    for name, text in files.items():
+        Path(name).parent.mkdir(parents=True, exist_ok=True)
+        Path(name).write_text(text)
+    git("add", "feature.txt", *files)
     git("commit", "-q", "--no-edit")
 
 fail = out.pop("_fail", None)

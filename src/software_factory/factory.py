@@ -35,7 +35,7 @@ from .github import (CHANGED_HEADING, MARKER, QUESTION_HEADING, RUN_URL, GitHub,
                      base_failures, checks_verdict,
                      describe_feedback, is_factory_comment, issue_markdown, pr_feedback, pr_feedback_markdown,
                      replied_since_question, unapproved_edits)
-from .pathrules import escalated_paths, forbidden_changes, protected_changes
+from .pathrules import escalated_among, escalated_paths, forbidden_changes, protected_changes
 from .proc import CommandError
 from .sandbox import REDACTED, WRITERS, Launch, Sandbox, redact, redact_data
 from .store import RUNNING, TERMINAL, WAITING, Refused, Store, cancel, move, next_round, now, pause
@@ -58,6 +58,9 @@ FAILED_LOG_LINES = 400  # of each failed check's output kept in round-N/ci-<k>-f
 FILED_KEEP = 300  # seconds a filed issue stays queued while GitHub's list of queued issues doesn't show it yet
 LABEL_TIME_GRACE = 120  # seconds a just-filed issue's unknown label time is retried quietly before it blocks
 REJECT_CLOSING_LINE = "Closed as not planned: the factory won't build this issue again. For a changed request, open a new issue."
+APPROVE_STEP_CAUSES = ("escalate-paths", "approver-escalate")  # the approve step's escalations Approve & merge ends
+APPROVE_OPTIONS = ("What you can do: **Approve & merge** to merge it as it is, **Feedback** for another round, "
+                   "or **Reject**.")
 
 
 class Unapproved(Refused):
@@ -1802,6 +1805,11 @@ class Factory:
         if not items:
             return False
         n = job["pr"]
+        if job.get("approval"):
+            try:
+                await self.gh.label_issue(job["issue"], remove=[self.config.labels["approved"]])
+            except Exception:  # noqa: BLE001 - the label may not be on the issue
+                pass
         k = self._begin_feedback_round(job, lambda k: pr_feedback_markdown(items, k, n, operator, "merging"),
                                        from_pr=[i["key"] for i in items], since=items[-1]["at"])
         self.note(job, f"pending feedback on PR #{n} before merging: feedback-{k}.md; round {job['round']}")
@@ -1842,6 +1850,8 @@ class Factory:
         rd.mkdir(parents=True, exist_ok=True)
         about = self._merge_problem(job, problem)
         k = len(list(rd.glob("merge-fix-*.md"))) + 1
+        worktree = Path(job["worktree"])
+        before = await gitops.head(worktree)
         out = await self._session_run(job, "merger_session", "merge", "merger",
                                       self._merge_task(job, problem, attempt))
         for turn in range(2):
@@ -1863,6 +1873,17 @@ class Factory:
                 f"Merge fix {attempt}: the factory can't take your last turn yet:\n"
                 + "\n".join(f"- {p}" for p in problems)
                 + "\nFix exactly this (commit your work on the job branch, leave a clean tree), then report again."))
+        if job.get("approval"):  # a person approved the branch as it was: the merger may not change escalate_paths
+            changed = await gitops.merger_changes(worktree, before, f"origin/{job['base']}")
+            if hits := escalated_among(self.config, changed):
+                await self._refuse_leaks(job)
+                await self._push(job)
+                self._escalate(job, (
+                    f"The merger changed files in `escalate_paths` while merging, after @{job['approval']['login']}'s "
+                    "approval, so the factory didn't merge.\n\n"
+                    + "\n".join(f"- `{path}` (matches `{pattern}`)" for path, pattern in hits) + "\n\n" + about))
+                await self._to_needs_human(job, "escalate-paths")
+                return False
         await self._refuse_leaks(job)
         self.note(job, f"merge fix {attempt}: the merger "
                        + ("resolved the conflict" if problem["kind"] == "conflict" else "fixed the failing checks"))
@@ -2013,12 +2034,18 @@ class Factory:
 
     async def _to_needs_human(self, job: dict, cause: str) -> None:
         body = "### Factory: needs a human\n\n" + (self.job_dir(job) / "decision.md").read_text().split("\n", 1)[1].strip()
+        if job["stage"] == "approve" and cause in APPROVE_STEP_CAUSES:
+            body += "\n\n" + APPROVE_OPTIONS
         if job["pr"]:
             await self.gh.ready_pr(job["pr"])
             await self.gh.comment_pr(job["pr"], body)
         else:
             await self.gh.comment_issue(job["issue"], body)
-        await self.gh.label_issue(job["issue"], add=[self.config.labels["needs_human"]])
+        approved = bool(job.get("approval"))
+        if approved:  # a person's approval is spent once the job needs a person again
+            job["approval"] = None
+        await self.gh.label_issue(job["issue"], add=[self.config.labels["needs_human"]],
+                                  remove=[self.config.labels["approved"]] if approved else [])
         move(job, "needs-human", cause=cause)
         self.note(job, "needs a human: " + body.split("\n- ", 1)[-1].splitlines()[0][:200])
         await self._update_pr(job)
@@ -2495,6 +2522,7 @@ class Factory:
         (d / f"feedback-{k}.md").write_text(render(k))
         job["round_limit"] = job["round"] + self.config.max_rounds
         job["merge_after"], job["merge_unordered"] = None, False
+        job["approval"] = None  # a person approved the branch as it was; the new round changes it
         next_round(job)
         if from_pr is not None:
             job.setdefault("pr_feedback_seen", []).extend(from_pr)
@@ -2521,6 +2549,49 @@ class Factory:
                        + (", without waiting for what it depends on" if job["merge_unordered"] else ""))
         self._start(job)
         self._acted(job, "merge", by)
+        return job
+
+    async def approve(self, job_id: str, *, by: str | None = None) -> dict:
+        """Approve & merge: a person merges a job the approve step sent to them, as its branch is now."""
+        job = self._idle(job_id, "needs-human")
+        requests = job.get("requests")
+        latest = requests[-1] if isinstance(requests, list) and requests else {}
+        cause = latest.get("cause")
+        if latest.get("step") != "approve" or cause not in APPROVE_STEP_CAUSES:
+            raise Refused(f"{job_id} went to needs-human for {cause or 'an unrecorded cause'}, not from the approve "
+                          "step")
+        if not job["pr"]:
+            raise Refused(f"{job_id} has no PR to merge")
+        login = await self.gh.login()
+        if items := await self._pending_feedback(job, login):
+            raise Refused(f"PR #{job['pr']} has feedback the builder hasn't seen: {describe_feedback(items)}. "
+                          "It starts a feedback round on the next queue refresh; decide after that round, or reject.")
+        worktree = Path(job["worktree"])
+        head = await gitops.head(worktree)
+        if cause == "escalate-paths":
+            hits = await escalated_paths(self.config, worktree, self.base_ref(job))
+            why = ("It changes files in `escalate_paths`:\n\n"
+                   + "\n".join(f"- `{status} {path}` (matches `{pattern}`)" for status, path, pattern in hits))
+        else:
+            decision = self.job_dir(job) / "decision.md"
+            text = decision.read_text() if decision.exists() else ""
+            reason = text.split("\n## For the human\n", 1)[1].split("\n## ", 1)[0].strip() if (
+                "\n## For the human\n" in text) else ""
+            why = "The approver escalated it:\n\n" + "\n".join(f"> {line}" for line in
+                                                               (reason or "(not given)").splitlines())
+        labels = self.config.labels
+        await self.gh.label_issue(job["issue"], remove=[labels["needs_human"]], add=[labels["approved"]])
+        await self.gh.comment_pr(job["pr"], (
+            f"### Factory: approved by @{login}\n\n@{login} approved this PR as it is at {head[:7]}, despite the "
+            "escalation. The factory now merges it through the merge step without another review.\n\n" + why))
+        self._idle(job_id, "needs-human")
+        # From here to _start there is no await. The approval is recorded with the move, so a failed GitHub call
+        # above leaves no approval on a job that still needs a person.
+        job["approval"] = {"login": login, "by": by, "at": now(), "head": head, "cause": cause}
+        move(job, "merging")
+        self.note(job, f"approved by @{login} at {head[:7]} despite the escalation ({cause}); merging PR #{job['pr']}")
+        self._start(job)
+        self._acted(job, "approve", by)
         return job
 
     async def answer(self, job_id: str, text: str, *, by: str | None = None) -> dict:
