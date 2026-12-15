@@ -44,6 +44,7 @@ stateDiagram-v2
     approved --> rejected: you reject
     needs_human --> build: your feedback
     needs_human --> rejected: you reject
+    needs_human --> merging: you press Approve & merge (approve-step escalations)
     merging --> merged: base merged in, checks pass, merged
     merging --> build: PR feedback not yet built
     merging --> approved: the issue it depends on hasn't merged
@@ -193,10 +194,19 @@ A few more moves aren't drawn, to keep the diagram readable:
     whatever the approver decided, even with `auto_merge = true`.
     `decision.md` says the escalation was forced by configuration, lists the
     files and keeps the approver's own assessment under "Approver's view".
+
+    When the approve step sends a job to `needs-human` (`escalate_paths`
+    or ESCALATE), you can press **Approve & merge**: the job goes from
+    `needs-human` straight to `merging`, with your approval recorded
+    against the branch's commit, and merges without another review. A new
+    round clears the approval. If the merger changes a file in
+    `escalate_paths` while merging, the job comes back to `needs-human`
+    instead of merging. See
+    [Approve & merge](/guides/human-in-the-loop#actions-by-stage).
   </Accordion>
   <Accordion title="merging: land it safely" icon="code-merge">
-    Reached by pressing **Merge** in the UI, or automatically with
-    `auto_merge = true`. Approved jobs merge one at a time per repository;
+    Reached by pressing **Merge** in the UI, **Approve & merge** on a job
+    the approve step escalated, or automatically with `auto_merge = true`. Approved jobs merge one at a time per repository;
     [The merge step](#the-merge-step) below describes the queue, the pull
     request's checks and the merger agent. After the merge the orchestrator
     removes the labels, deletes the remote branch and cleans up the worktree.

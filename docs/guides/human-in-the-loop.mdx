@@ -37,6 +37,7 @@ flowchart LR
     nh -->|Feedback| build[new build round,<br/>fresh round budget]
     ap -->|Feedback| build
     ap -->|Merge| merging["merge step:<br/>latest base · PR checks · merge"]
+    nh -->|Approve & merge,<br/>approve-step escalations| merging
     ca -->|Resume| back[back to its stage]
     pa -->|Resume| next[on to its next stage]
     ni & oh & nh & ap & ca & pa -->|Reject| rejected([rejected])
@@ -52,7 +53,7 @@ flowchart LR
 | `paused` | none | **Resume at `<stage>`**, **Reject** |
 | `needs-info` | `factory:needs-info` | **Answer**, **Reject** |
 | `on-hold` | none | **Run now, without waiting**, **Reject** |
-| `needs-human` | `factory:needs-human` | **Feedback**, **Reject** |
+| `needs-human` | `factory:needs-human` | **Approve & merge** (only when the approve step escalated), **Feedback**, **Reject** |
 | `approved` | `factory:approved` | **Merge PR**, **Feedback**, **Reject** |
 
 <AccordionGroup>
@@ -162,6 +163,34 @@ flowchart LR
 
     Merging the PR yourself on GitHub works too: the next queue refresh marks
     the job merged.
+  </Accordion>
+  <Accordion title="Approve & merge: merge a job the approve step sent to you" icon="circle-check">
+    Offered only on a `needs-human` job that the approve step sent there:
+    the branch touches `escalate_paths`, or the approver said ESCALATE. The
+    banner and the PR comment end with the three options. Any other
+    `needs-human` job (a blocked builder, used-up review rounds, a merge
+    problem) offers Feedback and Reject only.
+
+    It asks for confirmation, then records who approved, when and at which
+    commit (`approval` in `job.json`), swaps `factory:needs-human` for
+    `factory:approved`, posts `### Factory: approved by @<you>` on the PR
+    with the files or the approver's reason, and moves the job to `merging`.
+    From there it goes through the [merge step](#merge-land-an-approved-pr)
+    like a job you merged with Merge PR: its turn in the queue, the latest
+    base, the PR's checks, the merger's fixes. The approver doesn't run again,
+    and `auto_merge` makes no difference. It's refused, changing nothing,
+    while PR feedback no round has used yet is waiting.
+
+    The approval holds for the branch as it was. Any feedback round clears
+    it (from the UI, from PR feedback, or PR feedback found just before the
+    merge), and so does any later move to `needs-human`; `factory:approved`
+    is removed with it. The new round goes through review and the approve
+    step again, and `escalate_paths` and the approver decide again. If the
+    merger changes a file in `escalate_paths` while it fixes a conflict or a
+    failing check, the factory pushes its commits but doesn't merge: the job
+    goes back to `needs-human`, with the files listed, and offers only
+    Feedback and Reject. Files the base brings in by a clean merge don't
+    count; every resolution of a conflict in such a file does.
   </Accordion>
   <Accordion title="Reject: end the job" icon="ban">
     Asks for a reason, which is posted on the issue and saved as
@@ -276,7 +305,8 @@ merge_method = "squash"   # or "merge", "rebase"
 Then APPROVE goes straight to `merging`, with the same merge queue, wait for
 the pull request's checks and merger. The approver still escalates anything
 that needs a human decision, and a branch that touches `escalate_paths`
-always goes to `needs-human`.
+always goes to `needs-human`. For those, **Approve & merge** merges the
+branch as it is.
 
 <Warning>
   With auto-merge on, code reaches your base branch without a human reading

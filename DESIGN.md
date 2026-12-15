@@ -461,7 +461,18 @@ moved in or out still counts; the approver's judgement covers what a path
 can't express. The forced `decision.md` lists the matching files under
 `## For the human` and keeps the approver's own decision under
 `## Approver's view`. Unlike `protected_paths`, these files may change: the
-branch is pushed and only the merge waits for a person.
+branch is pushed and only the merge waits for a person. That person's
+**Approve & merge** (offered only when the approve step escalated, for
+`escalate_paths` or the approver's ESCALATE) records who approved which
+commit in `approval` and sends the job through the normal merge step, with no
+further review. The approval belongs to that branch: every feedback round and
+any later move to `needs-human` clears it. Because the merger may still edit
+the branch, a job a person approved has the merger's work checked again: the
+result is compared with git's own merge of the pre-merger head and the base
+(`git merge-tree`), so what the base brings in cleanly doesn't count and any
+conflict resolution does. If a changed file matches `escalate_paths`, the
+merger's commits are pushed and the job goes back to `needs-human` from the
+merge step, where only Feedback or Reject remain.
 
 **Restarts and failures.** Jobs in a running stage when the server stops are
 marked interrupted. If the server died without ending what a run left running,
