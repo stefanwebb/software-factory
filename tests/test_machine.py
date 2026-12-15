@@ -1198,6 +1198,16 @@ def test_the_page_can_be_installed_as_an_app(sandbox):
         assert "<link" not in offline.text and "src=" not in offline.text and "/api/ping" in offline.text
 
 
+def test_only_the_page_and_vscode_may_frame_it(sandbox):
+    app = create_app(sandbox.factory())
+    with TestClient(app, **LOCAL) as client:
+        for path in ("/", "/api/settings", "/static/app.js"):
+            r = client.get(path)
+            assert r.status_code == 200, path
+            assert r.headers["content-security-policy"] == "frame-ancestors 'self' vscode-webview: vscode-file:", path
+            assert "x-frame-options" not in r.headers, path
+
+
 def _png_pixels(data: bytes) -> tuple[int, list[bytes]]:
     """The width and the RGBA rows of a PNG as make_icons.py writes it: 8-bit RGBA, no row filters."""
     assert data.startswith(b"\x89PNG\r\n\x1a\n")
