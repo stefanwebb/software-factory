@@ -7,6 +7,8 @@ marks the first one's running jobs as interrupted. This script touches nothing
 real. It builds a scratch repository with a local bare `origin`, runs a few
 jobs through the pipeline with the test suite's fake `claude`, `gh` and `srt`
 (tests/fake_bin), so the board has cards in several columns, and serves that.
+Two jobs need a human: the approver escalated one (it offers Approve & merge)
+and the builder was blocked on the other (it doesn't).
 The base branch's own checks fail (`CI / tests`), and three approved jobs
 start merging once the server is up: the first is held, waiting for the
 base's checks, since its own checks fail only as the base's do; the second
@@ -54,7 +56,8 @@ FOLLOW_UP = {"title": "Log how long each step took", "body": "Add it to costs.py
 
 
 async def populate(sandbox, factory) -> None:
-    """One job in each of the states a human sees, three approved jobs to merge, one that intake put on hold, one
+    """One job in each of the states a human sees (two that need a human: the approver's escalation and a blocked
+    builder), three approved jobs to merge, one that intake put on hold, one
     paused before build, and three issues in the queue."""
     sandbox.scenario(intake=[{"decision": "NEEDS-INFO", "questions": ["Which file should it go in?"]}])
     sandbox.add_issue(1, "Add an export button")
@@ -65,6 +68,12 @@ async def populate(sandbox, factory) -> None:
                      approver=[{"decision": "ESCALATE", "for_human": "Check the new page in a browser."}])
     sandbox.add_issue(2, "Add a settings page")
     await factory.run_issue(2)
+    await settle(factory)
+
+    sandbox.scenario(builder=[{"status": "BLOCKED", "blocked": "The spec asks for two export formats; which one?",
+                               "_action": "none"}])
+    sandbox.add_issue(14, "Export reports as PDF")
+    await factory.run_issue(14)  # needs a human, but not from the approve step: no Approve & merge
     await settle(factory)
 
     sandbox.scenario(**{"reviewer-code": [{"verdict": "CHANGES", "findings": [

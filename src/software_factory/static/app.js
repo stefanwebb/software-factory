@@ -601,6 +601,15 @@ function callToAction(job) {
   return null;
 }
 
+// Whether the approve step sent the job to a person (escalate_paths or the approver's ESCALATE): only then is
+// Approve & merge offered.
+function approveEscalation(job) {
+  const requests = job.requests;
+  if (job.stage !== "needs-human" || !Array.isArray(requests) || !requests.length) return false;
+  const last = requests[requests.length - 1] || {};
+  return last.step === "approve" && (last.cause === "escalate-paths" || last.cause === "approver-escalate");
+}
+
 // The pause control a running job offers, on its board card and its job page.
 function cardPauseAction(job) {
   if (pausing(job)) return { label: "Don't pause", path: "unpause" };
@@ -1442,7 +1451,9 @@ async function renderBanner(job) {
       const section = job.stage === "needs-human" ? "## For the human" : "## Questions";
       const body = text.includes(section) ? text.split(section)[1].split("\n## ")[0].trim() : text.split("\n").slice(1).join("\n").trim();
       fill(el, h("div", { class: "banner info" },
-        job.stage === "needs-human" ? "Needs your decision: " : "Asked the author: ", "\n", body));
+        job.stage === "needs-human" ? "Needs your decision: " : "Asked the author: ", "\n", body,
+        approveEscalation(job) ? "\n\nWhat you can do: Approve & merge to merge it as it is, Feedback for another "
+          + "round, or Reject." : null));
     } catch {
       fill(el, );
     }
@@ -1467,7 +1478,7 @@ function textForm(placeholder, submitLabel, onSubmit, cancel) {
 }
 
 function renderActions(job) {
-  const key = `${job.id}:${job.stage}:${job.active}:${!!job.error}:${!!job.pause_requested}`;
+  const key = `${job.id}:${job.stage}:${job.active}:${!!job.error}:${!!job.pause_requested}:${approveEscalation(job)}`;
   if (S.actionKey === key) return;
   S.actionKey = key;
   const el = $("d-actions");
@@ -1496,6 +1507,21 @@ function renderActions(job) {
         h("button", { onclick: () => { holder.style.display = "none"; } }, "Keep it")));
     return [toggle, holder];
   };
+  const approveToggle = () => {
+    const holder = h("div", { class: "action-form", style: "display:none" });
+    const toggle = h("button", { class: "primary", onclick: () => {
+      holder.style.display = holder.style.display === "none" ? "grid" : "none";
+    } }, "Approve & merge…");
+    holder.append(
+      `Merge PR #${job.pr} into ${job.base} as it is, without another review? It goes through the merge step: `
+        + `the factory merges ${job.base} into the branch, waits for the PR's checks and has the merger agent fix a `
+        + "conflict or a failing check, then merges. A merge can't be undone from here.",
+      h("div", { class: "buttons" },
+        h("button", { class: "primary", onclick: (e) => act(e.currentTarget, () => post("approve")) },
+          "Confirm approve & merge"),
+        h("button", { onclick: () => { holder.style.display = "none"; } }, "Keep it")));
+    return [toggle, holder];
+  };
   const parts = [];
   if (job.active) {
     const pause = cardPauseAction(job);
@@ -1513,6 +1539,7 @@ function renderActions(job) {
       "Answer and re-run intake", (text) => post("answer", { text })), ...rejectToggle());
   } else if (job.stage === "needs-human" || job.stage === "approved") {
     if (job.stage === "approved") parts.push(...mergeToggle());
+    if (approveEscalation(job)) parts.push(...approveToggle());
     parts.push(textForm("Feedback for the builder. It starts another round with a fresh round budget.",
       "Send feedback to the builder", (text) => post("feedback", { text })), ...rejectToggle());
   }
