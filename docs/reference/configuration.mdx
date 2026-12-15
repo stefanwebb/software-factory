@@ -315,6 +315,17 @@ its `FAIL  factory/config.toml` line.
   ports. It runs inside the agent's sandbox as one process, so it reaches only
   what the agent does: local pages, not the internet or your files.
 </ParamField>
+<ParamField path="python" type="string" default='""'>
+  The Python 3.8 or later that `browser run` (clicking and typing in a page)
+  uses inside the sandbox, as a path or a name on `PATH`, such as Homebrew's
+  `/opt/homebrew/bin/python3`. Empty: the factory's own Python. The sandbox may
+  read that Python's folders, so it can't be in your home folder, a folder above
+  it or a folder directly in it (such as `~/.local`). Without a Python that
+  qualifies, the `loopback` roles keep the browser's screenshots and DOM dumps,
+  but not `browser run`. A set Python that doesn't qualify is a configuration
+  error: `factory serve` won't serve the repository and `factory doctor` fails;
+  the factory's own Python isn't used in its place.
+</ParamField>
 <ParamField path="unix_sockets" type="string[]" default="[]">
   Unix socket paths every role may connect to, such as a tool's control socket.
   macOS only: on Linux the sandbox can't filter sockets by path.

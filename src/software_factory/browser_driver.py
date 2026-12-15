@@ -33,6 +33,8 @@ SECONDS = 60
 MARGIN = 5  # the driver stops itself this long before the script's watchdog would
 START_SECONDS = 15
 POLL = 0.1
+MIN_PYTHON = (3, 8)  # the oldest Python this driver runs on: it uses := (3.8); annotations are strings via __future__
+USAGE_EXIT = 2
 
 USAGE = ("usage: browser run [--wait=<seconds>] [--window-size=<W>,<H>] <step>... "
          "(steps: goto <url>, wait <selector>, click <selector>, type <selector> <text>, press <key>, "
@@ -360,7 +362,7 @@ def main(argv: list[str]) -> int:
         options, steps = parse(argv[1:])
     except UsageError as e:
         print(f"browser run: {e}\n{USAGE}", file=sys.stderr)
-        return 2
+        return USAGE_EXIT
     deadline = time.monotonic() + SECONDS - MARGIN
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # the script's watchdog: still close Chromium
     profile = Path(os.environ.get("TMPDIR") or tempfile.gettempdir()) / "browser-profile"

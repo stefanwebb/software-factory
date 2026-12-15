@@ -2079,13 +2079,14 @@ function showTailnet(status) {
     h("div", {}, "This page is shared by itself once Tailscale serves it."));
 }
 
-// While the selected repository's [sandbox] loopback roles have no headless browser: the server's one message for it,
-// which says why and how to fix it. Not in Settings or the blank view. Rebuilt only when it changes, like showTailnet.
+// While the selected repository's [sandbox] loopback roles have no headless browser, or one without `browser run`:
+// the server's one message for it, which says why and how to fix it. Not in Settings or the blank view. Rebuilt only
+// when it changes, like showTailnet.
 function showBrowserWarning() {
   const el = $("browser-warning");
   const view = document.body.dataset.view;
   const status = S.repos[S.repo]?.state?.browser;
-  const shown = status && ["missing", "withheld"].includes(status.state) && view !== "settings" && view !== "blank"
+  const shown = status && ["missing", "limited"].includes(status.state) && view !== "settings" && view !== "blank"
     ? status.message : "";
   if (el.dataset.shown === shown) return;
   el.dataset.shown = shown;

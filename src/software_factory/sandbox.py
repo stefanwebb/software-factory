@@ -15,8 +15,11 @@ anything listening on this machine's loopback (a dev server, an editor's local
 bridge); see docs/security/sandbox.mdx for what that opens. Such a role also
 gets a headless browser when one is installed (`[sandbox] browser`): Chromium
 as a single process, so it starts inside the sandbox and reaches only what the
-agent does. When those roles get none, `Sandbox.browser_status()` says why, and
-`factory serve`, `factory doctor`, the page and the agents' prompts report it.
+agent does. `browser run` also needs a Python the sandbox may read
+(`[sandbox] python`, else the factory's own); without one those roles keep the
+plain commands only. When those roles get no browser, or one without `run`,
+`Sandbox.browser_status()` says why, and `factory serve`, `factory doctor`, the
+page and the agents' prompts report it.
 `[sandbox] unix_sockets` lists socket paths every role may use.
 
 Everything outside your home folder (system files, Homebrew, /usr) stays
@@ -39,6 +42,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .browser_driver import MIN_PYTHON, USAGE_EXIT
 from .config import Config, ConfigError
 
 ANTHROPIC = ["api.anthropic.com"]
@@ -56,7 +60,7 @@ BROWSER_SCRIPT = """#!/bin/sh
 # (browser_driver.py, next to this script); any other call goes straight to Chromium.
 if [ "$1" = run ]; then
 shift
-{python} -I {driver} {browser} "$@" &
+{run}
 else
 {browser} {flags} --user-data-dir="$TMPDIR/browser-profile" "$@" &
 fi
@@ -68,11 +72,16 @@ code=$?
 kill "$watchdog" 2>/dev/null
 exit $code
 """
+RUN_WITH_PYTHON = '{python} -I {driver} {browser} "$@" &'
+RUN_UNAVAILABLE = "printf '%s\\n' {line} >&2\nexit {code}"  # the browser without `browser run`: say why
 PLAYWRIGHT_CACHES = ("~/Library/Caches/ms-playwright", "~/.cache/ms-playwright")
 MISSING_REASON = "none was found on this machine"
 MISSING_REMEDY = "Set [sandbox] browser to a Chromium-family binary, or run `npx playwright install chromium`."
-WITHHELD_REMEDY = ("Run the factory from a Python that isn't your home folder, a folder above it or a folder directly in "
-                   "it (such as ~/.local).")
+LIMITED_REMEDY = ("Set [sandbox] python to a Python that isn't in your home folder, a folder above it or a folder "
+                  "directly in it (Homebrew's, say), or run the factory from such a Python.")
+PYTHON_QUERY_SECONDS = 5
+# Runs under Python 2 as well, so that an old Python is reported as too old rather than as a failed query.
+PYTHON_QUERY = "import sys; print(getattr(sys, 'base_prefix', sys.prefix)); print('%d.%d' % sys.version_info[:2])"
 KEEP_ENV = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ")
 
 
@@ -129,12 +138,14 @@ class Launch:
 
 @dataclass
 class BrowserStatus:
-    """Whether the roles in `[sandbox] loopback` get a headless browser: "available", "missing" or "withheld"."""
+    """Whether the roles in `[sandbox] loopback` get a headless browser: "available" (with `browser run`, which
+    `python` runs), "limited" (the plain commands, but no Python for `browser run`) or "missing"."""
     state: str
     roles: list[str]
     binary: Path | None = None
     reason: str = ""
     remedy: str = ""
+    python: Path | None = None
 
     @property
     def warning(self) -> bool:
@@ -144,20 +155,25 @@ class BrowserStatus:
     def message(self) -> str:
         if not self.warning:
             return f"headless browser for those roles: {self.binary}"
+        if self.state == "limited":
+            return (f"The [sandbox] loopback roles ({', '.join(self.roles)}) have a headless browser for screenshots "
+                    f"and DOM dumps, but no `browser run` to interact with pages: {self.reason}. {self.remedy}")
         return (f"The [sandbox] loopback roles ({', '.join(self.roles)}) have no headless browser: {self.reason}. "
                 f"{self.remedy}")
 
     @property
     def prompt_line(self) -> str:
-        """The line a loopback role's prompt gets in place of the browser commands; "" when there is a browser."""
-        if not self.warning:
+        """The line a loopback role's prompt gets in place of the browser commands; "" when there is a browser, even
+        one without `browser run` (the prompt says that itself)."""
+        if self.state != "missing":
             return ""
         return (f"Headless browser: none, because {self.reason}. The operator has been told. Say in your report that "
                 "the page wasn't loaded and why, and don't look for, install or start another browser.")
 
     def to_dict(self) -> dict[str, Any]:
         return {"state": self.state, "roles": list(self.roles), "binary": str(self.binary) if self.binary else None,
-                "reason": self.reason, "remedy": self.remedy, "message": self.message}
+                "reason": self.reason, "remedy": self.remedy, "message": self.message,
+                "python": str(self.python) if self.python else None}
 
 
 def find_browser(configured: str = "") -> Path | None:
@@ -188,17 +204,67 @@ def browser_driver() -> str:
     return text
 
 
-def python_reads() -> tuple[list[Path], str]:
-    """The folders of the factory's own Python that `browser run`'s driver needs to read inside the sandbox, or no
-    folders and the reason. A Python installed straight into the home folder, or into a folder directly in it such as
-    ~/.local, would open far more than Python, so then the roles get no browser."""
+def folder_problem(executable: Path, prefix: Path) -> tuple[list[Path], Path | None]:
+    """The folders of a Python (its executable's and its base prefix) that `browser run`'s driver needs to read inside
+    the sandbox, or no folders and the first one that can't be opened. A Python installed straight into the home
+    folder, or into a folder directly in it such as ~/.local, would open far more than Python."""
     home = Path.home().resolve()
-    folders = [Path(sys.executable).resolve().parent, Path(sys.base_prefix).resolve()]
+    folders = [executable.resolve().parent, prefix.resolve()]
     for folder in folders:
         if folder == home or folder in home.parents or folder.parent == home:
-            return [], (f"the factory's Python is in {folder}, and letting the sandbox read that folder would open "
-                        "too much of your home folder")
+            return [], folder
+    return folders, None
+
+
+def python_reads() -> tuple[list[Path], str]:
+    """The folders of the factory's own Python that `browser run`'s driver needs to read inside the sandbox, or no
+    folders and the reason (see `folder_problem`)."""
+    folders, bad = folder_problem(Path(sys.executable), Path(sys.base_prefix))
+    if bad:
+        return [], (f"the factory's Python is in {bad}, and letting the sandbox read that folder would open "
+                    "too much of your home folder")
     return folders, ""
+
+
+@dataclass
+class RunPython:
+    """The Python `browser run` uses and the folders it needs to read, or no executable and why not."""
+    executable: Path | None
+    folders: list[Path]
+    problem: str = ""
+
+
+def query_python(value: str) -> RunPython:
+    """The Python `[sandbox] python` names (a path, or a name on PATH), if it is new enough for the driver and the
+    sandbox can read its folders without opening the home folder; else the reason it can't be used."""
+    path = Path(value).expanduser()
+    found = path if path.is_file() else Path(which) if (which := shutil.which(value)) else None
+    if not found:
+        return RunPython(None, [], "it wasn't found (not a file, and not a name on PATH)")
+    exe = found.resolve()
+    try:
+        res = subprocess.run([str(exe), "-I", "-c", PYTHON_QUERY], stdin=subprocess.DEVNULL, capture_output=True,
+                             text=True, timeout=PYTHON_QUERY_SECONDS)
+    except subprocess.TimeoutExpired:
+        return RunPython(None, [], f"asking it for its version didn't answer within {PYTHON_QUERY_SECONDS} seconds")
+    except OSError as e:
+        return RunPython(None, [], f"asking it for its version failed: {e}")
+    if res.returncode != 0:
+        detail = (res.stderr.strip().splitlines() or [f"exit {res.returncode}"])[-1]
+        return RunPython(None, [], f"asking it for its version failed: {detail}")
+    lines = res.stdout.splitlines()
+    major, _, minor = lines[1].strip().partition(".") if len(lines) == 2 else ("", "", "")
+    if not (major.isdigit() and minor.isdigit()):
+        return RunPython(None, [], f"asking it for its version failed: it printed {res.stdout.strip()!r}")
+    version = (int(major), int(minor))
+    if version < MIN_PYTHON:
+        return RunPython(None, [], f"it is Python {major}.{minor}, and browser run needs "
+                                   f"{'.'.join(map(str, MIN_PYTHON))} or later")
+    folders, bad = folder_problem(exe, Path(lines[0]))
+    if bad:
+        return RunPython(None, [], f"it is in {bad}, and letting the sandbox read that folder would open too much "
+                                   "of your home folder")
+    return RunPython(exe, folders)
 
 
 def _paths(items: list[str]) -> list[Path]:
@@ -229,6 +295,10 @@ class Sandbox:
         self.browser_setting = s.get("browser", "")
         if not isinstance(self.browser_setting, str):
             raise ConfigError(f"[sandbox] browser must be a string, got {self.browser_setting!r}")
+        self.python_setting = s.get("python", "")
+        if not isinstance(self.python_setting, str):
+            raise ConfigError(f"[sandbox] python must be a string, got {self.python_setting!r}")
+        self._queried: dict[str, RunPython] = {}
 
     @staticmethod
     def _strings(table: dict, key: str) -> list[str]:
@@ -242,26 +312,36 @@ class Sandbox:
         return role in self.loopback
 
     def browser(self, role: str) -> Path | None:
-        """The headless browser binary this role's sandbox gets: only a role that may use local ports has one, and
-        only when the factory's Python can be made readable for `browser run` without opening the home folder."""
+        """The headless browser binary this role's sandbox gets: only a role that may use local ports has one, with
+        or without a Python for `browser run`."""
         if not (self.enabled and self.local_ports(role)):
             return None
         status = self.browser_status()
-        return status.binary if status and not status.warning else None
+        return status.binary if status and status.state != "missing" else None
+
+    def _run_python(self) -> RunPython:
+        """The Python `browser run` uses: `[sandbox] python` when it is set (asked once), else the factory's own."""
+        if setting := self.python_setting:
+            if setting not in self._queried:
+                self._queried[setting] = query_python(setting)
+            return self._queried[setting]
+        folders, unsafe = python_reads()
+        return RunPython(Path(sys.executable).resolve() if folders else None, folders, unsafe)
 
     def browser_status(self) -> BrowserStatus | None:
         """Whether the roles in `[sandbox] loopback` get a headless browser, and why not; None when the sandbox is off
-        or no role is in `loopback`. No browser at all is "missing"; one that `browser run` can't be given the
-        factory's Python for is "withheld"."""
+        or no role is in `loopback`. No browser at all is "missing"; one without a Python for `browser run` is
+        "limited"."""
         if not (self.enabled and self.loopback):
             return None
         browser = find_browser(self.browser_setting)
         if not browser:
             return BrowserStatus("missing", self.loopback, reason=MISSING_REASON, remedy=MISSING_REMEDY)
-        folders, unsafe = python_reads()
-        if not folders:
-            return BrowserStatus("withheld", self.loopback, reason=unsafe, remedy=WITHHELD_REMEDY)
-        return BrowserStatus("available", self.loopback, binary=browser)
+        python = self._run_python()
+        if not python.executable:
+            return BrowserStatus("limited", self.loopback, binary=browser, reason=python.problem,
+                                 remedy=LIMITED_REMEDY)
+        return BrowserStatus("available", self.loopback, binary=browser, python=python.executable)
 
     @staticmethod
     def browser_command(job_dir: Path) -> Path:
@@ -295,6 +375,8 @@ class Sandbox:
         if not self.credentials():
             out.append(f"sandboxed agents have no Claude login: run `claude setup-token` in a terminal, then "
                        f"`factory token` to save it to {self.token_file} (or set {TOKEN_VAR})")
+        if self.python_setting and (problem := self._run_python().problem):
+            out.append(f"[sandbox] python = {self.python_setting!r} can't be used for `browser run`: {problem}")
         return out
 
     def check(self) -> None:
@@ -378,16 +460,21 @@ class Sandbox:
                "DISABLE_AUTOUPDATER": "1", **self.credentials()}
         reads = [*self._binary_dirs(claude), *([mcp_config] if mcp_config else [])]
         if browser := self.browser(role):
-            # `browser run` needs a Python inside the sandbox: the factory's own, which may live in the home folder.
-            python = Path(sys.executable).resolve()
-            reads += [browser.parent, *python_reads()[0]]
+            # `browser run` needs a Python inside the sandbox: [sandbox] python, or the factory's own.
+            python = self._run_python()
+            reads += [browser.parent, *(python.folders if python.executable else [])]
             script = self.browser_command(job_dir)
             script.parent.mkdir(parents=True, exist_ok=True)
-            driver = script.parent / "browser_driver.py"
-            driver.write_text(browser_driver())
+            if python.executable:
+                driver = script.parent / "browser_driver.py"
+                driver.write_text(browser_driver())
+                run = RUN_WITH_PYTHON.format(python=shlex.quote(str(python.executable)),
+                                             driver=shlex.quote(str(driver)), browser=shlex.quote(str(browser)))
+            else:
+                run = RUN_UNAVAILABLE.format(line=shlex.quote(f"browser run: not available: {python.problem}"),
+                                             code=USAGE_EXIT)
             script.write_text(BROWSER_SCRIPT.format(browser=shlex.quote(str(browser)), flags=" ".join(BROWSER_FLAGS),
-                                                    seconds=BROWSER_SECONDS, python=shlex.quote(str(python)),
-                                                    driver=shlex.quote(str(driver))))
+                                                    seconds=BROWSER_SECONDS, run=run))
             script.chmod(0o755)
         return self._launch(job_dir / "sandbox", run_id, cwd=cwd, writes=writes, reads=reads,
                             domains=[*ANTHROPIC, *self.domains, *(mcp_hosts or [])], env=env,

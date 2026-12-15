@@ -157,6 +157,13 @@ find each other through a Mach service on macOS, which Seatbelt refuses. As
 one process it loads a URL and prints the DOM or saves a screenshot, each
 call is killed after 60 seconds, and it reaches only what the agent's
 sandbox reaches: pages on this machine, not the internet or the home folder.
+`browser run`, which clicks and types through a few steps, needs a Python
+inside the sandbox: `[sandbox] python`, else the factory's own. Its folders
+are made readable only when that doesn't open the home folder (not the home
+folder, above it, or directly in it). Without such a Python the roles keep
+the plain browser and lose only `run`, which is reported rather than
+silently dropped; a `[sandbox] python` that doesn't qualify is a
+configuration error, so the factory's own Python never stands in for it.
 The cost is real and stated in the docs: srt can't narrow loopback to one
 port, so a listed role can reach every service listening on this machine's
 loopback. That includes the factory's own server, whose API accepts writes

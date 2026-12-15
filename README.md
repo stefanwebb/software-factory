@@ -158,6 +158,7 @@ the next refresh, and the factory replies on the PR once it's pushed.
 | `[sandbox] env` | `[]` | environment variables passed through; all others are dropped |
 | `[sandbox] loopback` | `[]` | roles that may bind local ports and connect to this machine's loopback (a dev server, a headless browser); see Safety |
 | `[sandbox] browser` | Playwright's, if installed | the headless Chromium those roles get |
+| `[sandbox] python` | the factory's own | the Python 3.8+ that `browser run` uses; not in or directly in the home folder |
 | `[sandbox] unix_sockets` | `[]` | Unix socket paths every role may connect to |
 
 ## Cost
