@@ -1140,6 +1140,50 @@ def test_accept_message_origins():
                                          False, False, False, True]
 
 
+def test_app_js_accept_job_tab():
+    names = ("isColor", "THEME_MAP", "themeTokens", "acceptMessage", "JOB_ID", "validRepoName", "validJobTab")
+    good = [{"repo": "my repo", "job": "012-fix-it"}, {"repo": None, "job": None}, {"repo": "r" * 100, "job": "a"}]
+    bad = [{"repo": "r", "job": None}, {"repo": None, "job": "012-x"}, {"repo": 3, "job": "012-x"},
+           {"repo": "r", "job": 12}, {"repo": "r" * 101, "job": "012-x"}, {"repo": "", "job": "012-x"},
+           {"repo": "a\nb", "job": "012-x"}, {"repo": "r", "job": "../x"}, {"repo": "r", "job": "a/b"},
+           {"repo": "r", "job": "a" * 121}, {"repo": "r"}, {}]
+    messages = [{"type": "jobTab", **m} for m in good + bad]
+    setup = (f"(() => {{ const parent = {{}}; const at = (data, origin = 'vscode-webview://abc') =>"
+             f" acceptMessage({{ origin, data, source: parent }}, parent, {{}}) !== null;"
+             f" return [...{json.dumps(messages)}.map((m) => at(m)),"
+             f" at({{ type: 'jobTab', repo: 'r', job: 'j' }}, 'https://x')]; }})()")
+    assert _run_app_js(names, setup) == [True] * len(good) + [False] * (len(bad) + 1)
+
+
+def test_app_js_editor_job():
+    names = ("jobAddress", "editorJob")
+    repos = {"my repo": {"jobs": {"012-fix-it": {"id": "012-fix-it", "issue": 12, "title": "Fix it"}}},
+             "empty": {"jobs": {}}, "loading": {}}
+    want = {"type": "openJob", "repo": "my repo", "job": "012-fix-it", "issue": 12, "title": "Fix it"}
+    calls = [("#/r/my%20repo/job/012-fix-it", "vscode-webview://abc", None),
+             ("#/r/my%20repo/job/012-fix-it", "vscode-webview://abc", "other"),
+             ("#/r/my%20repo/job/012-fix-it", None, None),
+             ("#/r/my%20repo/job/012-fix-it", "vscode-webview://abc", "012-fix-it"),
+             ("#/r/my%20repo", "vscode-webview://abc", None),
+             ("#/r/my%20repo/graph", "vscode-webview://abc", None),
+             ("#/r/my%20repo/job/013-other", "vscode-webview://abc", None),
+             ("#/r/empty/job/012-fix-it", "vscode-webview://abc", None),
+             ("#/r/loading/job/012-fix-it", "vscode-webview://abc", None),
+             ("#/r/nope/job/012-fix-it", "vscode-webview://abc", None),
+             ("#/r/%E0%A4%A/job/012-fix-it", "vscode-webview://abc", None),
+             ("#/r/toString/job/constructor", "vscode-webview://abc", None),
+             ("#/settings", "vscode-webview://abc", None)]
+    out = _run_app_js(names, f"{json.dumps(calls)}.map(([h, o, s]) => editorJob(h, o, {json.dumps(repos)}, s))")
+    assert out == [want, want] + [None] * (len(calls) - 2)
+
+
+def test_app_js_job_tab_mode():
+    cases = ["?embed=vscode&tab=job", "?tab=job&embed=vscode", "?embed=vscode", "?tab=job", "?embed=code&tab=job",
+             "?embed=vscode&tab=board", "?embed=vscode&tab=JOB", ""]
+    out = _run_app_js(("embedMode", "jobTabMode"), f"{json.dumps(cases)}.map(jobTabMode)")
+    assert out == [True, True, False, False, False, False, False, False]
+
+
 def test_external_url():
     page = "http://127.0.0.1:8765"
     hrefs = ["https://github.com/o/r/issues/1", "http://github.com/o/r", f"{page}/api/x", "/api/x", "job/1",
