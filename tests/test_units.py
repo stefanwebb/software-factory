@@ -983,6 +983,24 @@ def test_app_js_pause_labels():
     assert out["at"][1] == {"at": 1, "tone": "info live"}
 
 
+def test_app_js_card_pause_action():
+    import shutil
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    code = _app_js_declarations("RUNNING", "PAUSABLE", "pausing", "cardPauseAction")
+    jobs = [{"stage": "build", "active": True, "pause_requested": False},
+            {"stage": "build", "active": True, "pause_requested": True},
+            {"stage": "merging", "active": True},
+            {"stage": "merging", "active": True, "pause_requested": True},
+            {"stage": "build", "active": False},
+            *({"stage": s, "active": False} for s in ("paused", "cancelled", "approved", "needs-human", "merged"))]
+    script = code + f"console.log(JSON.stringify({json.dumps(jobs)}.map(cardPauseAction)));"
+    out = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    pause, unpause = {"label": "Pause", "path": "pause"}, {"label": "Don't pause", "path": "unpause"}
+    assert out == [pause, unpause, None, unpause, None, None, None, None, None, None]
+
+
 def test_paused_stage_and_store_pause():
     from software_factory import store
     assert "paused" in store.WAITING and "paused" not in RUNNING
@@ -1151,6 +1169,19 @@ def test_job_card_footer_has_two_lines():
     assert "@container (max-width: 190px)" in css
     start = css.index(".card .meta {")
     assert "flex-wrap: wrap" in css[start:css.index("}", start)]
+
+
+def test_job_card_has_pause_button():
+    from importlib import resources
+    js = resources.files("software_factory").joinpath("static/app.js").read_text()
+    start = js.index("function jobCard(")
+    card = js[start:js.index("\n}\n", start)]
+    assert "cardPauseAction(job)" in card
+    button = card[card.index("pause ? h(\"button\""):card.index('class: "title"')]
+    for part in ("e.stopPropagation()", "act(", 'class: "small"', 'type: "button"', '"aria-label"',
+                 "${pause.label} #${job.issue}", "focus: `pause-${job.id}`", "repoPath(`/jobs/${job.id}/${pause.path}`)"):
+        assert part in button, part
+    assert "e.target === e.currentTarget" in card  # the card's Enter ignores keys pressed on the button
 
 
 def test_top_bar_wraps_on_narrow_screens():

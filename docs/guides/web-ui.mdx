@@ -199,7 +199,10 @@ A running job's page has **Pause** next to **Cancel** (except while it is
 `paused`: its card reads `Pausing after <step>` until the step ends, then
 `Paused before <stage>` in **Waiting on you**, where it holds no slot.
 **Don't pause** replaces Pause while the request is pending and withdraws it;
-**Resume at `<stage>`** continues a paused job.
+**Resume at `<stage>`** continues a paused job. Pause, and Don't pause while a
+pause is pending, are also on a running job's card on the board, at the end of
+its top line (again except while it is `merging`). Cancel and Resume, including
+Resume at `<stage>`, are only on the job's page.
 
 A queue card whose issue [depends on another](/concepts/pipeline#dependencies-between-issues)
 that isn't merged yet shows a chip for each one: `blocked by #N`, or
