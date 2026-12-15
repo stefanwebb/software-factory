@@ -3,8 +3,11 @@
 The software factory's board in a VS Code editor tab. It frames the factory server's own page in its embedded
 mode (`?embed=vscode`), so the board takes the editor's theme and outside links open in your browser.
 
-- **Factory: Open Board** (or click **Factory** in the status bar) opens the board in one tab per window, on the
-  repository the window's folder belongs to when it is on the machine's list.
+- **Factory: Open Board** (or click **Factory** in the status bar, or the **Software Factory** icon in the activity
+  bar) opens the board in one tab per window, on the repository the window's folder belongs to when it is on the
+  machine's list.
+- The activity bar icon's **Factory** view says whether the server is running and has buttons for **Open Board**,
+  **Open Board in Browser** and, while the server is off, **Start server** (also **Factory: Start Server**).
 - The status bar shows **Factory** while the server runs and **Factory off** while it doesn't.
 - With no server running, the tab offers **Start server** (`factory serve --background`, which keeps running after
   VS Code closes) and **Start in a terminal** (`factory serve` in an editor terminal). The extension never stops a

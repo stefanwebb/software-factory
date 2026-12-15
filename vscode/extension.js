@@ -5,6 +5,7 @@
 // ?embed=vscode. It starts a server only when someone presses a button, with `factory serve --background` (or
 // `factory serve` in a terminal), and never stops one: closing the tab or VS Code leaves the server running.
 // A job chosen on the board opens in one job tab beside it (?embed=vscode&tab=job), reused for the next job.
+// The Software Factory icon in the activity bar shows a view of welcome buttons only; showing it opens the board.
 //
 // The page's Review changes asks for a job's changes by name only. The extension fetches the job's /changes itself,
 // checks the commits are in the local repository and opens them in the diff editor; its content provider reads only
@@ -33,6 +34,8 @@ const view = require("./lib/view");
 
 const VIEW_TYPE = "softwareFactory.board";
 const JOB_VIEW_TYPE = "softwareFactory.job";
+const TREE_VIEW = "softwareFactory.factory";
+const RUNNING_KEY = "softwareFactory.serverRunning";
 const POLL_INTERVAL = 3000;
 const UPDATE_TIMEOUT = 120000;
 const INSTALL_URL = "https://github.com/stefanwebb/software-factory#install-into-a-project";
@@ -70,6 +73,7 @@ function activate(context) {
   function showStatus(running) {
     status.text = view.statusText(running);
     status.tooltip = running ? "Open the factory board" : "The factory server isn't running";
+    vscode.commands.executeCommand("setContext", RUNNING_KEY, running);
   }
 
   // What a tab shows now (the board, or the job tab's `target`), and the factory command's lookup when that is
@@ -588,9 +592,22 @@ function activate(context) {
     vscode.env.openExternal(vscode.Uri.parse(repos.boardUrl(found.url, repoName(), false), true));
   }
 
+  // The activity bar's view has no items, so it shows its welcome buttons; showing it opens the board.
+  const treeView = vscode.window.createTreeView(TREE_VIEW, {
+    treeDataProvider: { getChildren: () => [], getTreeItem: (item) => item },
+  });
+
   context.subscriptions.push(
     vscode.commands.registerCommand("softwareFactory.openBoard", openBoard),
     vscode.commands.registerCommand("softwareFactory.openInBrowser", openInBrowser),
+    vscode.commands.registerCommand("softwareFactory.startServer", () => {
+      openBoard();
+      start();
+    }),
+    treeView,
+    treeView.onDidChangeVisibility((e) => {
+      if (e.visible) openBoard();
+    }),
     vscode.window.registerWebviewPanelSerializer(VIEW_TYPE, {
       async deserializeWebviewPanel(p) {
         adoptBoard(p);
