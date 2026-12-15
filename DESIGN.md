@@ -709,8 +709,16 @@ repository that can't be loaded (broken config, missing folder, no sandbox)
 stays on the hub with the reason and the rest carry on; that is also how "no
 sandbox, no agents" is kept now that the server no longer refuses to start.
 Starting a server marks a repository's running jobs as interrupted, so a
-second `factory serve` never starts one: it finds the first on the port, has
-it re-read the list, and exits.
+second `factory serve` must never start one, whatever port it is given. An OS
+lock (`flock` on `server.lock` in the machine folder) enforces this: `serve`
+takes it before any repository loads and holds it until it exits, and writes
+its pid, host, port and address into the file. A second `serve` that can't
+take it reads the port from the file, waits (up to about 30 seconds) for that
+server to answer `/api/ping`, has it re-read the list, prints its address and
+exits. The old check for a factory answering on the port stays, for servers
+from before the lock. The lock's descriptor is close-on-exec, so an agent or
+`tailscale serve` the server started never keeps it; a crash frees it. The file
+is never deleted, so what it says may be stale: readers confirm with the ping.
 
 **Installable, and only as a window.** A manifest, icons and a service worker
 make the page installable as a desktop app. The service worker does one thing:

@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import getpass
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import webbrowser
@@ -35,6 +38,8 @@ LABELS = {
     "needs_human": ("D93F0B", "The software factory needs a human decision"),
     "approved": ("0E8A16", "The software factory approved this; a human merges it"),
 }
+SERVE_WAIT = 30.0  # how long a second `factory serve` waits for the lock's holder to answer
+SERVE_POLL = 0.25
 
 
 def _out(cmd: list[str], cwd: Path) -> str | None:
@@ -236,11 +241,6 @@ def print_shared(name: str, users: tuple[str, ...], flush: bool = False) -> None
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
-    import uvicorn
-
-    from .hub import Hub, usable
-    from .server import create_app
-
     settings = machine.settings()
     users = machine.tailnet_users()  # a bad value stops here, before anything starts
     host = args.host or settings["server"]["host"]
@@ -263,15 +263,79 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     remote = host not in ("127.0.0.1", "localhost", "::1")
     url = f"http://{host if remote else 'localhost'}:{port}/"
-    if running_server(port):
-        _local(port, "/api/repos/sync", post=True)
-        print(f"The factory is already running on this machine:\n  {url}")
-        if args.tailnet:
-            print("  --tailnet doesn't change the running server; stop it and start it again with "
-                  "`factory serve --tailnet` to share it on your tailnet.")
-        if args.open:
-            webbrowser.open(url)
-        return 0
+    # The machine's lock, taken before any repository loads: a second server starting up would mark the
+    # first one's running jobs as interrupted.
+    fd = machine.lock_server()
+    if fd is None:
+        return _wait_for_holder(args)
+    try:
+        machine.write_server(fd, {"pid": os.getpid(), "host": host, "port": port, "url": url})
+        if running_server(port):  # a server from before the lock, which doesn't take it
+            return _already_running(port, url, args)
+        if _port_in_use(host, port):
+            print(f"factory: {host}:{port} is already in use by another program; stop it or choose another --port",
+                  file=sys.stderr)
+            return 1
+        return _serve(args, host, port, url, remote, settings, users)
+    finally:
+        machine.unlock_server(fd)
+
+
+def _already_running(port: int, url: str, args: argparse.Namespace) -> int:
+    _local(port, "/api/repos/sync", post=True)
+    print(f"The factory is already running on this machine:\n  {url}")
+    if args.tailnet:
+        print("  --tailnet doesn't change the running server; stop it and start it again with "
+              "`factory serve --tailnet` to share it on your tailnet.")
+    if args.open:
+        webbrowser.open(url)
+    return 0
+
+
+def _wait_for_holder(args: argparse.Namespace) -> int:
+    """Another process holds the server lock: wait for it to answer, then hand over to it."""
+    deadline = time.monotonic() + SERVE_WAIT
+    said = False
+    port = None
+    while True:
+        info = machine.read_server() or {}
+        if isinstance(info.get("port"), int) and not isinstance(info.get("port"), bool):
+            port = info["port"]
+            if running_server(port):
+                url = info.get("url")
+                return _already_running(port, url if isinstance(url, str) else f"http://localhost:{port}/", args)
+        if time.monotonic() >= deadline:
+            break
+        if not said:
+            print("Another factory server is starting on this machine; waiting for it to answer…", flush=True)
+            said = True
+        time.sleep(SERVE_POLL)
+    where = f"didn't answer on port {port}" if port is not None else "didn't say which port it uses"
+    print(f"factory: the factory server holding {machine.lock_path()} {where}", file=sys.stderr)
+    return 1
+
+
+def _port_in_use(host: str, port: int) -> bool:
+    """Whether another program already listens on (host, port). Other bind errors are left to uvicorn."""
+    try:
+        family = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)[0][0]
+    except OSError:
+        return False
+    try:
+        with socket.socket(family, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind((host, port))
+    except OSError as e:
+        return e.errno == errno.EADDRINUSE
+    return False
+
+
+def _serve(args: argparse.Namespace, host: str, port: int, url: str, remote: bool,
+           settings: dict, users: tuple[str, ...]) -> int:
+    import uvicorn
+
+    from .hub import Hub, usable
+    from .server import create_app
 
     share, not_shared = None, None
     if args.tailnet:

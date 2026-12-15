@@ -48,6 +48,23 @@ run's console, and the files in `factory/jobs/<job>/`.
     base branch; without checks there, such a job goes to the merger and then to
     `needs-human`.
   </Accordion>
+  <Accordion title="“The factory is already running on this machine” with another port">
+    Only one factory server runs on a machine, whatever port you give it. A second `factory serve`
+    tells the running one to re-read the list of repositories and prints that server's address,
+    which can be on another port than the one you asked for. Open that address, or stop that
+    server first (Ctrl+C in its terminal) to start one on your port.
+  </Accordion>
+  <Accordion title="“the factory server holding …/server.lock didn't answer”">
+    Another `factory serve` holds the machine's lock, but nothing answered as a factory on its port
+    for about 30 seconds (`serve` says it is waiting while it does). That server is hung or still
+    stuck starting. Stop that process (the file holds its `pid`), then run `factory serve` again.
+    A server that crashed or was killed frees the lock by itself.
+  </Accordion>
+  <Accordion title="“127.0.0.1:8765 is already in use by another program”">
+    Some other program listens on the port the server would use. `factory serve` stops before loading
+    anything. Stop that program, or pick another port with `--port` or `[server] port` in the
+    [machine's settings](/reference/configuration#the-machines-settings).
+  </Accordion>
 </AccordionGroup>
 
 ## Sandbox refusals
