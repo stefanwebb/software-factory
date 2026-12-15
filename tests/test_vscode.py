@@ -67,13 +67,14 @@ function event() {
 }
 const Uri = {
   file: (p) => ({ scheme: "file", fsPath: p, toString: () => "file://" + p }),
+  joinPath: (base, ...parts) => Uri.file(require("path").join(base.fsPath, ...parts)),
   parse: (s) => ({ value: s, toString: () => s }),
   from: ({ scheme, path, query }) => ({ scheme, path, query, toString: () => scheme + ":" + path + "?" + query }),
 };
 function createWebviewPanel(viewType, title, column, options) {
   const onMessage = event(), onDispose = event();
   const panel = {
-    viewType, title, column, options, reveals: 0, revealedTo: [], htmls: [], posted: [], disposed: false,
+    viewType, title, column, options, iconPath: undefined, reveals: 0, revealedTo: [], htmls: [], posted: [], disposed: false,
     get viewColumn() { return column; },
     webview: {
       options: {}, current: "",
@@ -183,7 +184,7 @@ Module._resolveFilename = function (request, ...rest) {
 require.cache["vscode"] = { id: "vscode", filename: "vscode", loaded: true, exports: vscode };
 const ext = require(EXTENSION);
 const reviewLib = require(require("path").join(require("path").dirname(EXTENSION), "lib", "review.js"));
-const context = { subscriptions: [], globalState };
+const context = { subscriptions: [], globalState, extensionUri: Uri.file(require("path").dirname(EXTENSION)) };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(check, ms = 15000) {
   const end = Date.now() + ms;
@@ -193,6 +194,8 @@ async function until(check, ms = 15000) {
   }
 }
 const panel = () => rec.panels[rec.panels.length - 1];
+// A panel's tab icon, as the fsPaths of its light and dark files.
+const icon = (p) => p.iconPath ? { light: p.iconPath.light.fsPath, dark: p.iconPath.dark.fsPath } : null;
 const status = () => rec.statusItems[0];
 const treeView = () => rec.treeViews[0];
 const provider = () => rec.providers[0].provider;
@@ -614,6 +617,11 @@ def test_choose_repo(tmp_path, machine_home):
 # ---- the webview's HTML ---------------------------------------------------------------------------------------
 
 
+def tab_icon(ext: Path = EXT) -> dict:
+    """The light and dark files a tab's iconPath should name, for the extension in `ext`."""
+    return {"light": str(ext / "media" / "factory-light.svg"), "dark": str(ext / "media" / "factory-dark.svg")}
+
+
 def policy(page: str) -> str:
     return html.unescape(re.search(r'<meta http-equiv="Content-Security-Policy" content="([^"]*)">', page).group(1))
 
@@ -700,7 +708,7 @@ def test_open_board_follows_the_server(machine_home, tmp_path):
             await until(() => panel().webview.html.includes("isn't running"));
             done({{ before, on, off, board, unchanged, panels: rec.panels.length, title: panel().title,
                     viewType: panel().viewType, options: panel().options, reveals: panel().reveals,
-                    webviewOptions: panel().webview.options, after: status().text, info: rec.info,
+                    webviewOptions: panel().webview.options, icon: icon(panel()), after: status().text, info: rec.info,
                     opened: rec.opened, starts: panel().htmls.filter((h) => h.includes("Starting")).length }});
         """, config={"folders": [str(repo / "sub")]})
     origin = url.rstrip("/")
@@ -710,6 +718,7 @@ def test_open_board_follows_the_server(machine_home, tmp_path):
     assert out["title"] == "Factory" and out["viewType"] == "softwareFactory.board"
     assert out["options"] == {"enableScripts": True, "retainContextWhenHidden": True, "localResourceRoots": []}
     assert out["webviewOptions"] == {"enableScripts": True, "localResourceRoots": []}
+    assert out["icon"] == tab_icon()
     assert "my repo" in out["off"]["html"]
     assert out["on"] == {"text": "Factory", "tooltip": "Open the factory board"}
     assert f'src="{url}?embed=vscode#/r/my%20repo"' in out["board"] and f"frame-src {origin};" in policy(out["board"])
@@ -726,9 +735,11 @@ def test_restored_panel_is_adopted(machine_home):
         await rec.serializers["softwareFactory.board"].deserializeWebviewPanel(restored, undefined);
         await until(() => restored.webview.html.includes("isn't running"));
         rec.commands["softwareFactory.openBoard"]();
-        done({ panels: rec.panels.length, reveals: restored.reveals, options: restored.webview.options });
+        done({ panels: rec.panels.length, reveals: restored.reveals, options: restored.webview.options,
+               icon: icon(restored) });
     """)
-    assert out == {"panels": 1, "reveals": 1, "options": {"enableScripts": True, "localResourceRoots": []}}
+    assert out == {"panels": 1, "reveals": 1, "options": {"enableScripts": True, "localResourceRoots": []},
+                   "icon": tab_icon()}
 
 
 # ---- the activity bar view ------------------------------------------------------------------------------------
@@ -781,11 +792,12 @@ def test_start_server_command(tmp_path):
     assert record.read_text() == "serve --background\n"
 
 
-def test_activity_bar_icon_svg():
-    path = EXT / "media" / "factory.svg"
+def vector_svg_paints(path: Path) -> set[str]:
+    """The fill and stroke paints (lowercased) of the SVG at `path`, after checking it is plain vector artwork: no
+    opacity, images, gradients, data: URIs or links."""
     text = path.read_text()
     root = ET.fromstring(text)
-    assert root.get("viewBox") == "0 0 24 24"
+    assert root.tag.rsplit("}", 1)[-1] == "svg"
     paints = set()
     elements = list(root.iter())
     for el in elements:
@@ -797,10 +809,34 @@ def test_activity_bar_icon_svg():
             if name.strip() in ("fill", "stroke"):
                 paints.add(value.strip().lower())
         assert not [k for k in el.attrib if k.endswith("opacity")]
-    assert len(paints - {"none"}) == 1
+        assert not [k for k in el.attrib if k.rsplit("}", 1)[-1] == "href"]
     tags = {el.tag.rsplit("}", 1)[-1] for el in elements}
     assert not tags & {"image", "linearGradient", "radialGradient"}
-    assert "data:" not in text
+    assert "data:" not in text and "href" not in text
+    return paints
+
+
+def test_activity_bar_icon_svg():
+    path = EXT / "media" / "factory.svg"
+    assert ET.fromstring(path.read_text()).get("viewBox") == "0 0 24 24"
+    assert len(vector_svg_paints(path) - {"none"}) == 1
+
+
+@pytest.mark.parametrize("name, blue", [("factory-light.svg", "#1e40af"), ("factory-dark.svg", "#93c5fd")])
+def test_tab_icon_svgs(name, blue):
+    path = EXT / "media" / name
+    assert path.is_file()
+    assert vector_svg_paints(path) - {"none"} == {blue}
+
+    def same(mark: ET.Element, coloured: ET.Element):  # factory.svg's tree, with its #000 paints in `blue`
+        assert coloured.tag == mark.tag and len(coloured) == len(mark)
+        expected = {k: blue if k in ("fill", "stroke") and v.strip().lower() == "#000" else v
+                    for k, v in mark.attrib.items()}
+        assert {k: v.lower() if k in ("fill", "stroke") else v for k, v in coloured.attrib.items()} == expected
+        for a, b in zip(mark, coloured):
+            same(a, b)
+
+    same(ET.fromstring((EXT / "media" / "factory.svg").read_text()), ET.fromstring(path.read_text()))
 
 
 # ---- updating the extension -----------------------------------------------------------------------------------
@@ -1636,7 +1672,7 @@ def test_open_job_opens_one_tab_beside_the_board(job_server):
         await until(() => jobPanel() && jobPanel().webview.html.includes("<iframe"));
         const p = jobPanel();
         done({{ panels: rec.panels.length, column: p.column, title: p.title, html: p.webview.html, options: p.options,
-                webviewOptions: p.webview.options, posted: board.posted, jobPosted: p.posted }});
+                webviewOptions: p.webview.options, icon: icon(p), posted: board.posted, jobPosted: p.posted }});
     """)
     assert out["panels"] == 2 and out["column"] == -2  # ViewColumn.Beside
     assert out["title"] == "#12 Fix it"
@@ -1644,6 +1680,7 @@ def test_open_job_opens_one_tab_beside_the_board(job_server):
     assert f"frame-src {job_server.rstrip('/')};" in policy(out["html"])
     assert out["options"] == {"enableScripts": True, "retainContextWhenHidden": True, "localResourceRoots": []}
     assert out["webviewOptions"] == {"enableScripts": True, "localResourceRoots": []}
+    assert out["icon"] == tab_icon()
     assert out["posted"] == [{"type": "jobTab", "repo": "my repo", "job": "012-fix-it"}]
     assert out["jobPosted"] == []
 
@@ -1656,11 +1693,12 @@ def test_another_job_reuses_the_tab(job_server):
         const before = p.htmls.length;
         p.send({json.dumps(OTHER)});  // a job link inside the job tab goes the same way
         done({{ panels: rec.panels.length, title: p.title, html: p.webview.html, htmls: p.htmls.length - before,
-                reveals: p.revealedTo, posted: board.posted }});
+                reveals: p.revealedTo, posted: board.posted, icon: icon(p), webviewOptions: p.webview.options }});
     """)
     assert out["panels"] == 2 and out["title"] == "#13 Other" and out["htmls"] == 1
     assert job_src(job_server, "013-other") in out["html"] and "012-fix-it" not in out["html"]
     assert out["reveals"] == [None]  # wherever it is
+    assert out["icon"] == tab_icon() and out["webviewOptions"] == {"enableScripts": True, "localResourceRoots": []}
     assert out["posted"] == [{"type": "jobTab", "repo": "my repo", "job": "012-fix-it"},
                              {"type": "jobTab", "repo": "my repo", "job": "013-other"}]
 
@@ -1673,11 +1711,11 @@ def test_same_job_only_reveals(job_server):
         const before = {{ reveals: p.reveals, htmls: p.htmls.length, posted: board.posted.length }};
         board.send({json.dumps({**FIX_IT, "title": "Renamed"})});
         done({{ before, reveals: p.reveals, htmls: p.htmls.length, posted: board.posted.length, title: p.title,
-                panels: rec.panels.length }});
+                panels: rec.panels.length, icon: icon(p) }});
     """)
     before = out.pop("before")
     assert out == {"reveals": before["reveals"] + 1, "htmls": before["htmls"], "posted": before["posted"],
-                   "title": "#12 Fix it", "panels": 2}
+                   "title": "#12 Fix it", "panels": 2, "icon": tab_icon()}
 
 
 def test_closing_the_job_tab_tells_the_board(job_server):
@@ -1769,10 +1807,12 @@ def test_job_tab_is_restored(job_server):
         const board = rec.panels[3];
         await until(() => board.webview.html.includes("<iframe") && board.posted.length);
         done({{ title: restored.title, html: restored.webview.html, disposed: [restored.disposed, bad.disposed,
-                missing.disposed], htmls: [bad.htmls.length, missing.htmls.length], posted: board.posted }});
+                missing.disposed], htmls: [bad.htmls.length, missing.htmls.length], posted: board.posted,
+                icon: icon(restored), webviewOptions: restored.webview.options }});
     """)
     assert out["title"] == "#12 Fix it" and job_src(job_server, "012-fix-it") in out["html"]
     assert out["disposed"] == [False, True, True] and out["htmls"] == [0, 0]
+    assert out["icon"] == tab_icon() and out["webviewOptions"] == {"enableScripts": True, "localResourceRoots": []}
     assert out["posted"] == [{"type": "jobTab", "repo": "my repo", "job": "012-fix-it"}]  # a board opened later
 
 
