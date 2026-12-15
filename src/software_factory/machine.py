@@ -1,13 +1,19 @@
 """What belongs to the machine rather than to one repository.
 
-There is one factory server per machine. It serves every repository on a list
-kept in the machine's factory folder, ~/.software-factory/ (or $FACTORY_HOME):
+There is one factory server per machine, enforced by an OS lock on server.lock. It serves every
+repository on a list kept in the machine's factory folder, ~/.software-factory/ (or $FACTORY_HOME):
 
     repos.json    the list: [{"name": ..., "path": ...}]; `factory add` and `factory remove` edit it
     config.toml   optional: [server] host and port, [notify] native; written by hand or from the page's
                   Settings view, which rewrites the whole file and so drops its comments (save_settings);
                   [server] tailnet_users is edited by hand only (tailnet_users)
     oauth-token   the agents' Claude login token (see sandbox.py)
+    server.lock   held with an OS lock by the running `factory serve` (lock_server), and says where it is:
+                  {"pid", "host", "port", "url"}. Never deleted, so after a crash what it says is stale:
+                  a reader must confirm with /api/ping; `factory stop` only signals the pid while the lock is held
+    server.log    the output of a server started with `factory serve --background`; each background start
+                  begins a new one (rotate_log)
+    server.log.1  the previous background start's log
     local-token   proof that a request to the server comes from a program run by this computer's user: `factory
                   queue-pr` sends it, and the server compares it (local_token). Sandboxed agents can't read it.
 
@@ -18,6 +24,7 @@ a repository is stored here except where it is.
 from __future__ import annotations
 
 import datetime
+import fcntl
 import json
 import math
 import os
@@ -174,6 +181,71 @@ def _save_text(name: str, text: str) -> None:
     tmp = folder / f".{name}.tmp"
     tmp.write_text(text, encoding="utf-8")
     tmp.replace(folder / name)
+
+
+LOCK = "server.lock"
+
+
+def lock_path() -> Path:
+    return home() / LOCK
+
+
+def lock_server() -> int | None:
+    """Take the machine's server lock: its file descriptor, or None when another process holds it.
+
+    The descriptor is close-on-exec and not inheritable, so no child process (an agent, tailscale) keeps
+    the lock after the server ends. Closing it (unlock_server), or the process ending, releases it."""
+    folder = home()
+    folder.mkdir(parents=True, exist_ok=True)
+    folder.chmod(0o700)
+    fd = os.open(lock_path(), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    os.set_inheritable(fd, False)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def write_server(fd: int, info: dict) -> None:
+    """Write where the server holding the lock is into the lock file."""
+    os.ftruncate(fd, 0)
+    os.lseek(fd, 0, os.SEEK_SET)
+    os.write(fd, (json.dumps(info) + "\n").encode())
+    os.fsync(fd)
+
+
+def read_server() -> dict | None:
+    """What the lock file says about its server; None when it's missing, empty or not valid. May be stale."""
+    try:
+        data = json.loads(lock_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def unlock_server(fd: int) -> None:
+    os.close(fd)
+
+
+LOG = "server.log"
+
+
+def log_path() -> Path:
+    return home() / LOG
+
+
+def rotate_log() -> Path:
+    """Move the last background server's log to server.log.1 (replacing an older one); the log's path.
+    Only the holder of the server lock calls this, so a running server's log is never moved."""
+    folder = home()
+    folder.mkdir(parents=True, exist_ok=True)
+    folder.chmod(0o700)
+    path = log_path()
+    if path.exists():
+        os.replace(path, folder / f"{LOG}.1")
+    return path
 
 
 LOCAL_TOKEN_HEADER = "X-Factory-Local-Token"  # how `factory queue-pr` sends local_token() to the server

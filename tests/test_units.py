@@ -798,7 +798,8 @@ def test_settings_link_is_an_icon_at_every_width():
         for selector, body in re.findall(r"([^{}]*)\{([^}]*)\}", media):
             if "settings-link" in selector:
                 assert "visually-hidden" not in selector and "display" not in body, selector
-    rule = re.search(r"^\.top-actions a#settings-link \{([^}]*)\}", base, re.M).group(1)
+    rule = re.search(r"^\.top-actions a#settings-link, \.embedded \.subbar a#settings-link \{([^}]*)\}", base,
+                     re.M).group(1)
     assert "width: 34px" in rule and "height: 34px" in rule and "padding: 0" in rule
     phone = next(m for m in medias
                  if m.startswith("@media (max-width: 600px), (max-width: 900px) and (max-height: 500px)"))
@@ -842,6 +843,69 @@ def test_act_keeps_icon_button_children():
     assert "textContent" not in icon_branch
     assert "toast(e.message)" in body
     assert "innerHTML" not in js
+    # disabling the button drops keyboard focus: act() puts it back, so no caller needs its own workaround
+    for part in ("document.activeElement", "isConnected", "data-focus", "preventScroll: true"):
+        assert part in body, part
+    start = js.index("function jobCard(")
+    card = js[start:js.index("\n}\n", start)]
+    pause = card[card.index("pause ? h(\"button\""):card.index('class: "title"')]
+    assert "document.activeElement" not in pause and "querySelector" not in pause
+
+
+def test_act_restores_keyboard_focus():
+    import shutil
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    stubs = """
+const toasts = [];
+function toast(msg) { toasts.push(msg); }
+const document = { body: { name: "body" }, activeElement: null, all: [],
+  querySelectorAll(sel) { return this.all.filter((el) => `[data-focus="${el.key}"]` === sel); } };
+function button(name, { key = null, connected = true, disabled = false } = {}) {
+  return { name, key, isConnected: connected, disabled, textContent: name, focused: null,
+    classList: { contains: () => false, add() {}, remove() {} },
+    getAttribute(attr) { return attr === "data-focus" ? this.key : null; },
+    setAttribute() {}, removeAttribute() {},
+    focus(opts) { document.activeElement = this; this.focused = opts; } };
+}
+async function run(b, { focused = true, during = (b) => { document.activeElement = document.body; }, fail = false,
+                        others = [] } = {}) {
+  document.all = others;
+  document.activeElement = focused ? b : document.body;
+  await act(b, async () => { during(b); if (fail) throw new Error("boom"); });
+  const at = document.activeElement;
+  return { active: at === document.body ? "body" : at && at.name, opts: at && at.focused,
+           disabled: b.disabled, label: b.textContent };
+}
+"""
+    cases = """
+(async () => {
+  const out = {};
+  out.connected = await run(button("b"));
+  const twin = button("twin", { key: "k" });
+  out.twin = await run(button("b", { key: "k", connected: false }),
+    { others: [button("off", { key: "k", disabled: true }), twin, button("later", { key: "k" })] });
+  out.nokey = await run(button("b", { connected: false }), { others: [button("x", { key: "k" })] });
+  out.nomatch = await run(button("b", { key: "k", connected: false }),
+    { others: [button("off", { key: "k", disabled: true }), button("y", { key: "other" })] });
+  const other = button("other");
+  out.moved = await run(button("b"), { during: () => { document.activeElement = other; } });
+  out.unfocused = await run(button("b"), { focused: false });
+  out.fail = await run(button("b"), { fail: true });
+  out.toasts = toasts;
+  console.log(JSON.stringify(out));
+})();
+"""
+    script = stubs + _app_js_declarations("act") + cases
+    out = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    assert out["connected"] == {"active": "b", "opts": {"preventScroll": True}, "disabled": False, "label": "b"}
+    assert out["twin"]["active"] == "twin" and out["twin"]["opts"] == {"preventScroll": True}
+    assert out["nokey"]["active"] == "body" and out["nomatch"]["active"] == "body"
+    assert out["moved"]["active"] == "other" and out["moved"]["opts"] is None
+    assert out["unfocused"]["active"] == "body"
+    assert out["fail"] == {"active": "b", "opts": {"preventScroll": True}, "disabled": False, "label": "b"}
+    assert out["toasts"] == ["boom"]
 
 
 def test_top_bar_state_labels():
@@ -891,7 +955,7 @@ def _app_js_declarations(*names: str) -> str:
     js = resources.files("software_factory").joinpath("static/app.js").read_text()
     out = []
     for name in names:
-        if (start := js.find(f"\nfunction {name}(")) >= 0:
+        if (start := js.find(f"\nfunction {name}(")) >= 0 or (start := js.find(f"\nasync function {name}(")) >= 0:
             out.append(js[start:js.index("\n}\n", start) + 3])
         else:
             start = js.index(f"\nconst {name} = ")
@@ -999,6 +1063,83 @@ def test_app_js_card_pause_action():
     out = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
     pause, unpause = {"label": "Pause", "path": "pause"}, {"label": "Don't pause", "path": "unpause"}
     assert out == [pause, unpause, None, unpause, None, None, None, None, None, None]
+
+
+def _run_app_js(names: tuple[str, ...], expr: str):
+    """Run app.js's named declarations under node and return the JSON of `expr`."""
+    import shutil
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    script = _app_js_declarations(*names) + f"console.log(JSON.stringify({expr}));"
+    return json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+
+
+def test_embed_mode():
+    cases = ["?embed=vscode", "?x=1&embed=vscode", "", "?embed=", "?embed=VSCODE", "?embed=code", "?embedded=vscode"]
+    out = _run_app_js(("embedMode",), f"{json.dumps(cases)}.map(embedMode)")
+    assert out == [True, True, False, False, False, False, False]
+
+
+def test_theme_tokens():
+    names = ("isColor", "THEME_MAP", "themeTokens")
+    good = ["#fff", "#ffff", "#1e1e1e", "#1E1E1E80", "rgb(1, 2, 3)", "rgba(1 2 3 / 50%)", "hsl(120, 50%, 40%)",
+            "hsla(120 50% 40% / .5)"]
+    bad = [None, 3, "", "red", "var(--x)", "url(x)", "#ff", "#fffff", "#ggg", "rgb(1,2,3);color:red", "rgb(1,2,3",
+           "calc(1px)", "rgb(" + "1," * 40 + "1)", "#fff;", "RGB(1,2,3)"]
+    assert _run_app_js(names, f"{json.dumps(good + bad)}.map(isColor)") == [True] * len(good) + [False] * len(bad)
+
+    colors = {"editor.background": "#1e1e1e", "foreground": "#cccccc", "button.background": "not a colour",
+              "sideBar.background": "var(--x)", "contrastBorder": "red", "panel.border": "#333",
+              "textLink.foreground": "url(x)", "focusBorder": "rgb(0, 120, 212)", "descriptionForeground": 7}
+    out = _run_app_js(names, f"themeTokens('dark', {json.dumps(colors)})")
+    assert out == {"scheme": "dark", "tokens": {
+        "--bg": "#1e1e1e", "--tray": "#1e1e1e", "--panel": "#1e1e1e", "--border": "#333", "--text": "#cccccc",
+        "--accent": "rgb(0, 120, 212)"}}  # invalid colours dropped, each token falls back down its list
+    assert set(_run_app_js(names, "Object.keys(THEME_MAP)")) == {
+        "--bg", "--tray", "--panel", "--panel-2", "--border", "--text", "--muted", "--accent", "--accent-soft"}
+
+    kinds = ["light", "dark", "high-contrast", "high-contrast-light"]
+    out = _run_app_js(names, f"{json.dumps(kinds)}.map((k) => themeTokens(k))")
+    assert out == [{"scheme": s, "tokens": {}} for s in ("light", "dark", "dark", "light")]
+    refused = "[themeTokens('sepia', {}), themeTokens(undefined, {}), themeTokens('Dark', {}), themeTokens('dark', null)," \
+              " themeTokens('dark', []), themeTokens('dark', 'x'), themeTokens('dark', 3)]"
+    assert _run_app_js(names, refused) == [None] * 7
+
+
+def test_accept_message_origins():
+    names = ("isColor", "THEME_MAP", "themeTokens", "acceptMessage")
+    setup = ("(() => { const parent = {}, self = {}; const theme = { type: 'theme', kind: 'dark', colors: {} };"
+             " const at = (origin, data = theme, source = parent, p = parent, s = self) =>"
+             " acceptMessage({ origin, data, source }, p, s) !== null;"
+             " return [at('vscode-webview://abc'), at('https://x'), at(null), at(''), at('vscode-webview://'),"
+             " at('VSCODE-WEBVIEW://abc'), at('vscode-file://x'), at('vscode-webview://abc', theme, {}),"
+             " at('vscode-webview://abc', theme, parent, parent, parent),"
+             " at('vscode-webview://abc', { type: 'open', url: 'https://x' }), at('vscode-webview://abc', 'theme'),"
+             " at('vscode-webview://abc', null), at('vscode-webview://abc', { type: 'theme', kind: 'sepia' }),"
+             " at('vscode-webview://abc', { type: 'theme', kind: 'light', colors: [] }),"
+             " at('vscode-webview://abc', { type: 'theme', kind: 'light' })]; })()")
+    assert _run_app_js(names, setup) == [True, False, False, False, False, False, False, False, False, False, False,
+                                         False, False, False, True]
+
+
+def test_external_url():
+    page = "http://127.0.0.1:8765"
+    hrefs = ["https://github.com/o/r/issues/1", "http://github.com/o/r", f"{page}/api/x", "/api/x", "job/1",
+             "https://[", "javascript:alert(1)", "https://127.0.0.1:8765/x"]
+    out = _run_app_js(("externalUrl",), f"{json.dumps(hrefs)}.map((h) => externalUrl(h, {json.dumps(page)}))")
+    assert out == ["https://github.com/o/r/issues/1", None, None, None, None, None, None, "https://127.0.0.1:8765/x"]
+
+
+def test_static_has_no_native_dialogs():
+    import re
+    from importlib import resources
+    static = resources.files("software_factory").joinpath("static")
+    native = re.compile(r"(?<![\w.])(?:(?:window|self|globalThis|top|parent)\.)?(?:confirm|alert|prompt)\s*\(")
+    files = [p for p in Path(str(static)).rglob("*") if p.suffix in (".js", ".html")]
+    assert any(p.name == "app.js" for p in files)
+    for path in files:
+        assert not native.search(path.read_text()), path
 
 
 def test_paused_stage_and_store_pause():
@@ -1184,6 +1325,17 @@ def test_job_card_has_pause_button():
     assert "e.target === e.currentTarget" in card  # the card's Enter ignores keys pressed on the button
 
 
+def test_job_page_uses_card_pause_action():
+    from importlib import resources
+    js = resources.files("software_factory").joinpath("static/app.js").read_text()
+    start = js.index("function renderActions(")
+    actions = js[start:js.index("\n}\n", start)]
+    assert "cardPauseAction(job)" in actions
+    assert "PAUSABLE" not in actions and "pausing(" not in actions
+    assert "Pausing after ${job.stage}" in actions
+    assert 'btn("Cancel", "cancel", "danger")' in actions
+
+
 def test_top_bar_wraps_on_narrow_screens():
     from importlib import resources
     css = resources.files("software_factory").joinpath("static").joinpath("app.css").read_text()
@@ -1251,8 +1403,8 @@ def test_app_js_has_suggested_column_without_inner_html():
     card = js[js.index("function suggestionCard("):]
     card = card[:card.index("\n}\n")]
     assert "innerHTML" not in card and "act(e.currentTarget, () => fileFollowUp(job, f))" in card
-    assert card.count("window.open") == 1  # Open issue only: File issue never opens a tab
-    assert 'onclick: () => window.open(f.new_issue_url, "_blank", "noopener")' in card
+    assert "window.open" not in card and card.count("openExternal(") == 1  # Open issue only: File issue never opens a tab
+    assert "onclick: () => openExternal(f.new_issue_url)" in card
     assert 'act(e.currentTarget, () => setFollowUp(job, f, "dismissed"))' in card
     # three icon buttons that keep their names as accessible names, with a tooltip saying what a click does
     for name in ("File issue", "Open issue", "Dismiss"):
@@ -1963,7 +2115,8 @@ def test_phone_css_keeps_desktop_rules_first():
     assert "max-height: 34vh; max-height: 34dvh;" in css
     for side in ("top", "right", "bottom", "left"):
         assert f"env(safe-area-inset-{side}, 0px)" in css
-    touch_rules = css[touch:css.index("\n}\n", touch)]
+    # every phone selector is prefixed so that it doesn't apply in a VS Code tab (.embedded)
+    touch_rules = css[touch:css.index("\n}\n", touch)].replace(":where(:root:not(.embedded)) ", "")
     fields = re.search(r"\n  (input, textarea, select[^{]*)\{([^}]*)\}", touch_rules)
     assert fields and "font-size: 16px" in fields.group(2)
     assert '.settings input[type="text"]' in fields.group(1)  # outranks the Settings view's font: inherit

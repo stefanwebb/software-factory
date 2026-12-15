@@ -15,7 +15,14 @@ connected. It follows your system's light or dark theme.
 factory serve --open            # open the browser too
 factory serve --port 9000       # another port
 factory serve --repo ../other   # put another repository on the list first
+factory serve --background      # run it detached, logging to ~/.software-factory/server.log
+factory stop                    # stop it, wherever it was started
 ```
+
+`factory serve --background` returns once the server answers and keeps it running after the terminal closes. Its
+output goes to `server.log` in the machine folder; the previous background start's log is kept as `server.log.1`.
+`factory stop` stops the server however it was started, and asks first when jobs are running (see
+[`factory stop`](/reference/cli#factory-stop)).
 
 ## Repositories
 
@@ -203,8 +210,10 @@ A running job's page has **Pause** next to **Cancel** (except while it is
 `Paused before <stage>` in **Waiting on you**, where it holds no slot.
 **Don't pause** replaces Pause while the request is pending and withdraws it;
 **Resume at `<stage>`** continues a paused job. Pause, and Don't pause while a
-pause is pending, are also on a running job's card on the board, at the end of
-its top line (again except while it is `merging`). Cancel and Resume, including
+pause is pending, are also on a running job's card on the board (again except
+while it is `merging`). The button sits at the end of the card's top line, and
+when that line is too narrow it wraps onto a row of its own, the same way as a
+queued card's **Run** button. Cancel and Resume, including
 Resume at `<stage>`, are only on the job's page.
 
 A queue card whose issue [depends on another](/concepts/pipeline#dependencies-between-issues)
@@ -212,7 +221,7 @@ that isn't merged yet shows a chip for each one: `blocked by #N`, or
 `waiting for you to merge #N` when #N is approved and only needs your merge.
 Hover a chip to see why it blocks, or click or tap it to show the reason in a
 notice. Auto-refresh skips these cards. Their **Run** button still works,
-but first asks you to confirm, naming the blockers (for example `#30 is blocked by #31 (waiting for #31 to be merged).
+but first asks in the page (a dialog with **Cancel** and **OK**), naming the blockers (for example `#30 is blocked by #31 (waiting for #31 to be merged).
 Run it anyway?`).
 
 An issue can also be back in the queue with a job already behind it. When
@@ -560,7 +569,7 @@ than one repository. The repository tabs stay where they are.
   and either "loaded" or why it couldn't be loaded. Type a repository's full
   path and press **Add** to put it on the list, as `factory add` does; its tab
   appears straight away, in every open page. **Remove** takes one off the list
-  after you confirm, as `factory remove` does; its `factory/` folder and jobs
+  after you confirm in the page, as `factory remove` does; its `factory/` folder and jobs
   are untouched. A repository with jobs still running stays until they finish.
 - **Server and notifications** shows `host`, `port` and `native` from the
   [machine's settings](/reference/configuration#the-machines-settings), each
@@ -572,7 +581,7 @@ than one repository. The repository tabs stay where they are.
   next time `factory serve` starts, and an installed app and its notification
   permission belong to the old address. Saving rewrites `config.toml` without
   its comments. A host other than `localhost`, `127.0.0.1` or `::1` asks you
-  to confirm first: the page has no login.
+  to confirm first, in the page: the page has no login.
 
 Only a page on the computer the server runs on can change anything here. Opened
 from anywhere else, the page is read-only and says so.
@@ -642,6 +651,41 @@ layout does:
 
 Buttons and links are big enough to tap, and typing in a field doesn't zoom the page. To open it like an app,
 use **Add to Home Screen** in Safari's share menu.
+
+## In VS Code (embedded mode)
+
+The same page can be shown inside a VS Code editor tab, framed by a webview. Open it with `embed=vscode` in the
+query, before the `#`: `http://127.0.0.1:8765/?embed=vscode#/r/<repo>`. Every link in the page changes only the
+part after the `#`, so the mode stays on as you move between views, jobs, repositories and Settings, and after a
+reload. Any other value of `embed`, or none, gives the normal page.
+
+Embedded, the page differs from the normal one in these ways:
+
+- There is no top bar: no logo, stats, connection dot, install button or bell. One row holds the repository tabs,
+  the base branch's failing-checks pill, the view tabs, **Auto-refresh** and **Settings** (the gear). The row is
+  shown even with no repositories, so Settings is always in reach, and it wraps onto another line when it runs out
+  of room. The banners (server not answering, tailnet, browser warnings) and notices still show.
+- There is no phone layout, however narrow the tab: controls keep their desktop size.
+- Colours follow the editor's theme once VS Code sends it: backgrounds, borders, text, muted text and the accent
+  come from the theme's colours, and the stage and verdict colours keep the page's own, in their light or dark
+  version to match the theme. Until a theme arrives, the page uses its own colours.
+- Clicking a link to another site (an issue, a PR, a failed check) asks VS Code to open it instead of opening it in
+  the frame. Links to the factory's own files open as usual.
+- There are no browser notifications and no offline page: the bell is hidden, and the service worker isn't
+  registered.
+
+The page and VS Code talk with `postMessage`. The page listens only to its parent frame, and only when that frame's
+origin starts with `vscode-webview://`; it posts only to the origin of the last message it accepted, never to
+`*`. The messages carry no version:
+
+- **To the page:** `{ type: "theme", kind, colors }`, where `kind` is `light`, `dark`, `high-contrast` or
+  `high-contrast-light`, and `colors` (optional) maps VS Code colour ids such as `editor.background` to CSS colours.
+  Only hex, `rgb()`/`rgba()` and `hsl()`/`hsla()` colours are used; anything else is left out. Each message
+  replaces the last theme whole.
+- **From the page:** `{ type: "open", url }`, with an `https:` address on another site, for VS Code to open.
+
+Anything else is ignored. Questions such as "Run it anyway?" are asked in the page, in both modes, because a
+VS Code webview answers the browser's own confirmation box with "no" without showing it.
 
 ## Remote access
 

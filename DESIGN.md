@@ -723,8 +723,26 @@ repository that can't be loaded (broken config, missing folder, no sandbox)
 stays on the hub with the reason and the rest carry on; that is also how "no
 sandbox, no agents" is kept now that the server no longer refuses to start.
 Starting a server marks a repository's running jobs as interrupted, so a
-second `factory serve` never starts one: it finds the first on the port, has
-it re-read the list, and exits.
+second `factory serve` must never start one, whatever port it is given. An OS
+lock (`flock` on `server.lock` in the machine folder) enforces this: `serve`
+takes it before any repository loads and holds it until it exits, and writes
+its pid, host, port and address into the file. A second `serve` that can't
+take it reads the port from the file, waits (up to about 30 seconds) for that
+server to answer `/api/ping`, has it re-read the list, prints its address and
+exits. The old check for a factory answering on the port stays, for servers
+from before the lock. The lock's descriptor is close-on-exec, so an agent or
+`tailscale serve` the server started never keeps it; a crash frees it. The file
+is never deleted, so what it says may be stale: readers confirm with the ping.
+`factory serve --background` takes the lock itself, before it starts anything,
+so of two starts at once the loser only hands over as above. While holding it,
+the starter writes a record without a pid, moves `server.log` to `server.log.1`
+(only the lock's holder ever rotates, so a running server's log is never moved),
+and spawns the server in its own session writing to a new `server.log`, passing
+the locked descriptor to it (a hidden `--lock-fd`): flock belongs to the open
+file, so the lock passes to the child without a moment unheld. `factory stop`
+signals only the process that holds the lock, by the pid it wrote, never a pid
+from a file nobody holds; it sends SIGINT, as Ctrl+C would, waits until the
+lock is free and the process gone, and never kills.
 
 **Installable, and only as a window.** A manifest, icons and a service worker
 make the page installable as a desktop app. The service worker does one thing:
@@ -740,6 +758,14 @@ stats and stacks the job view; at 600 (a phone held upright), and at 900 wide an
 controls grow to a 44px tap target and the layout becomes a phone's. Anything wider than the screen (the board's
 columns, tables, the graph and pipeline diagrams) scrolls inside its own container: the document never scrolls
 sideways, so the top bar and the view tabs stay put and a phone never zooms out to fit.
+
+**The editor gets the same page.** VS Code frames the page in an editor tab with `?embed=vscode` in the query;
+navigation changes only the hash, so the mode lasts without storage. Embedded, the page drops the top bar for one
+row of controls, skips the phone rules, notifications and the service worker, and takes the editor's theme colours
+over `postMessage`. That channel is narrow on purpose: the page accepts messages only from its parent with a
+`vscode-webview://` origin, reads them only as checked colours, and posts back (an outside link to open) only to the
+origin of the last message it accepted. The browser and the editor run the same code, so a fix to one is a fix to
+both. Questions are asked in the page rather than with `confirm`, which a webview silently answers "no".
 
 **Someone is told when a job needs them, once.** A job "needs you" when it
 enters `needs-info`, `needs-human` or `approved`, or stops with an error

@@ -48,6 +48,36 @@ run's console, and the files in `factory/jobs/<job>/`.
     base branch; without checks there, such a job goes to the merger and then to
     `needs-human`.
   </Accordion>
+  <Accordion title="“The factory is already running on this machine” with another port">
+    Only one factory server runs on a machine, whatever port you give it. A second `factory serve`
+    tells the running one to re-read the list of repositories and prints that server's address,
+    which can be on another port than the one you asked for. Open that address, or stop that
+    server first (Ctrl+C in its terminal) to start one on your port.
+  </Accordion>
+  <Accordion title="“the factory server holding …/server.lock didn't answer”">
+    Another `factory serve` holds the machine's lock, but nothing answered as a factory on its port
+    for about 30 seconds (`serve` says it is waiting while it does). That server is hung or still
+    stuck starting. Stop it with `factory stop` (or stop that process: the file holds its `pid`), then
+    run `factory serve` again. A server that crashed or was killed frees the lock by itself.
+  </Accordion>
+  <Accordion title="“the background server didn't start”">
+    `factory serve --background` started a server, but it exited, or didn't answer within 30 seconds.
+    The command stopped what it started and printed the end of the server's output; the whole of it is in
+    `~/.software-factory/server.log` (the previous background start's is `server.log.1`). Fix what it says,
+    for example a `--host` this machine doesn't have, and start it again. Running `factory serve` without
+    `--background` shows the same output in the terminal.
+  </Accordion>
+  <Accordion title="factory stop: “hasn't stopped after 30 seconds”">
+    `factory stop` asked the server to shut down, but it was still running 30 seconds later. The server gives
+    its running steps up to 15 seconds to end, so it is probably stuck on one. `stop` never kills it: look in
+    its terminal, or in `~/.software-factory/server.log` for a background server, then run `factory stop` again,
+    or end the process (the `pid` it printed) yourself.
+  </Accordion>
+  <Accordion title="“127.0.0.1:8765 is already in use by another program”">
+    Some other program listens on the port the server would use. `factory serve` stops before loading
+    anything. Stop that program, or pick another port with `--port` or `[server] port` in the
+    [machine's settings](/reference/configuration#the-machines-settings).
+  </Accordion>
 </AccordionGroup>
 
 ## Sandbox refusals
