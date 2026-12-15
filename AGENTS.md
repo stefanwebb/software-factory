@@ -51,6 +51,8 @@ built by the factory itself. Read `DESIGN.md` for how it works and why.
 - `hub.py`: one `Factory` per listed repository, on one event bus; `notify.py`: desktop notifications
 - `deps.py`: `Depends on #N` declarations between queued issues, cycles, start order
 - `followups.py`: agents' suggested follow-ups: recording, de-duplication, `follow-ups.md`, the filed issue's body and the new-issue link
+- `budget.py`: what is left of GitHub's API limits, shared by every repository: slower polling near a limit, a
+  pause at it. Anything polled is read with `GitHub._read`, which costs nothing while the answer is unchanged
 - `gitops.py`, `github.py`, `costs.py`, `server.py`, `cli.py`, `verifications.py` (the Tests view's data)
 - `.github/workflows/ci.yml`: this repo's checks. A job can't change it (`protected_paths`)
 - `scripts/demo_server.py`: the web UI on throwaway data, for looking at a UI change

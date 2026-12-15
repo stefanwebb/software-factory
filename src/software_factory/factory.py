@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from . import costs, deps, denials, followups, gitops, reap, roles, verifications
+from .budget import LOW_INTERVAL, LOW_POLL, WAKE, RateLimited, patient, pause_notice
 from .bus import Bus
 from .claude import SETTING_SOURCES, AgentError, RunOutcome, Tracking, run_agent, view
 from .config import Config, check_watch_interval
@@ -122,6 +123,7 @@ class Factory:
         self.paths = config.paths
         self.store = Store(config)
         self.gh = gh or GitHub(self.paths.repo)
+        self.gh.budget.on_pause = self.limit_reached  # the hub's shared budget tells the hub instead
         self.bus = Bus()
         self.tasks: dict[str, asyncio.Task] = {}
         self.procs: dict[str, set] = defaultdict(set)
@@ -326,10 +328,13 @@ class Factory:
 
     async def refresh_issues(self) -> None:
         operator = None
-        for job in list(self.store.jobs.values()):
-            if job["stage"] in TERMINAL or not job["pr"]:
-                continue
-            state = (await self.gh.pr(job["pr"]))["state"]
+        with_pr = [job for job in self.store.jobs.values() if job["stage"] not in TERMINAL and job["pr"]]
+        open_prs = await self.gh.open_prs() if with_pr else set()
+        for job in with_pr:
+            if job["stage"] in TERMINAL:
+                continue  # it ended while this refresh waited for GitHub
+            # One list answers for every open PR. One that isn't on it is looked up: merged, closed or just made.
+            state = "OPEN" if job["pr"] in open_prs else (await self.gh.pr(job["pr"]))["state"]
             if state == "MERGED":
                 await self._mark_merged(job, "the PR was merged on GitHub")
             elif state == "CLOSED":
@@ -340,6 +345,8 @@ class Factory:
                     await self._check_pr_feedback(job, operator)
                 except Refused:
                     pass  # another refresh or a UI action started the job first
+                except RateLimited:
+                    raise  # every other read would be refused too
                 except Exception as e:  # noqa: BLE001 - one PR's feedback shouldn't stop the refresh
                     self.notice(f"{job['id']}: couldn't take feedback from PR #{job['pr']}: {e}")
         issues = await self.gh.list_issues(self.config.labels["queue"])
@@ -482,17 +489,39 @@ class Factory:
         os.replace(tmp, path)
 
     def auto_state(self) -> dict:
-        return {"on": self.auto_on, "interval": self.auto_interval, "issues_interval": self.issues_interval,
-                "checked_at": self.auto_checked_at}
+        """`slow`: less than a tenth of GitHub's API limit is left, so checks are rarer. `paused_until`: the limit
+        is used up, and nothing is checked before then (epoch seconds; null when it isn't)."""
+        budget = self.gh.budget
+        return {"on": self.auto_on, "interval": self._full_interval(), "issues_interval": 0 if budget.low()
+                else self.issues_interval, "checked_at": self.auto_checked_at, "slow": budget.low(),
+                "paused_until": budget.until if budget.left() else None}
 
-    def _publish_auto(self) -> None:
+    def _full_interval(self) -> int:
+        """Seconds between full checks: longer while little of GitHub's API limit is left."""
+        return max(self.auto_interval, LOW_INTERVAL) if self.gh.budget.low() else self.auto_interval
+
+    def limit_reached(self, until: float) -> None:
+        """GitHub refused a call because the account's API limit is used up."""
+        self.notice(pause_notice(until))
+        self.publish_auto()
+
+    def _poll_wait(self) -> float:
+        """Seconds between looks at a PR's checks: longer while little of GitHub's API limit is left."""
+        return self.config.ci["poll"] * (LOW_POLL if self.gh.budget.low() else 1)
+
+    def _poll_clock(self) -> float:
+        """A monotonic clock that stands still while GitHub's API limit is used up, so a pause isn't taken for
+        checks that never finished."""
+        return time.monotonic() - self.gh.budget.paused()
+
+    def publish_auto(self) -> None:
         self.bus.publish({"type": "auto", "auto": self.auto_state()})
 
     def set_auto(self, on: bool) -> None:
         """Turn auto-refresh on or off and save it. Off lets a check in progress finish; a sleeping loop stops."""
         self._save_auto(on)
         self.auto_on = on
-        self._publish_auto()
+        self.publish_auto()
         if on:
             self.start_watch()
         elif self.watcher and self._sleeping:
@@ -541,6 +570,8 @@ class Factory:
         if n not in outside:
             try:
                 outside[n] = await self.gh.issue_status(n)
+            except RateLimited:
+                raise
             except Exception:  # noqa: BLE001 - an unreadable issue blocks its dependents; the refresh goes on
                 outside[n] = None
         status = outside[n]
@@ -560,6 +591,9 @@ class Factory:
             try:
                 await self.refresh_issues()
                 operator = await self.gh.login()
+                await self.gh.check_budget()
+            except RateLimited:
+                raise
             except Exception as e:  # noqa: BLE001 - surfaced to the UI
                 self.notice(f"Couldn't read the queue: {e}")
                 return False
@@ -599,6 +633,8 @@ class Factory:
             if str(e) != before:
                 self.notice(str(e))
             return False
+        except RateLimited:
+            raise  # the check stops here: GitHub would refuse the next issue too
         except Exception as e:  # noqa: BLE001
             self.notice(f"Issue #{number}: {e}")
             return False
@@ -641,7 +677,7 @@ class Factory:
     def _quick_failed(self, error: Exception) -> None:
         """Pause quick checks until a check succeeds; say so once per run of failures."""
         self._quick_ok = False
-        if not self._quick_failure_said:
+        if not self._quick_failure_said and not isinstance(error, RateLimited):
             self._quick_failure_said = True
             self.notice(f"Auto-refresh: couldn't check for new issues: {error}")
 
@@ -666,17 +702,26 @@ class Factory:
 
     async def _watch(self) -> None:
         """Full checks every `auto_interval`; with `issues_interval`, quick checks every `issues_interval` between
-        them, while the last check succeeded. The last wait before a full check is shortened to keep it on time."""
+        them, while the last check succeeded. The last wait before a full check is shortened to keep it on time.
+        While little of GitHub's API limit is left, full checks are rarer and there are no quick ones; once it is
+        used up, the next check is when it resets."""
+        budget = self.gh.budget
         while self.auto_on and not self._stopping:
             await self.watch_tick()
             if not self.auto_on:
                 break
-            if not self.issues_interval:
-                await self._wait(self.auto_interval)
+            if budget.left():
+                await self._wait(min(budget.left(), WAKE))
+                continue
+            if not self.issues_interval or budget.low():
+                await self._wait(self._full_interval())
                 continue
             due = self.watch_clock() + self.auto_interval
             while True:
                 left = due - self.watch_clock()
+                if budget.left():
+                    await self._wait(min(budget.left(), WAKE))
+                    break
                 if self._quick_ok and left > self.issues_interval:
                     await self._wait(self.issues_interval)
                     if not self.auto_on or self._stopping:
@@ -698,8 +743,14 @@ class Factory:
 
     async def watch_tick(self) -> bool:
         """One auto-refresh check; True when it read the queue."""
+        patient.set(False)  # a check holds the factory's lock: it never waits out a used-up API limit
+        if self.gh.budget.left():
+            return False  # the loop checks again once the limit resets
         try:
             read = await self._fill()
+        except RateLimited:  # `limit_reached` has said so
+            self._quick_ok = False
+            return False
         except Exception as e:  # noqa: BLE001 - surfaced to the UI; the loop goes on
             self.notice(f"Auto-refresh: couldn't check the queue: {e}")
             self._quick_ok = False
@@ -708,7 +759,7 @@ class Factory:
         if read:
             self._quick_failure_said = False
             self.auto_checked_at = now()
-            self._publish_auto()
+            self.publish_auto()
         return read
 
     async def run_issue(self, number: int, *, by: str | None = None) -> dict:
@@ -732,6 +783,8 @@ class Factory:
         # The label approves the issue as it stood when it was applied; fail closed when that time is unknown.
         try:
             history = await self.gh.issue_history(number, label)
+        except RateLimited:
+            raise  # nothing is wrong with the issue: a later check tries again
         except Exception as e:  # noqa: BLE001
             raise self._block(number, f"couldn't check when issue #{number} was labelled {label}: {e}") from e
         filed = self._filed_at.get(number)
@@ -808,6 +861,7 @@ class Factory:
             refill.add_done_callback(self._background.discard)
 
     async def _drive(self, job_id: str) -> None:
+        patient.set(True)  # this task's GitHub calls wait out a used-up API limit instead of stopping the job
         job = self.store.get(job_id)
         steps = {"intake": self._intake, "spec": self._spec, "build": self._build,
                  "review": self._review, "approve": self._approve, "merging": self._merge}
@@ -1651,7 +1705,7 @@ class Factory:
         while True:
             changed = self._merge_changed
             with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(changed.wait(), self.config.ci["poll"])
+                await asyncio.wait_for(changed.wait(), self._poll_wait())
             if job["id"] not in self.merge_held:  # another held job saw the base move and let this one go too
                 return False
             try:
@@ -1681,7 +1735,7 @@ class Factory:
         known (no checks, the read failed, or they were still running at `[ci] timeout`) or none of them fails
         there too; else {on_base, own, checks}, `checks` being the base's {name, url} for `on_base`."""
         cfg, base = self.config.ci, job["base"]
-        started = time.monotonic()
+        started = self._poll_clock()
         while True:
             try:
                 data = await self.gh.commit_checks(commit)
@@ -1692,9 +1746,9 @@ class Factory:
             verdict = checks_verdict(data["checks"])
             if verdict != "PENDING":
                 break
-            if time.monotonic() - started >= cfg["timeout"]:
+            if self._poll_clock() - started >= cfg["timeout"]:
                 return None
-            await asyncio.sleep(cfg["poll"])
+            await asyncio.sleep(self._poll_wait())
         if verdict == "NONE":
             return None
         on_base, own = base_failures(failed, data["checks"])
@@ -1957,13 +2011,13 @@ class Factory:
         rd = self.round_dir(job)
         rd.mkdir(parents=True, exist_ok=True)
         k = len(list(rd.glob("ci-*.md"))) + 1
-        started, seen, checks, verdict, missing = time.monotonic(), {}, [], "TIMEOUT", list(cfg["wait_for"])
+        started, seen, checks, verdict, missing = self._poll_clock(), {}, [], "TIMEOUT", list(cfg["wait_for"])
         settle = cfg["settle"] if new and not cfg["wait_for"] else 0
         try:
             emit({"type": "note", "text": f"Waiting for PR #{job['pr']}'s checks on {head[:7]}"})
             while True:
                 data = await self.gh.pr_checks(job["pr"])
-                waited = time.monotonic() - started
+                waited = self._poll_clock() - started
                 if data["head"] == head:
                     checks = data["checks"]
                     for c in checks:
@@ -1980,7 +2034,7 @@ class Factory:
                         break
                 if waited >= cfg["timeout"]:
                     break
-                await asyncio.sleep(cfg["poll"])
+                await asyncio.sleep(self._poll_wait())
             note = None
             if (verdict == "TIMEOUT" and not missing and not any(c["state"] == "pending" for c in checks)
                     and any(c["state"] == "fail" and (c["name"], c.get("url")) in stale for c in checks)):
@@ -1992,7 +2046,7 @@ class Factory:
             if failed:
                 log = f"ci-{k}-failed.log"
                 (rd / log).write_text(await self._failed_logs(failed))
-            seconds = int(time.monotonic() - started)
+            seconds = int(self._poll_clock() - started)
             line = f"checks {verdict} on {head[:7]}" + (f": {', '.join(c['name'] for c in failed)}" if failed else "")
             section, rerun_pairs = None, []
             if verdict == "FAIL" and rerun:
@@ -2311,6 +2365,7 @@ class Factory:
                 self._start_outside(entry)
 
     async def _outside_drive(self, entry: dict) -> None:
+        patient.set(True)  # as in `_drive`
         oid = entry["id"]
         if oid not in self.merge_queue:
             self.merge_queue.append(oid)
@@ -2431,13 +2486,13 @@ class Factory:
         """Wait for the outside pull request's checks on `head`, as `_ci` waits for a job's, re-running failed
         Actions jobs within `[ci] reruns`. Returns {verdict, failed}."""
         cfg, n = self.config.ci, entry["pr"]
-        started, seen, stale = time.monotonic(), set(), set()
+        started, seen, stale = self._poll_clock(), set(), set()
         settle = cfg["settle"] if new and not cfg["wait_for"] else 0
         checks: list[dict] = []
         verdict = "TIMEOUT"
         while True:
             data = await self.gh.pr_checks(n)
-            waited = time.monotonic() - started
+            waited = self._poll_clock() - started
             if data["head"] == head:
                 checks = data["checks"]
                 seen |= {c["name"] for c in checks}
@@ -2452,8 +2507,8 @@ class Factory:
                                               f"{', '.join(c['name'] for c in failed)}; {said}")
                     if pairs:
                         reruns[head] = reruns.get(head, 0) + 1
-                        stale, started = set(pairs), time.monotonic()
-                        await asyncio.sleep(cfg["poll"])
+                        stale, started = set(pairs), self._poll_clock()
+                        await asyncio.sleep(self._poll_wait())
                         continue
                 if (state == "FAIL" or (state == "PASS" and not missing and waited >= settle)
                         or (state == "NONE" and waited >= cfg["none_after"])):
@@ -2461,7 +2516,7 @@ class Factory:
                     break
             if waited >= cfg["timeout"]:
                 break
-            await asyncio.sleep(cfg["poll"])
+            await asyncio.sleep(self._poll_wait())
         failed = [c["name"] for c in checks if c["state"] == "fail"]
         self._outside_note(entry, f"checks {verdict} on {head[:7]}" + (f": {', '.join(failed)}" if failed else ""))
         return {"verdict": verdict, "failed": failed}

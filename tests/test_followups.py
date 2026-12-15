@@ -302,7 +302,7 @@ async def test_filing_while_auto_refresh_is_off_starts_nothing(sandbox):
     n = job["follow_ups"][0]["issue"]
     assert n and str(n) in sandbox.gh()["issues"] and f.store.by_issue(n) is None
     calls = [c[:2] for c in sandbox.gh_calls()[before:]]  # the login is read before the create unless cached
-    assert calls in ([["issue", "list"], ["issue", "create"]], [["issue", "list"], ["api", "user"], ["issue", "create"]])
+    assert calls in ([["api", "-i"], ["issue", "create"]], [["api", "-i"], ["api", "user"], ["issue", "create"]])
     assert f.auto_checked_at is None and list(f.store.jobs) == [job["id"]]
     published = []
     while not events.empty():
@@ -429,9 +429,9 @@ async def test_filing_starts_the_new_issue_without_a_check(sandbox):
     filed = f.store.by_issue(n)
     assert filed and filed["stage"] == "intake" and filed["id"] in f.tasks
     assert f.auto_checked_at == checked
-    assert len([c for c in calls if c[:3] == ["issue", "list", "--label"]]) == 1, calls
+    assert len([c for c in calls if "/issues?" in " ".join(c)]) == 1, calls
     assert not [c for c in calls if c[:2] == ["pr", "view"] or c[:4] == ["issue", "list", "--state", "all"]
-                or (c[:2] == ["api", "graphql"] and "statusCheckRollup" in " ".join(c))], calls
+                or "/pulls?" in " ".join(c) or "/commits/" in " ".join(c)], calls
     await settle(f)
 
 

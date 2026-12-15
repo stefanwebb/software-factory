@@ -642,7 +642,7 @@ always run to their end. Turning it off doesn't interrupt a check in progress
 (it finishes, then the loop exits); a sleeping loop is cancelled at once, and
 there is never more than one loop. Jobs cancelled by `shutdown` start no check.
 
-A full check costs many GitHub calls, so its interval can't shrink far enough
+A full check makes several GitHub calls, so its interval can't shrink far enough
 for a newly labelled issue to start promptly. `[watch] issues_interval` (0:
 off, at least 5) adds **quick checks** to the same loop, between full checks:
 `_quick_fill`, under the same lock, makes one call (the queued issue list),
@@ -659,6 +659,33 @@ one succeeds, and a failing quick check gives one notice per run of failures.
 An interval at or above the full one has no effect and shows as 0 in `auto`.
 Filing a follow-up runs no check: it only runs a quick check's start loop
 (`_start_queued`) on the queue it already holds (see follow-ups below).
+
+**Polling costs nothing while nothing changes.** `gh issue list` makes two
+GraphQL calls, so a list every 7 seconds spent about a fifth of an account's
+5,000 points an hour, per repository. Whatever is polled is now read over REST by
+`GitHub._read`, which sends the last answer's ETag: "304 Not Modified" isn't
+counted. REST has a limit of its own, so this also leaves the GraphQL one to
+the calls that change things. Three details matter. A full page is always
+followed by a look at the next one, since an unchanged page doesn't say that
+another was added. One list of open PRs replaces a read per PR; only a PR
+missing from it is looked up. And a check's workflow is named through the
+workflow list, because a run's own `name` is its title when the workflow sets
+`run-name`, and `[ci] wait_for` matches names. The merge gate itself
+(`pr_checks`) still reads GitHub's own roll-up for the PR with `gh pr view`:
+only the merge at the head of the line polls it.
+
+**The API limit belongs to the account.** So the hub gives its repositories one
+`Budget` (`budget.py`). It reads what is left from the headers of GitHub's
+answers, and every five minutes asks for the GraphQL limit, which `gh`'s own
+commands don't show (`gh api rate_limit` disagreed with the headers, so it isn't
+used). Below a tenth of either limit, polling slows down. A refused call starts a
+pause until the reset time, or a growing one when GitHub gives none (its
+secondary limits). Who waits differs: a job's task is `patient`, a context
+variable, so its calls wait and are made again instead of stopping the job with
+an error, and the clock for `[ci] timeout` stands still; a check or a click
+holds the factory's lock or a person's attention, so it fails at once and says
+when to try again. A refusal never counts against an issue: it doesn't mark one
+as unapproved.
 
 The state is per repository, in `factory/auto-refresh.json` (`{"on": bool}`,
 written atomically, gitignored), so it survives a restart and every window

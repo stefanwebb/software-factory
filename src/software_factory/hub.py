@@ -16,6 +16,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from . import machine
+from .budget import Budget, pause_notice
 from .bus import Bus, Event
 from .config import Config, ConfigError, load
 from .factory import Factory
@@ -59,6 +60,8 @@ class Hub:
     def __init__(self, *, watch: Callable[[Config], int] | None = None, url: str = "http://localhost:8765/",
                  notify: bool = True):
         self.bus = Bus()
+        self.budget = Budget()                  # GitHub's API limits: the account's, so every repository shares it
+        self.budget.on_pause = self._limit_reached
         self.watch = watch                      # `factory serve --watch`: each repository's auto-refresh override
         self.url = url                          # where a notification's click should lead
         self.factories: dict[str, Factory] = {}
@@ -87,9 +90,18 @@ class Hub:
     def adopt(self, name: str, factory: Factory) -> None:
         factory.name = name
         factory.bus = ScopedBus(self.bus, name)
+        factory.gh.budget = self.budget
         self.factories[name] = factory
         self.listed[name] = factory.paths.repo
         self.errors.pop(name, None)
+
+    def _limit_reached(self, until: float) -> None:
+        """Say once for the whole machine that GitHub's API limit is used up, and show it on every repository."""
+        text = pause_notice(until)
+        log.warning(text)
+        self.bus.publish({"type": "notice", "level": "error", "text": text})
+        for factory in self.factories.values():
+            factory.publish_auto()
 
     def get(self, name: str) -> Factory:
         if name in self.factories:

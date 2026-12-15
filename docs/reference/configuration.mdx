@@ -405,9 +405,10 @@ Any value other than `0` or a whole number of at least 30 seconds stops
 `factory serve` with an error. `factory serve --watch [SECONDS]` overrides both
 this setting and the saved state for one run, without saving anything.
 
-A full check reads every open PR, its feedback and the base branch's checks, so
-it costs many GitHub API calls, and its minimum stays 30 seconds to spare the
-rate limit. A newly labelled issue would wait for the next one.
+A full check reads the open PRs, the feedback on those waiting for you and the
+base branch's checks, so it makes several calls to GitHub and takes a few
+seconds; its minimum is 30 seconds. A newly labelled issue would wait for the
+next one.
 `issues_interval` adds **quick checks** between full checks: one call that
 lists the open issues labelled for the queue, rebuilds the Queue column from
 them and starts jobs for new issues up to `concurrency`. A quick check looks up
@@ -422,6 +423,27 @@ seconds; anything else stops `factory serve` with an error. A value at or above
 the full interval is accepted but has no effect. After a failed check of either
 kind, quick checks pause until a check succeeds, and a failing quick check
 shows one notice per run of failures. `--watch` sets only the full interval.
+
+### GitHub's API limits
+
+GitHub allows an account 5,000 REST calls and 5,000 GraphQL points an hour (more
+on some plans). Every repository the server looks after shares them with your
+own `gh` and anything else that uses the account.
+
+- **Checks with nothing new are free.** The queue, the open PRs, their comments
+  and the base branch's checks are read with conditional requests: GitHub
+  answers "304 Not Modified", which doesn't count against the limit. So a short
+  `issues_interval` costs little. Waiting for the checks of the PR being merged
+  isn't free: that is one GraphQL point every `[ci] poll` seconds.
+- **With less than a tenth of either limit left**, the factory leaves the rest
+  for jobs and for you: full checks run every 5 minutes, quick checks stop, and
+  it looks at a PR's checks a quarter as often. The top bar says `GitHub limit low`.
+- **With the limit used up**, checks stop until GitHub resets it, and the top bar
+  and one notice say when. A job that needs GitHub waits and then goes on by
+  itself, and the wait doesn't count towards `[ci] timeout`. A button that needs
+  GitHub says when to try again.
+
+None of this needs a setting.
 
 ## The machine's settings
 

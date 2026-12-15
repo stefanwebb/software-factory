@@ -127,6 +127,9 @@ Back button all return there. The logo always goes to the board.
   and the local time of the last successful queue check (`every 60s · checked 14:02:31`, or `waiting for first check`).
   With quick checks for new issues on ([`[watch] issues_interval`](/reference/configuration#watch)), it shows both
   intervals: `issues every 7s · full check every 60s`. The time is still the last full check's.
+  When little of GitHub's hourly API limit is left it adds `GitHub limit low` and checks are rarer; when the limit is
+  used up it shows `GitHub limit used up` and when checks resume
+  (see [GitHub's API limits](/reference/configuration#githubs-api-limits)).
   A failed check shows as a notice instead. Slots in use are on the **Running** column's caption, and the jobs waiting
   on you (jobs in **Merging**, set-aside ones included, don't count) are in the **Waiting on you** column, the app's
   badge and the [notifications](#notifications).

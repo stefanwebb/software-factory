@@ -973,8 +973,7 @@ async def test_conflict_resolved_while_the_base_fails_is_held_then_merged(sandbo
 
 
 def base_reads(sandbox) -> int:
-    return len([c for c in sandbox.gh_calls() if c[:2] == ["api", "graphql"]
-                and any("statusCheckRollup" in a for a in c)])
+    return len([c for c in sandbox.gh_calls() if "/check-runs?" in " ".join(c)])
 
 
 async def test_refresh_keeps_the_base_checks_and_marks_a_failed_read_stale(sandbox):

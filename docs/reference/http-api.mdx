@@ -39,7 +39,7 @@ curl -s http://localhost:8765/api/repos/my-app/jobs/001-add-a-power-operation | 
 | `GET` | `/api/ping` | `{"app": "software-factory", "version": "…"}`: is this a factory server |
 | `GET` | `/api/state` | The machine: `{"repos": [{"name", "path", "error", "state"}]}`. `state` is that repository's state (the next row), or `null` with the reason in `error` when it couldn't be loaded |
 | `GET` | `/api/settings` | The machine's settings: `{"settings": {"server": {"host", "port"}, "notify": {"native"}}, "home", "token_saved", "writable", "tailnet"}`. Each setting is `{"value", "default", "flag"}`, where `flag` is the `factory serve --host`/`--port` value overriding it, or `null`. `token_saved` says whether `oauth-token` is in the machine folder (the token is never sent); `writable` whether this request may change settings; `tailnet` whether `factory serve --tailnet` is sharing the page, in which case nothing is `writable` |
-| `GET` | `/api/repos/{repo}/state` | Every job (with `active`, `totals`, `merge_position`, `merge_phase`, `merge_hold` and `merge_waits_for`), the queue, `merge_queue`, `outside`, `base_checks`, config summary, `auto` (Auto-refresh: `{"on", "interval", "issues_interval", "checked_at"}`, where `issues_interval` is the seconds between quick checks for new issues, `0` when they are off or `[watch] issues_interval` is no shorter than `interval`, and `checked_at` is the time of the last successful full check or `null`), total spend |
+| `GET` | `/api/repos/{repo}/state` | Every job (with `active`, `totals`, `merge_position`, `merge_phase`, `merge_hold` and `merge_waits_for`), the queue, `merge_queue`, `outside`, `base_checks`, config summary, `auto` (Auto-refresh: `{"on", "interval", "issues_interval", "checked_at", "slow", "paused_until"}`, where `issues_interval` is the seconds between quick checks for new issues, `0` when they are off or `[watch] issues_interval` is no shorter than `interval`, and `checked_at` is the time of the last successful full check or `null`; `slow` is true while little of [GitHub's API limit](/reference/configuration#githubs-api-limits) is left, when `interval` and `issues_interval` give the slower pace; `paused_until` is when checks go on after it was used up, in epoch seconds, or `null`), total spend |
 | `GET` | `/api/repos/{repo}/jobs/{id}` | One job, plus `files`, the Markdown and log files it wrote |
 | `GET` | `/api/repos/{repo}/jobs/{id}/changes` | The files the job's branch changes since its merge-base with the base, from local git: `{"available", "reason", "message", "base", "head", "files", "totals"}` ([below](#changed-files)) |
 | `GET` | `/api/repos/{repo}/jobs/{id}/files/{path}` | One of those files, as plain text |
@@ -367,6 +367,9 @@ move, a job that's already running or an empty answer, returns `409` with
 `{"error": "…"}`. So does any request for a repository that is on the list but
 couldn't be loaded. A name that isn't on the list returns `404`. A bad path or
 setting for the machine's routes returns `409`, and nothing is written.
+A request that needs GitHub while
+[its API limit](/reference/configuration#githubs-api-limits) is used up returns
+`429` with `{"error": "…"}`, which says when to try again.
 
 ### Line comments
 
@@ -415,7 +418,7 @@ Both streams are `text/event-stream`. Each `data:` line is one JSON event, and a
   - `job`: a job changed (the full job)
   - `run`: a run started or finished
   - `issues`: the queue was refreshed or reordered, or an issue got a job or was put on hold (`issues`, `issues_at`, `dependencies` and `queue_order`; each issue has the same fields as in `/api/state`, `held` included)
-  - `auto`: Auto-refresh was turned on or off, or a check read the queue (`auto`, the same object as in `/api/repos/{repo}/state`)
+  - `auto`: Auto-refresh was turned on or off, a check read the queue, or GitHub's API limit was used up (`auto`, the same object as in `/api/repos/{repo}/state`)
   - `notice`: an error or message for the operator
   - `base_checks`: the base branch's checks were read at a queue refresh (`base_checks`, as in the state; after a failed read, the last result with `stale: true`)
 

@@ -77,6 +77,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import __version__, input_requests, machine, pipeline
+from .budget import RateLimited
 from .config import ConfigError
 from .factory import Factory
 from .hub import Hub, UnknownRepo
@@ -274,6 +275,10 @@ def create_app(target: Hub | Factory) -> FastAPI:
     @app.exception_handler(ConfigError)
     async def misconfigured(request: Request, exc: ConfigError):
         return JSONResponse({"error": str(exc)}, status_code=409)
+
+    @app.exception_handler(RateLimited)
+    async def rate_limited(request: Request, exc: RateLimited):
+        return JSONResponse({"error": str(exc)}, status_code=429)
 
     @app.exception_handler(UnknownRepo)
     async def unknown_repo(request: Request, exc: UnknownRepo):

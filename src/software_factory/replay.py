@@ -20,6 +20,7 @@ from . import costs, gitops
 from .config import Config
 from .factory import Factory, verdict_of
 from .github import GitHub
+from .proc import Result
 from .sandbox import Sandbox
 from .store import Refused, Store, blank_job, now
 
@@ -40,8 +41,11 @@ class RecordingGitHub(GitHub):
         self.skipped = skipped
         self.prs: dict[int, dict] = {}
 
-    async def _gh(self, *args: str, input: str | None = None) -> str:
+    async def _call(self, args: list[str], input: str | None = None) -> Result:
         raise Refused(f"a replay doesn't call gh ({' '.join(args[:2])})")
+
+    async def check_budget(self) -> None:
+        pass
 
     async def login(self) -> str:
         return "factory-replay"
@@ -50,6 +54,9 @@ class RecordingGitHub(GitHub):
         raise Refused("a replay doesn't read GitHub")
 
     async def list_issues(self, label: str) -> list[dict]:
+        raise Refused("a replay doesn't read GitHub")
+
+    async def open_prs(self) -> set[int]:
         raise Refused("a replay doesn't read GitHub")
 
     async def issue_titles(self, limit: int = 500) -> list[dict]:
