@@ -30,6 +30,7 @@ CAUSES = {
     "merge-unfixed": "merge problem not fixed",
     "merger-blocked": "merger blocked",
     "merger-unpushable": "merger's work can't be pushed",
+    "approved-commit-gone": "branch lost the approved commit",
 }
 
 
