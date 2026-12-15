@@ -476,7 +476,7 @@ def test_start_in_a_terminal(tmp_path):
     [terminal] = out
     options = terminal["options"]
     assert terminal["shown"] and options["name"] == "Factory server" and options["shellPath"] == str(factory)
-    assert options["shellArgs"] == ["serve"] and options["cwd"] == "/" and options["strictEnv"] is True
+    assert options["shellArgs"] == ["serve", "--foreground"] and options["cwd"] == "/" and options["strictEnv"] is True
     assert options["env"]["KEEP_ME"] == "yes" and not [k for k in options["env"] if k.startswith(("VSCODE_", "ELECTRON_"))]
 
 

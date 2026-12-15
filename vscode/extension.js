@@ -3,7 +3,8 @@
 //
 // It finds the machine's one server (server.lock, then /api/ping) every few seconds and frames its page with
 // ?embed=vscode. It starts a server only when someone presses a button, with `factory serve --background` (or
-// `factory serve` in a terminal), and never stops one: closing the tab or VS Code leaves the server running.
+// `factory serve --foreground` in a terminal), and never stops one: closing the tab or VS Code leaves the server
+// running.
 // A job chosen on the board opens in one job tab beside it (?embed=vscode&tab=job), reused for the next job.
 //
 // The page's Review changes asks for a job's changes by name only. The extension fetches the job's /changes itself,
@@ -156,7 +157,7 @@ function activate(context) {
     const terminal = vscode.window.createTerminal({
       name: "Factory server",
       shellPath: factory.path,
-      shellArgs: ["serve"],
+      shellArgs: ["serve", "--foreground"],
       cwd: "/",
       env: cli.cleanEnv(process.env),
       strictEnv: true,
