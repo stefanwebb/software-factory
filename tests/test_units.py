@@ -1183,6 +1183,91 @@ def test_app_js_accept_job_tab():
     assert _run_app_js(names, setup) == [True] * len(good) + [False] * (len(bad) + 1)
 
 
+PAGE_COMMENT = {"id": "c-1", "path": "src/a b.py", "line": 3, "end_line": None, "side": "new", "commit": "a" * 40,
+                "text": "<img src=x onerror=alert(1)>"}
+
+
+def test_app_js_accept_comments():
+    names = ("isColor", "THEME_MAP", "themeTokens", "acceptMessage", "JOB_ID", "validRepoName", "validJobTab",
+             "validComments", "validComment")
+    ok = {"type": "comments", "repo": "my repo", "job": "012-fix-it"}
+    good = [{**ok, "comments": []}, {**ok, "comments": [PAGE_COMMENT, {**PAGE_COMMENT, "id": "A-" + "b" * 62,
+                                                                      "end_line": 3, "side": "old", "text": ""}]},
+            {**ok, "comments": [{**PAGE_COMMENT, "end_line": 9, "extra": 1}]}]
+    bad = [ok, {**ok, "comments": "x"}, {**ok, "comments": {}}, {**ok, "repo": "", "comments": []},
+           {**ok, "repo": "a\nb", "comments": []}, {**ok, "job": "../x", "comments": []},
+           {**ok, "comments": [PAGE_COMMENT, None]}, {**ok, "comments": [[PAGE_COMMENT]]},
+           *({**ok, "comments": [{**PAGE_COMMENT, **change}]} for change in (
+               {"id": ""}, {"id": "a b"}, {"id": "x" * 65}, {"id": 3}, {"path": ""}, {"path": "a\u0000b"}, {"path": 3},
+               {"line": 0}, {"line": 1.5}, {"line": "3"}, {"end_line": 2}, {"end_line": 3.5}, {"side": "both"},
+               {"side": None}, {"commit": "A" * 40}, {"commit": "a" * 39}, {"commit": None}, {"text": None},
+               {"text": 3}))]
+    good_comment_only = {k: v for k, v in PAGE_COMMENT.items() if k != "end_line"}
+    bad.append({**ok, "comments": [good_comment_only]})  # end_line must be there, null for one line
+    setup = (f"(() => {{ const parent = {{}}; const at = (data, origin = 'vscode-webview://abc') =>"
+             f" acceptMessage({{ origin, data, source: parent }}, parent, {{}}) !== null;"
+             f" return [...{json.dumps(good + bad)}.map((m) => at(m)), at({json.dumps(good[0])}, 'https://x')]; }})()")
+    assert _run_app_js(names, setup) == [True] * len(good) + [False] * (len(bad) + 1)
+
+
+def test_app_js_comment_place():
+    cases = [PAGE_COMMENT, {**PAGE_COMMENT, "end_line": 7}, {**PAGE_COMMENT, "side": "old"},
+             {**PAGE_COMMENT, "line": 1, "end_line": 2, "side": "old"}]
+    assert _run_app_js(("commentPlace",), f"{json.dumps(cases)}.map(commentPlace)") == [
+        "src/a b.py:3", "src/a b.py:3-7", "src/a b.py:3 (old side)", "src/a b.py:1-2 (old side)"]
+
+
+def test_app_js_earlier_round():
+    base, head = "b" * 40, "c" * 40
+    shas = {"base": base, "head": head}
+    calls = [({**PAGE_COMMENT, "commit": head}, shas), ({**PAGE_COMMENT, "commit": base}, shas),
+             ({**PAGE_COMMENT, "side": "old", "commit": base}, shas), ({**PAGE_COMMENT, "side": "old", "commit": head}, shas),
+             (PAGE_COMMENT, None)]  # before /changes has loaded, nothing is marked
+    out = _run_app_js(("earlierRound",), f"{json.dumps(calls)}.map(([c, s]) => earlierRound(c, s))")
+    assert out == [False, True, False, True, False]
+
+
+def test_app_js_sent_comments_drop_id():
+    out = _run_app_js(("sentComments",), f"sentComments({json.dumps([PAGE_COMMENT, {**PAGE_COMMENT, 'id': 'c-2'}])})")
+    want = {k: v for k, v in PAGE_COMMENT.items() if k != "id"}
+    assert out == [want, want]
+    assert _run_app_js(("sentComments",), "sentComments([])") == []
+
+
+def test_app_js_merge_note():
+    assert _run_app_js(("unsentNote",), "[0, 1, 3].map(unsentNote)") == [
+        None, "This job has 1 unsent comment. Merging doesn't send them.",
+        "This job has 3 unsent comments. Merging doesn't send them."]
+
+
+def test_app_js_comments_only_when_embedded():
+    from importlib import resources
+    js = resources.files("software_factory").joinpath("static/app.js").read_text()
+
+    def body(name: str) -> str:
+        start = js.index(f"\nfunction {name}(")
+        return js[start:js.index("\n}\n", start)]
+
+    # asking, listing and counting all wait for an embedded page whose parent has spoken
+    assert "if (!(EMBED && parentOrigin) || !S.selected) return;" in body("askComments")
+    assert "if (!(EMBED && parentOrigin)) return [];" in body("unsentComments")
+    render = body("renderComments")
+    assert "const known = EMBED && parentOrigin && S.comments" in render and "if (!known) return fill(el);" in render
+    assert "innerHTML" not in render and "c.text" in render
+    assert 'postToParent({ type: "deleteComment", repo: S.repo, job: job.id, id: c.id })' in render
+    assert "postToParent(reviewMessage(S.repo, job.id, reviewPath(c)))" in render
+    # Send: the comments go with the text, and commentsSent only after the server took them
+    actions = body("renderActions")
+    send = actions[actions.index("const sendFeedback"):]
+    assert send.index('await post("feedback"') < send.index('postToParent({ type: "commentsSent"')
+    assert "allowEmpty: () => unsentComments(job).length > 0" in actions
+    assert "unsentNote(unsentComments(job).length)" in actions
+    assert 'if (!ta.value.trim() && !allowEmpty()) throw new Error("Write something first.");' in body("textForm")
+    # a comments message is kept only for the job the page shows
+    assert 'msg.type === "comments" && msg.repo === S.repo && msg.job === S.selected' in js
+    assert 'h("div", { id: "d-actions", class: "actions" }),\n      h("div", { id: "d-comments" })' in js
+
+
 def test_app_js_editor_job():
     names = ("jobAddress", "editorJob")
     repos = {"my repo": {"jobs": {"012-fix-it": {"id": "012-fix-it", "issue": 12, "title": "Fix it"}}},
