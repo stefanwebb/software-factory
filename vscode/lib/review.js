@@ -12,14 +12,16 @@ const MAX_BUFFER = 50 * 1024 * 1024;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 
 const isPlainObject = (value) => Object.prototype.toString.call(value) === "[object Object]";
+// A repo name or job id the address may carry: never "." or "..", which new URL would read as a dot segment.
+const isSafeId = (value) => typeof value === "string" && /^[A-Za-z0-9._-]{1,200}$/.test(value)
+  && value !== "." && value !== "..";
 
 // The page's { type: "review", repo, job, path? } as { repo, job, path } (path null for the whole job), or null when
 // it isn't what the protocol says. Nothing else in the message is kept.
 function parseMessage(message) {
   if (!isPlainObject(message) || message.type !== "review") return null;
   const { repo, job, path } = message;
-  if (typeof repo !== "string" || repo.length < 1 || repo.length > 200 || CONTROL.test(repo)) return null;
-  if (typeof job !== "string" || !/^[A-Za-z0-9._-]{1,200}$/.test(job)) return null;
+  if (!isSafeId(repo) || !isSafeId(job)) return null;
   if (path !== undefined
       && (typeof path !== "string" || path.length < 1 || path.length > 4096 || CONTROL.test(path))) return null;
   return { repo, job, path: path === undefined ? null : path };
