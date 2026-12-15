@@ -1,0 +1,54 @@
+{
+  "name": "software-factory",
+  "displayName": "Software Factory",
+  "description": "The software factory's board in an editor tab, with a button to start the server.",
+  "publisher": "software-factory",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/stefanwebb/software-factory"
+  },
+  "engines": {
+    "vscode": "^1.74.0"
+  },
+  "categories": ["Other"],
+  "main": "./extension.js",
+  "activationEvents": ["onStartupFinished", "onWebviewPanel:softwareFactory.board"],
+  "contributes": {
+    "commands": [
+      {
+        "command": "softwareFactory.openBoard",
+        "title": "Open Board",
+        "category": "Factory"
+      },
+      {
+        "command": "softwareFactory.openInBrowser",
+        "title": "Open Board in Browser",
+        "category": "Factory",
+        "icon": "$(link-external)"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "softwareFactory.openInBrowser",
+          "group": "navigation",
+          "when": "activeWebviewPanelId == 'softwareFactory.board'"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Software Factory",
+      "properties": {
+        "softwareFactory.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "The full path to the `factory` command. Leave empty to look on PATH and in ~/.local/bin."
+        }
+      }
+    }
+  }
+}

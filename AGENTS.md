@@ -53,6 +53,9 @@ built by the factory itself. Read `DESIGN.md` for how it works and why.
 - `scripts/demo_server.py`: the web UI on throwaway data, for looking at a UI change
 - `static/`: the vanilla-JS UI (no build step, no frameworks), installable as an app: `manifest.webmanifest`,
   `sw.js` (only ever serves `offline.html` when the server is down) and `icons/` (drawn by `scripts/make_icons.py`)
+- `vscode/`: the VS Code extension that shows the board in an editor tab (plain CommonJS, no dependencies, no build
+  step); `extension.js` is the only module that uses the `vscode` API, and `tests/test_vscode.py` runs it under node
+  with a stand-in `vscode` module
 - `templates/`: what `factory init` writes into a target repo (its config, and a starter CI workflow)
 - `docs/`: the Mintlify documentation site (`cd docs && npx mint dev` to preview);
   update it when behaviour it describes changes
