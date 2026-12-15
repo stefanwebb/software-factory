@@ -1179,7 +1179,7 @@ def test_job_card_has_pause_button():
     assert "cardPauseAction(job)" in card
     button = card[card.index("pause ? h(\"button\""):card.index('class: "title"')]
     for part in ("e.stopPropagation()", "act(", 'class: "small"', 'type: "button"', '"aria-label"',
-                 "${pause.label} #${job.issue}", "repoPath(`/jobs/${job.id}/${pause.path}`)"):
+                 "${pause.label} #${job.issue}", "focus: `pause-${job.id}`", "repoPath(`/jobs/${job.id}/${pause.path}`)"):
         assert part in button, part
     assert "e.target === e.currentTarget" in card  # the card's Enter ignores keys pressed on the button
 

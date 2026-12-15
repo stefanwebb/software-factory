@@ -567,9 +567,13 @@ function jobCard(job) {
       h("span", { class: "spacer" }),
       stagePill(job),
       pause ? h("button", { type: "button", class: "small", "aria-label": `${pause.label} #${job.issue}`,
-        title: `${pause.label} #${job.issue}`, onclick: (e) => {
+        title: `${pause.label} #${job.issue}`, dataset: { focus: `pause-${job.id}` }, onclick: async (e) => {
           e.stopPropagation();
-          act(e.currentTarget, () => api("POST", repoPath(`/jobs/${job.id}/${pause.path}`)));
+          await act(e.currentTarget, () => api("POST", repoPath(`/jobs/${job.id}/${pause.path}`)));
+          // act() disabled the button, which dropped keyboard focus: put it back on the card's (maybe rebuilt) button
+          const again = document.querySelector(`[data-focus="pause-${job.id}"]`);
+          const lost = !document.activeElement || document.activeElement === document.body;
+          if (again && lost) again.focus({ preventScroll: true });
         } }, pause.label) : null),
     h("div", { class: "title", title: job.title }, job.title),
     finished ? null : track(job),
