@@ -838,7 +838,7 @@ server that comes back on another port is found. One icon runs per machine,
 held by its own `flock` on `menubar.lock`, passed to the detached child as the
 server's lock is; the child writes its pid there once the icon is up, which is
 what `factory menubar` waits for (and what an icon waits for when it hands the
-same descriptor on to its successor after an update). PyObjC is an optional extra, imported only by
+same descriptor on to its successor after an update). PyObjC is a macOS-only dependency, imported only by
 `menubar_app.py`, the thin AppKit layer; what the icon and menu say is worked
 out in `menubar.py`, which imports no PyObjC and is tested anywhere. Its
 **About Software Factory** item opens the standard macOS About panel (one,
@@ -889,7 +889,7 @@ commit is offered behind an **Update** / **Cancel** confirmation that says what
 happens to the server and its running jobs. The install runs on a worker thread,
 one at a time, with the menu's Start and Quit Factory disabled: `uv tool upgrade
 software-factory`, or `gitops.update_checkout` (fast-forward only, so nothing is
-ever stashed or overwritten) and `uv sync --extra menubar`. When it worked and a
+ever stashed or overwritten) and `uv sync`. When it worked and a
 server was connected, the icon reads `server.lock`, runs `factory stop --yes
 --keep-menubar`, and only if that stopped the server, `factory serve
 --background --no-menubar` with the

@@ -80,7 +80,8 @@ By default it starts the server as a detached process, returns once the server a
   that is already running is left alone (`The factory's menu bar icon is already running.`). With `--foreground` the
   icon starts once the server answers, while the server runs.
 - Where no icon can run, it prints one line and the server starts anyway: `No menu bar icon: it's for macOS only.`,
-  or, on a Mac without the `menubar` extra, `No menu bar icon: it needs the menubar extra; install it with: …`.
+  or, on a Mac whose install is missing PyObjC, `No menu bar icon: PyObjC is missing, so this install is broken;
+  reinstall the factory with: …`.
 - If the icon doesn't start, it prints why with the end of `menubar.log`, then
   ``warning: the server is running, but the menu bar icon didn't start; try `factory menubar` ``. The exit status
   stays 0.
@@ -187,11 +188,11 @@ starts it already; this command starts only the icon.
 factory menubar
 ```
 
-It needs macOS and the `menubar` extra (PyObjC):
+It needs macOS. PyObjC is installed with the factory on a Mac; if it's missing, reinstall:
 
 ```bash
-uv tool install --reinstall 'software-factory[menubar] @ git+https://github.com/stefanwebb/software-factory'
-uv sync --extra menubar   # in a checkout of this repository
+uv tool install --reinstall git+https://github.com/stefanwebb/software-factory
+uv sync   # in a checkout of this repository
 ```
 
 The icon runs as its own detached process, writing to `menubar.log` in the machine's folder, and keeps running
@@ -233,7 +234,7 @@ Two kinds of install can be updated from the menu:
   `rev`, `tag` or `branch`): the icon runs `uv tool upgrade software-factory`;
 - a checkout of this repository on `main`, whose `origin` is `stefanwebb/software-factory` on GitHub and that runs
   from its own `.venv`: the icon fast-forwards `main` (never stashing, resetting or overwriting anything; files in
-  the way, local commits or a merge under way stop it) and then runs `uv sync --extra menubar`.
+  the way, local commits or a merge under way stop it) and then runs `uv sync`.
 
 On any other install (another branch, a fork, a pinned revision, pip) the menu shows only **Check for updates…**,
 and a newer commit's dialog says to update the install the way it was made, then **Quit Factory** and run
@@ -538,5 +539,5 @@ argument is refused, because it would land in your shell history.
 | `FACTORY_GH` | The `gh` executable. |
 | `FACTORY_SRT` | The `srt` executable, instead of `[sandbox] binary`. |
 | `FACTORY_QUEUE_POLL` | Seconds between looks at a queued PR for `factory queue-pr --wait` (default 5). |
-| `FACTORY_MENUBAR` | A program to start instead of the menu bar icon, with `--lock-fd N` (the tests' stand-in); it also skips the macOS and `menubar` extra checks. |
+| `FACTORY_MENUBAR` | A program to start instead of the menu bar icon, with `--lock-fd N` (the tests' stand-in); it also skips the macOS and PyObjC checks. |
 | `FACTORY_TAILSCALE` | The `tailscale` executable for `factory serve --tailnet`, instead of the one on `PATH` or in the macOS app. |
