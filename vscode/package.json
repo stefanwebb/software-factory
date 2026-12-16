@@ -173,7 +173,7 @@
           "default": 100,
           "minimum": 50,
           "maximum": 200,
-          "description": "The Factory tabs' own zoom, as a percentage. It is compensated for `window.zoomLevel`: at 100 a Factory tab looks as it does at the window's normal zoom."
+          "description": "The Factory tabs' own zoom, as a percentage. It applies on top of the window's zoom: zooming the window, by `window.zoomLevel` or the zoom keys, zooms the Factory tabs too."
         }
       }
     },

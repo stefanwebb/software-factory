@@ -34,7 +34,8 @@ workspace's settings can't change it.
 
 `softwareFactory.zoom`: the Factory tabs' own zoom, as a percentage from 50 to 200 (100 by default), set with
 Ctrl/Cmd `+`, `-` and `0` while a Factory tab has focus, or with **Factory: Zoom In**, **Zoom Out** and **Reset Zoom**.
-It is compensated for `window.zoomLevel`, so at 100 a Factory tab looks as it does at the window's normal zoom.
+It applies on top of the window's zoom: zooming the window, by `window.zoomLevel` or the zoom keys, zooms the Factory
+tabs too.
 
 ## Install and update
 
