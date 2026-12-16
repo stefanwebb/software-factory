@@ -854,12 +854,15 @@ function jobCard(job) {
       job.pr_url ? h("a", { class: "pr", href: job.pr_url, target: "_blank", rel: "noopener",
         onclick: (e) => e.stopPropagation() }, `PR #${job.pr} ↗`) : null,
       h("span", { class: "spacer" }),
-      stagePill(job),
-      pause ? h("button", { type: "button", class: "small", "aria-label": `${pause.label} #${job.issue}`,
-        title: `${pause.label} #${job.issue}`, dataset: { focus: `pause-${job.id}` }, onclick: (e) => {
+      pause ? h("button", { type: "button", class: "icon pause-toggle",
+        "aria-pressed": String(pause.path === "unpause"),
+        "aria-label": `${pause.label} #${job.issue}`,
+        title: `${pause.label} #${job.issue}: ${pause.path === "pause" ? "hold the job after the current step" : "let the job carry on"}`,
+        dataset: { focus: `pause-${job.id}` }, onclick: (e) => {
           e.stopPropagation();
           act(e.currentTarget, () => api("POST", repoPath(`/jobs/${job.id}/${pause.path}`)));
-        } }, pause.label) : null),
+        } }, cardIcon("M5.5 3.5v9M10.5 3.5v9")) : null,
+      stagePill(job)),
     h("div", { class: "title", title: job.title }, job.title),
     finished ? null : track(job),
     need ? h("div", { class: `cta ${need.tone}`, title: need.why || null },

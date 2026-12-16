@@ -856,8 +856,9 @@ def test_act_keeps_icon_button_children():
         assert part in body, part
     start = js.index("function jobCard(")
     card = js[start:js.index("\n}\n", start)]
-    pause = card[card.index("pause ? h(\"button\""):card.index('class: "title"')]
+    pause = card[card.index("pause ? h(\"button\""):card.index("stagePill(job)")]
     assert "document.activeElement" not in pause and "querySelector" not in pause
+    assert "focus: `pause-${job.id}`" in pause
 
 
 def test_act_restores_keyboard_focus():
@@ -1597,11 +1598,26 @@ def test_job_card_has_pause_button():
     start = js.index("function jobCard(")
     card = js[start:js.index("\n}\n", start)]
     assert "cardPauseAction(job)" in card
-    button = card[card.index("pause ? h(\"button\""):card.index('class: "title"')]
-    for part in ("e.stopPropagation()", "act(", 'class: "small"', 'type: "button"', '"aria-label"',
-                 "${pause.label} #${job.issue}", "focus: `pause-${job.id}`", "repoPath(`/jobs/${job.id}/${pause.path}`)"):
+    start, end = card.index("pause ? h(\"button\""), card.index("stagePill(job)")
+    # the icon sits on the top line between the spacer and the stage badge, which ends the line
+    assert card.index('class: "spacer"') < start < end
+    assert card[end + len("stagePill(job)"):card.index('class: "title"')].lstrip().startswith("),")
+    button = card[start:end]
+    for part in ("e.stopPropagation()", "act(", 'class: "icon pause-toggle"', 'type: "button"',
+                 '"aria-pressed": String(pause.path === "unpause")', '"aria-label": `${pause.label} #${job.issue}`',
+                 "title: `${pause.label} #${job.issue}", "cardIcon(", "focus: `pause-${job.id}`",
+                 "repoPath(`/jobs/${job.id}/${pause.path}`)"):
         assert part in button, part
+    assert 'class: "small"' not in button
     assert "e.target === e.currentTarget" in card  # the card's Enter ignores keys pressed on the button
+    css = resources.files("software_factory").joinpath("static/app.css").read_text()
+    start = css.index(".card .line1 button.pause-toggle {")
+    rule = css[start:css.index("}", start)]
+    assert "width: 24px" in rule and "height: 24px" in rule
+    start = css.index('.card .line1 button.pause-toggle[aria-pressed="true"] {')
+    assert "var(--accent-soft)" in css[start:css.index("}", start)]
+    phone = css[css.index("@media (max-width: 600px), (max-width: 900px) and (max-height: 500px)"):]
+    assert ":where(:root:not(.embedded)) .card .line1 button.pause-toggle { width: 44px; height: 44px; }" in phone
 
 
 def test_job_page_uses_card_pause_action():
