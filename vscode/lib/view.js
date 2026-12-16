@@ -78,17 +78,22 @@ const BOARD_STYLE = "html, body { margin: 0; padding: 0; width: 100%; height: 10
 // object with only those fields, openJob's title cut to MAX_TITLE characters. The last well-formed
 // { type: "jobTab", repo, job } from the extension goes to the frame on receipt and on every load; a well-formed
 // { type: "comments", repo, job, comments } goes to it on receipt, rebuilt the same way. Those two are taken only
-// from the webview's parent (the extension); a message from any sender but the parent and the frame is dropped.
+// from the extension: a sender at the webview's own origin (window.origin, unique to each webview) that isn't the
+// frame. VS Code's webview host forwards the extension's messages from its own window at that origin, and sets
+// window.parent, window.top and window.frameElement in the webview's document to the document's own window (or
+// null), so they can't name the sender. A message from any sender but the extension and the frame is dropped.
 // A job tab passes `state` ({ repo, job, issue, title }), kept for VS Code to restore it with.
 //
 // Zoom: the frame is laid out at 1/factor of the tab's size and scaled by `factor`, starting at the one given here
-// and then at each { type: "zoom", factor } from the parent (a finite number in 0.05–20; never sent on to the frame).
+// and then at each { type: "zoom", factor } from the extension (a finite number in 0.05–20; never sent on to the
+// frame).
 // The page's { type: "zoomKey", action } (a zoom key pressed inside it) goes to the extension as a new object, for
 // action "in", "out" or "reset" only.
 function frameScript(origin, state, factor) {
   return `(function () {
   const vscode = acquireVsCodeApi();
   const ORIGIN = ${scriptLiteral(origin)};
+  const SELF = window.origin;
   const IDS = ${scriptLiteral(THEME_COLOR_IDS)};
   const JOB_ID = ${JOB_ID};
   const frame = document.getElementById("board");
@@ -163,7 +168,7 @@ function frameScript(origin, state, factor) {
   window.addEventListener("message", (event) => {
     const data = event.data;
     if (!data || typeof data !== "object") return;
-    if (event.source === window.parent) {  // from the extension
+    if (event.origin === SELF && event.source && event.source !== frame.contentWindow) {  // from the extension
       if (data.type === "zoom") {
         const f = data.factor;
         if (typeof f === "number" && Number.isFinite(f) && f >= 0.05 && f <= 20) applyZoom(f);

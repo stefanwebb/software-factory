@@ -316,7 +316,7 @@ def test_package_json_and_activation():
     assert setting["type"] == "string" and setting["default"] == "" and setting["scope"] == "machine"
     zoom = contributes["configuration"]["properties"]["softwareFactory.zoom"]
     assert (zoom["type"], zoom["default"], zoom["minimum"], zoom["maximum"]) == ("number", 100, 50, 200)
-    assert "window.zoomLevel" in zoom["description"]
+    assert "on top of the window's zoom" in zoom["description"] and "compensated" not in zoom["description"]
     assert (EXT / "LICENSE").read_text() == (ROOT / "LICENSE").read_text()
 
     # the zoom commands, in the palette, and their keys only while a Factory tab is the focused editor
@@ -1951,11 +1951,15 @@ global.acquireVsCodeApi = () => ({ postMessage: (m) => sent.push(m), setState: (
 global.document = { getElementById: () => frame, body: { classList: { contains: () => false } }, documentElement: {} };
 global.getComputedStyle = () => ({ getPropertyValue: () => "" });
 global.MutationObserver = class { observe() {} };
-const parentWindow = {};
-global.window = { parent: parentWindow, addEventListener: (type, fn) => { listeners[type] = fn; } };
+// shaped like VS Code's webview host (webview/browser/pre/index.html): the document has the webview's own origin, its
+// window.parent is set to the window itself, and the host forwards the extension's messages from its own window
+const hostWindow = {};
+global.window = { origin: "vscode-webview://x", addEventListener: (type, fn) => { listeners[type] = fn; } };
+window.parent = window.top = window;
+window.frameElement = null;
 const fromFrame = (data, origin = "http://localhost:8765") => listeners.message({ source: frameWindow, origin, data });
-const fromExtension = (data) => listeners.message({ source: parentWindow, origin: "vscode-webview://x", data });
-const fromOther = (data, source = {}) => listeners.message({ source, origin: "vscode-webview://x", data });
+const fromExtension = (data) => listeners.message({ source: hostWindow, origin: "vscode-webview://x", data });
+const fromOther = (data, source = {}, origin = "https://evil") => listeners.message({ source, origin, data });
 """
 
 
@@ -2013,21 +2017,36 @@ def test_frame_script_ignores_other_senders():
     c = {"id": "c-1", "path": "a.py", "line": 2, "end_line": None, "side": "new", "commit": "a" * 40, "text": "x"}
     comments = {"type": "comments", "repo": "r", "job": "012-j", "comments": [c]}
     out = run_frame_script(board, f"""
+        const style = Object.assign({{}}, frame.style);
+        const messages = [{{ type: "zoom", factor: 2 }}, {{ type: "jobTab", repo: "r", job: "012-j" }},
+                          {json.dumps(comments)}];
         const nested = {{ postMessage: () => {{}} }};
-        for (const source of [nested, null, undefined]) {{
-            fromOther({{ type: "jobTab", repo: "r", job: "012-j" }}, source);
-            fromOther({json.dumps(comments)}, source);
+        for (const m of messages) {{
+            for (const origin of ["https://evil", "http://localhost:8765", "null"]) {{
+                fromOther(m, nested, origin);
+                fromOther(m, null, origin);
+            }}
+            for (const source of [null, undefined]) listeners.message({{ source, origin: "vscode-webview://x", data: m }});
+            fromFrame(m);
+            fromFrame(m, "vscode-webview://x");
         }}
         loads.forEach((fn) => fn());
-        const before = {{ sent: sent.slice(), toFrame: toFrame.filter(([d]) => d.type !== "theme") }};
+        const before = {{ sent: sent.slice(), toFrame: toFrame.filter(([d]) => d.type !== "theme"),
+                          same: JSON.stringify(frame.style) === JSON.stringify(style) }};
         fromExtension({{ type: "jobTab", repo: "r", job: "012-j" }});
+        fromExtension({json.dumps(comments)});
+        fromExtension({{ type: "zoom", factor: 2 }});
         fromOther({{ type: "jobTab", repo: "r", job: "013-other" }});
         loads.forEach((fn) => fn());
-        console.log(JSON.stringify({{ before, sent, toFrame: toFrame.filter(([d]) => d.type !== "theme") }}));
+        console.log(JSON.stringify({{ before, sent, toFrame: toFrame.filter(([d]) => d.type !== "theme"),
+                                      transform: frame.style.transform }}));
     """)
-    assert out["before"] == {"sent": [], "toFrame": []}
-    tab = [{"type": "jobTab", "repo": "r", "job": "012-j"}, "http://localhost:8765"]
-    assert out["sent"] == [] and out["toFrame"] == [tab, tab]  # on receipt, and again on load
+    assert out["before"] == {"sent": [], "toFrame": [], "same": True}
+    origin = "http://localhost:8765"
+    tab = [{"type": "jobTab", "repo": "r", "job": "012-j"}, origin]
+    # the extension's: the tab on receipt and again on load, the comments, and the zoom
+    assert out["sent"] == [] and out["toFrame"] == [tab, [comments, origin], tab]
+    assert out["transform"] == "scale(2)"
 
 
 def test_frame_script_cuts_open_job_title():
@@ -2049,9 +2068,7 @@ def test_zoom_level_and_factor():
         100, 105, 50, 200, 100, 100, 100, 100]
     assert node_value("[zoom.stepped(200, 10), zoom.stepped(50, -10), zoom.stepped('abc', 10), zoom.stepped(250, -10),"
                       " zoom.stepped(105, 10)]") == [200, 50, 110, 190, 115]
-    assert node_value("[zoom.factor(80, 0), zoom.factor(100, 'x'), zoom.factor(undefined, undefined)]") == [0.8, 1, 1]
-    assert node_value("zoom.factor(100, 1)") == pytest.approx(1 / 1.2)
-    assert node_value("zoom.factor(100, -2)") == pytest.approx(1.44)
+    assert node_value("[zoom.factor(80), zoom.factor(250), zoom.factor('x'), zoom.factor(undefined)]") == [0.8, 2, 1, 1]
     assert node_value("[zoom.statusMessage(110), zoom.statusMessage(104.6)]") == ["Factory zoom: 110%",
                                                                                   "Factory zoom: 105%"]
 
@@ -2083,13 +2100,13 @@ def test_zoom_change_reaches_open_tabs_without_new_html(job_server):
         await vscode.workspace.getConfiguration("softwareFactory").update("zoom", 80, vscode.ConfigurationTarget.Global);
         settings["window.zoomLevel"] = 1;
         configChanged.fire({{ affectsConfiguration: (k) => k === "window.zoomLevel" }});
-        configChanged.fire({{ affectsConfiguration: (k) => k === "editor.fontSize" }});  // not about zoom
+        configChanged.fire({{ affectsConfiguration: (k) => k === "editor.fontSize" }});
         done({{ htmls, after: [board.htmls.length, p.htmls.length], board: board.posted, job: p.posted }});
     """)
     assert out["after"] == out["htmls"]
+    # the window's zoom isn't compensated, and the editor's font size doesn't reach the page
     for posted in (out["board"], out["job"]):
-        assert [m["type"] for m in posted] == ["zoom", "zoom"]
-        assert posted[0]["factor"] == 0.8 and posted[1]["factor"] == pytest.approx(0.8 / 1.2)
+        assert posted == [{"type": "zoom", "factor": 0.8}]
 
 
 def test_zoom_key_message_runs_the_command(job_server):
@@ -2114,6 +2131,20 @@ def test_new_board_starts_at_the_current_zoom(job_server):
     assert "applyZoom(0.8);" in out["html"]
     style = run_frame_script(out["html"], "console.log(JSON.stringify(frame.style))")
     assert style == {"width": "125%", "height": "125%", "transform": "scale(0.8)", "transformOrigin": "0 0"}
+
+
+def test_frame_script_zoom_from_vscode_host():
+    # VS Code's host forwards the extension's message from its own window at the webview's origin, and the webview's
+    # window.parent isn't that window: the zoom still reaches the frame
+    board = node_value("view.boardHtml('http://localhost:8765/?embed=vscode', 'http://localhost:8765', 'n', 0.8)")
+    out = run_frame_script(board, """
+        const before = Object.assign({}, frame.style);
+        fromExtension({ type: "zoom", factor: 1.25 });
+        console.log(JSON.stringify({ before, after: frame.style, parent: window.parent === window }));
+    """)
+    assert out["parent"] is True
+    assert out["before"] == {"width": "125%", "height": "125%", "transform": "scale(0.8)", "transformOrigin": "0 0"}
+    assert out["after"] == {"width": "80%", "height": "80%", "transform": "scale(1.25)", "transformOrigin": "0 0"}
 
 
 def test_frame_script_zoom():
