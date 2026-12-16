@@ -643,9 +643,8 @@ announced again. A page counts as closed a few seconds after its window goes.
 
 ## Without the page: the menu bar icon
 
-On a Mac, `factory serve` also puts an icon in the menu bar that shows the factory's state while no page is open
-(`factory menubar` starts only the icon): `off` when no server is running, otherwise the number of jobs running and
-a dot, amber when a job needs you and red when a repository couldn't be loaded or its base branch's checks fail. Its
+On a Mac, `factory serve` also puts an icon in the menu bar that shows the factory's state while no page is open:
+`off` when no server is running, otherwise the number of jobs running and a dot, amber when a job needs you and red when a repository couldn't be loaded or its base branch's checks fail. Its
 menu opens the jobs that need you, merges an approved PR, switches Auto-refresh, and starts the server when it is
 off. **Quit Factory** stops the server and quits the icon, asking first when jobs are running. Its **About Software Factory** item
 says which commit of the factory is running, and when it was made; when the server (whose `/api/ping` answer has
@@ -656,8 +655,7 @@ revision, or a checkout of `main` with its own `.venv`, a newer commit is instal
 confirmation, and a running server is stopped and started again in the background with the flags it was started
 with; the icon then restarts itself on the new commit (if the new icon doesn't come up, the old one keeps running
 and asks you to **Quit Factory** and run `factory serve` again). Any other install is updated the way it was
-made. It needs macOS; see
-[`factory menubar`](/reference/cli#factory-menubar).
+made. It needs macOS; see [the menu bar icon](/reference/cli#the-menu-bar-icon).
 
 ## Install it as an app
 

@@ -47,7 +47,7 @@ built by the factory itself. Read `DESIGN.md` for how it works and why.
   browser for the roles in `[sandbox] loopback`
 - `pathrules.py`: protected, forbidden and escalate paths
 - `machine.py`: what belongs to the machine, not a repo: the list of repositories and the server's settings
-- `menubar.py`: `factory menubar`, the macOS menu bar icon, a client of the server in its own process: the icon
+- `menubar.py`: the macOS menu bar icon that `factory serve` starts, a client of the server in its own process: the icon
   and menu worked out from the server's state, following its events, the actions (no PyObjC); `menubar_app.py`:
   its thin AppKit layer, the only module that imports PyObjC; `updates.py`: the icon's check for a newer factory
   commit on GitHub, and what its dialogs say; `selfupdate.py`: which kind of install is running, and installing an

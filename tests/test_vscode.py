@@ -505,6 +505,57 @@ def test_start_button_spawns_with_a_clean_environment_from_the_root(tmp_path, co
         assert "&lt;b&gt;boom&lt;/b&gt;" in last and "<b>boom" not in last
 
 
+# What `factory serve` prints when no menu bar icon started (menubar.unavailable, menubar._await, cli._start_menubar).
+NO_PYOBJC = ("No menu bar icon: PyObjC is missing, so this install is broken; reinstall the factory with: "
+             "uv tool install --reinstall git+https://github.com/stefanwebb/software-factory (in a checkout: uv sync)")
+MACOS_ONLY = "No menu bar icon: it's for macOS only."
+AWAIT_LINE = "factory: the menu bar icon didn't start (it exited with status 3); the end of /h/menubar.log:"
+START_WARNING = ("factory: warning: the server is running, but the menu bar icon didn't start; "
+                 "run `factory serve` again to retry")
+AWAIT_BLOCK = (f"{AWAIT_LINE}\n  Traceback: the menu bar icon didn't start here\n  boom\n{START_WARNING}\n")
+STARTED = ("The factory server is running in the background:\n  http://127.0.0.1:8765\n  log: /h/server.log\n"
+           "Stop it with `factory stop`.\n")
+
+
+@pytest.mark.parametrize("output, platform, expected", [
+    (f"{STARTED}{NO_PYOBJC}\n", "darwin", NO_PYOBJC),
+    (f"{STARTED}{NO_PYOBJC}\r\n", "darwin", NO_PYOBJC),
+    (STARTED + AWAIT_BLOCK, "darwin", AWAIT_LINE.removeprefix("factory: ")),
+    (f"{STARTED}{START_WARNING}\n", "darwin", START_WARNING.removeprefix("factory: warning: ")),
+    (f"{STARTED}{MACOS_ONLY}\n", "darwin", None),
+    (f"{STARTED}{NO_PYOBJC}\n", "linux", None),
+    (STARTED + AWAIT_BLOCK, "linux", None),
+    (f"{STARTED}{START_WARNING}\n", "linux", None),
+    (f"{STARTED}{MACOS_ONLY}\n", "linux", None),
+    (STARTED, "darwin", None),
+    ("", "darwin", None),
+    (f"{STARTED}  factory: the menu bar icon didn't start (from the log)\n", "darwin", None),
+])
+def test_icon_warning(output, platform, expected):
+    assert node_value(f"cli.iconWarning({json.dumps(output)}, {json.dumps(platform)})") == expected
+
+
+@pytest.mark.parametrize("say, platform, code, expected", [
+    (f"echo '{NO_PYOBJC}'", "darwin", 0, [{"message": NO_PYOBJC, "items": []}]),
+    (f"echo '{NO_PYOBJC}'", "linux", 0, []),
+    (f"echo \"{MACOS_ONLY}\"", "darwin", 0, []),
+    (f"echo '{NO_PYOBJC}' >&2", "darwin", 1, []),
+])
+def test_start_warns_when_no_menu_bar_icon_started(tmp_path, say, platform, code, expected):
+    factory = executable(tmp_path / "factory", f"#!/bin/sh\n{say}\nexit {code}\n")
+    out = in_vscode(f"""
+        Object.defineProperty(process, "platform", {{ value: {json.dumps(platform)} }});
+        rec.commands["softwareFactory.openBoard"]();
+        await until(() => panel().webview.html.includes("isn't running"));
+        panel().send({{ command: "start" }});
+        await until(() => !panel().webview.html.includes("Starting") && panel().htmls.some((h) => h.includes("Starting")));
+        done({{ warnings: rec.warnings, html: panel().webview.html }});
+    """, config={"settings": {"softwareFactory.path": str(factory)}})
+    assert out["warnings"] == expected
+    if code:
+        assert "The factory server didn't start" in out["html"]
+
+
 def test_missing_factory_shows_where_it_looked_and_a_chosen_one_is_saved(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
@@ -603,6 +654,14 @@ def test_server_outlives_the_process_that_started_it(real_server, tmp_path):
     # node_value's node process has exited by now
     time.sleep(1)
     assert answers(real_server)
+
+
+def test_start_server_starts_the_menu_bar_icon(real_server, machine_home, tmp_path):
+    out = start(FACTORY)  # spawned as the extension spawns it; run_node's timeout fails the test if it hangs
+    assert out["ok"] is True, out
+    lines = (tmp_path / "menubar.jsonl").read_text().splitlines()
+    assert len(lines) == 1 and json.loads(lines[0]), lines
+    assert node_value(f"cli.iconWarning({json.dumps(out['output'])}, 'darwin')") is None
 
 
 # ---- choosing the repository ----------------------------------------------------------------------------------
@@ -840,6 +899,63 @@ def vector_svg_paints(path: Path) -> set[str]:
     return paints
 
 
+def svg_painted_extent(path: Path) -> tuple[float, float, float, float]:
+    """(xmin, ymin, xmax, ymax) of what the SVG at `path` paints: each path's points, widened by half its stroke
+    width if stroked. Exact because only lines and axis-aligned quarter-circle arcs are allowed; anything else fails."""
+    root = ET.fromstring(path.read_text())
+    xs: list[float] = []
+    ys: list[float] = []
+    for el in root.iter():
+        assert el.tag.rsplit("}", 1)[-1] in ("svg", "path") and "transform" not in el.attrib
+        if el.tag.rsplit("}", 1)[-1] != "path":
+            continue
+        tokens = re.findall(r"[A-Za-z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?", el.get("d", ""))
+        x = y = sx = sy = 0.0
+        points: list[tuple[float, float]] = []
+        i = 0
+        while i < len(tokens):
+            cmd = tokens[i]
+            assert cmd in "MLHVZAmlhvza", f"unsupported path command {cmd!r}"
+            i += 1
+            args = []
+            while i < len(tokens) and not tokens[i].isalpha():
+                args.append(float(tokens[i]))
+                i += 1
+            rel = cmd.islower()
+            op = cmd.upper()
+            size = {"M": 2, "L": 2, "H": 1, "V": 1, "Z": 0, "A": 7}[op]
+            if size == 0:
+                assert not args
+                x, y = sx, sy
+                points.append((x, y))
+                continue
+            assert args and len(args) % size == 0, f"{cmd} with {len(args)} numbers"
+            for n in range(0, len(args), size):
+                a = args[n:n + size]
+                if op in ("M", "L"):
+                    x, y = (x + a[0], y + a[1]) if rel else (a[0], a[1])
+                    if op == "M" and n == 0:
+                        sx, sy = x, y
+                elif op == "H":
+                    x = x + a[0] if rel else a[0]
+                elif op == "V":
+                    y = y + a[0] if rel else a[0]
+                else:
+                    r, ry, rot, large, _sweep, ex, ey = a
+                    nx, ny = (x + ex, y + ey) if rel else (ex, ey)
+                    assert abs(r - ry) < 1e-9 and abs(rot) < 1e-9 and abs(large) < 1e-9
+                    assert abs(abs(nx - x) - r) < 1e-9 and abs(abs(ny - y) - r) < 1e-9, "arc is not a quarter circle"
+                    x, y = nx, ny
+                points.append((x, y))
+        half = 0.0
+        if el.get("stroke") not in (None, "none"):
+            assert el.get("stroke-width") is not None
+            half = float(el.get("stroke-width")) / 2
+        xs += [min(p[0] for p in points) - half, max(p[0] for p in points) + half]
+        ys += [min(p[1] for p in points) - half, max(p[1] for p in points) + half]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
 def test_activity_bar_icon_svg():
     path = EXT / "media" / "factory.svg"
     assert ET.fromstring(path.read_text()).get("viewBox") == "0 0 24 24"
@@ -861,6 +977,13 @@ def test_tab_icon_svgs(name, blue):
             same(a, b)
 
     same(ET.fromstring((EXT / "media" / "factory.svg").read_text()), ET.fromstring(path.read_text()))
+
+
+def test_activity_bar_icon_fills_the_box():
+    # Drawn straight in the 24-unit grid, the mark is as big as VS Code's own icons (the tab icons are the same tree)
+    xmin, ymin, xmax, ymax = svg_painted_extent(EXT / "media" / "factory.svg")
+    assert xmax - xmin >= 20 and ymax - ymin >= 20
+    assert 0 <= xmin and 0 <= ymin and xmax <= 24 and ymax <= 24
 
 
 # ---- updating the extension -----------------------------------------------------------------------------------
