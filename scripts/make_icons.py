@@ -1,8 +1,9 @@
-"""Draw the conveyor logo as PNG icons, with no dependencies: scanline fill at 4x, then average down.
+"""Draw the logo, a factory between curly braces, as PNG icons, with no dependencies: scanline fill at 4x, then
+average down.
 
 Small sizes use a bolder version of the same drawing, in a 32-unit box: `docs/favicon.svg`, the docs logos,
 and inline in `static/index.html` (the tab icon and the top bar) and `static/offline.html`; `menubar_app.py` draws it
-without its tile for the menu bar. Change them together.
+without its tile for the menu bar, and `vscode/media/` has it without its tile for VS Code. Change them together.
 Run as `python scripts/make_icons.py src/software_factory/static/icons`.
 """
 import struct, sys, zlib
@@ -41,53 +42,54 @@ def disc(cx, cy, r):
     return box(cx - r, cy - r, cx + r, cy + r, r)
 
 
-def minus(shape, hole):
-    """What `shape` covers and `hole` doesn't. `hole` has at most one span on a row."""
+def bend(cx, cy, r, w, right, down):
+    """A quarter of a ring `w` wide around (cx, cy): the part to the right or left of it, and below or above it."""
+    outer, inner = r + w / 2, r - w / 2
     def spans(y):
-        cut = hole(y)
-        if not cut:
-            return shape(y)
-        (c1, c2), out = cut[0], []
-        for x1, x2 in shape(y):
-            if c1 > x1:
-                out.append((x1, min(x2, c1)))
-            if c2 < x2:
-                out.append((max(x1, c2), x2))
-        return out
+        dy = y - cy
+        if (dy >= 0) != down or abs(dy) >= outer:
+            return []
+        far = (outer * outer - dy * dy) ** 0.5
+        near = (inner * inner - dy * dy) ** 0.5 if abs(dy) < inner else 0
+        return [(cx + near, cx + far)] if right else [(cx - far, cx - near)]
     return spans
 
 
-def outline(x1, y1, x2, y2, r, w):
-    """A rounded rectangle's outline, `w` wide, centred on its edge."""
+def rounded(corners):
+    """A polygon whose corners, given as (x, y, radius), are rounded off."""
+    points = []
+    for i, (px, py, r) in enumerate(corners):
+        ends = []
+        for qx, qy, _ in (corners[i - 1], corners[(i + 1) % len(corners)]):
+            length = ((qx - px) ** 2 + (qy - py) ** 2) ** 0.5
+            ends.append((px + (qx - px) / length * r, py + (qy - py) / length * r))
+        (ax, ay), (bx, by) = ends
+        for step in range(9):  # a quadratic curve from one end to the other, bent towards the corner
+            t = step / 8
+            points.append(((1 - t) ** 2 * ax + 2 * t * (1 - t) * px + t * t * bx,
+                           (1 - t) ** 2 * ay + 2 * t * (1 - t) * py + t * t * by))
+    return poly(points)
+
+
+def brace(left, w=28):
+    """A curly brace as a stroke `w` wide with round ends: the left one, or its mirror image."""
     h = w / 2
-    return minus(box(x1 - h, y1 - h, x2 + h, y2 + h, r + h), box(x1 + h, y1 + h, x2 - h, y2 - h, r - h))
+    def x(v):
+        return v if left else 512 - v
+    def bar(x1, y1, x2, y2):
+        return box(min(x(x1), x(x2)), y1, max(x(x1), x(x2)), y2, 0)
+    return [disc(x(172), 128, h), bar(164, 128 - h, 172, 128 + h), bend(x(164), 160, 32, w, not left, False),
+            bar(132 - h, 160, 132 + h, 216), bend(x(92), 216, 40, w, left, True), disc(x(92), 256, h),
+            bend(x(92), 296, 40, w, left, False), bar(132 - h, 296, 132 + h, 352),
+            bend(x(164), 352, 32, w, not left, True), bar(164, 384 - h, 172, 384 + h), disc(x(172), 384, h)]
 
 
-def corners(x1, y1, x2, y2, r, w, leg):
-    """The four corners of an outline, each side `leg` long, with round ends: a box that isn't built yet."""
-    sides = minus(outline(x1, y1, x2, y2, r, w), lambda y: [(x1 + leg, x2 - leg)])
-    ends = [disc(x, y, w / 2) for x in (x1 + leg, x2 - leg) for y in (y1, y2)]
-    ends += [disc(x, y, w / 2) for x in (x1, x2) for y in (y1 + leg, y2 - leg)]
-    return [lambda y: [] if y1 + leg < y < y2 - leg else sides(y)] + ends
-
-
-def line(x1, y1, x2, y2, w):
-    """A straight stroke with round ends."""
-    length = ((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5
-    nx, ny = -(y2 - y1) / length * w / 2, (x2 - x1) / length * w / 2
-    return [poly([(x1 + nx, y1 + ny), (x2 + nx, y2 + ny), (x2 - nx, y2 - ny), (x1 - nx, y1 - ny)]),
-            disc(x1, y1, w / 2), disc(x2, y2, w / 2)]
-
-
-# Painted in this order: a belt on three rollers, and on it a box in outline corners, a box in outline
-# and a finished box with a check.
+# Painted in this order: the two braces, then between them a flat-roofed factory with a chimney, then its three
+# windows in the tile's colour.
 DRAWING = (
-    [(2, outline(84, 264, 428, 344, 40, 20))]
-    + [(2, disc(x, 304, 13)) for x in (124, 256, 388)]
-    + [(2, shape) for shape in corners(104, 156, 184, 236, 12, 14, 24)]
-    + [(2, outline(216, 156, 296, 236, 12, 14))]
-    + [(3, box(321, 149, 415, 243, 19))]
-    + [(1, shape) for shape in line(346, 197, 362, 213, 14) + line(362, 213, 391, 181, 14)]
+    [(3, shape) for shape in brace(True) + brace(False)]
+    + [(2, rounded([(182, 340, 6), (182, 236, 10), (284, 236, 8), (284, 172, 10), (330, 172, 10), (330, 340, 6)]))]
+    + [(1, box(x, 264, x + 28, 292, 4)) for x in (200, 242, 284)]
 )
 
 
@@ -133,10 +135,10 @@ def icon(size, radius, glyph_scale):
 
 
 dest = Path(sys.argv[1])
-# At scale 1.0 the drawing's farthest point (the belt's rounded ends) is about 37% of the box from the centre, so it
-# fits the maskable icon's safe circle (40% radius). The others are scaled so the drawing is about 80% of the tile's
-# width, with about 10% margin each side.
-for name, size, radius, scale in (("icon-192.png", 192, 0.22, 1.12), ("icon-512.png", 512, 0.22, 1.12),
-                                  ("icon-maskable-512.png", 512, 0.0, 1.0), ("apple-touch-icon.png", 180, 0.0, 1.12)):
+# At scale 1.0 the drawing is about 70% of the box wide, and its farthest points (the braces' outer bends) are about
+# 35% of the box from the centre. The icons are scaled so the drawing is about 80% of the tile's width, with about 10%
+# margin each side; the maskable one a little less, so that it stays inside the safe circle (40% radius).
+for name, size, radius, scale in (("icon-192.png", 192, 0.22, 1.15), ("icon-512.png", 512, 0.22, 1.15),
+                                  ("icon-maskable-512.png", 512, 0.0, 1.11), ("apple-touch-icon.png", 180, 0.0, 1.15)):
     (dest / name).write_bytes(icon(size, radius, scale))
     print(name, (dest / name).stat().st_size, "bytes")

@@ -57,7 +57,8 @@ function activate(context) {
   let active = true;
   const own = update.readFingerprint(__dirname); // this build's fingerprint; null for a hand-built extension
   let offered = null; // the server's build already offered in this window
-  // The tabs' icon: the activity bar's conveyor mark, in the logo's dark blue on light themes, light blue on dark.
+  // The tabs' icon: the activity bar's mark (a factory between braces), in the logo's dark blue on light themes, light
+  // blue on dark.
   const tabIcon = {
     light: vscode.Uri.joinPath(context.extensionUri, "media", "factory-light.svg"),
     dark: vscode.Uri.joinPath(context.extensionUri, "media", "factory-dark.svg"),

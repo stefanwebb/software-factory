@@ -37,42 +37,32 @@ def _rounded(x: float, y: float, w: float, h: float, r: float):
 
 
 def _draw_mark(size: float, color) -> bool:
-    """The factory's conveyor mark, from the 32-unit drawing in docs/favicon.svg and static/index.html, without
-    its tile: a belt with three rollers, a box being made (corners only), a box on the belt and a finished, ticked
-    box, `size` points square. In the menu bar only the shape matters: the image is a template, so the menu bar
-    colours it for its light or dark look."""
+    """The factory's mark, from the 32-unit drawing in docs/favicon.svg and static/index.html, without its tile:
+    a flat-roofed factory with a chimney and three windows, between two curly braces, `size` points square. In the
+    menu bar only the shape matters: the image is a template, so the menu bar colours it for its light or dark
+    look."""
     NSGraphicsContext.saveGraphicsState()
     scale = NSAffineTransform.transform()
     scale.scaleBy_(size / 32)
     scale.concat()
     color.set()
-    belt = _rounded(4, 18, 24, 7, 3.5)
-    belt.setLineWidth_(2)
-    belt.stroke()
-    for cx in (8, 16, 24):
-        NSBezierPath.bezierPathWithOvalInRect_(NSMakeRect(cx - 1.1, 21.5 - 1.1, 2.2, 2.2)).fill()
-    corners = NSBezierPath.bezierPath()  # a 6-unit box from (4, 7.5), drawn as its four corners
-    for (x0, y0), (cx, cy), (x1, y1) in (((4, 9.3), (4, 7.5), (5.8, 7.5)), ((8.2, 7.5), (10, 7.5), (10, 9.3)),
-                                         ((10, 11.7), (10, 13.5), (8.2, 13.5)), ((5.8, 13.5), (4, 13.5), (4, 11.7))):
-        corners.moveToPoint_((x0, y0))
-        corners.appendBezierPathWithArcFromPoint_toPoint_radius_((cx, cy), (x1, y1), 1)
-        corners.lineToPoint_((x1, y1))
-    corners.setLineWidth_(1.7)
-    corners.setLineCapStyle_(NSLineCapStyleRound)
-    corners.stroke()
-    made = _rounded(13, 7.5, 6, 6, 1)
-    made.setLineWidth_(1.7)
-    made.stroke()
-    _rounded(21.2, 6.7, 7.6, 7.6, 1.8).fill()
-    tick = NSBezierPath.bezierPath()  # cut out of the finished box, as the favicon draws it in the tile's colour
-    tick.moveToPoint_((23.1, 10.6))
-    tick.lineToPoint_((24.5, 12))
-    tick.lineToPoint_((27, 9.1))
-    tick.setLineWidth_(1.6)
-    tick.setLineCapStyle_(NSLineCapStyleRound)
-    tick.setLineJoinStyle_(NSLineJoinStyleRound)
+    braces = NSBezierPath.bezierPath()
+    for end, upright, point in ((10, 7.1, 4.2), (22, 24.9, 27.8)):  # the left brace, then the right: their x's
+        braces.moveToPoint_((end, 6.8))
+        for corner, towards, r in (((upright, 6.8), (upright, 9.1), 2.3), ((upright, 16), (point, 16), 2.9),
+                                   ((upright, 16), (upright, 18.9), 2.9), ((upright, 25.2), (end, 25.2), 2.3)):
+            braces.appendBezierPathWithArcFromPoint_toPoint_radius_(corner, towards, r)
+        braces.lineToPoint_((end, 25.2))
+    braces.setLineWidth_(2.4)
+    braces.setLineCapStyle_(NSLineCapStyleRound)
+    braces.setLineJoinStyle_(NSLineJoinStyleRound)
+    braces.stroke()
+    _rounded(10.7, 14.5, 10.6, 7.5, 0.6).fill()  # the hall
+    _rounded(18, 10, 3.3, 12, 0.7).fill()  # its chimney
+    # The windows are cut out, as the favicon draws them in the tile's colour.
     NSGraphicsContext.currentContext().setCompositingOperation_(NSCompositingOperationClear)
-    tick.stroke()
+    for x in (12, 15, 18):
+        _rounded(x, 16.6, 2, 2, 0.2).fill()
     NSGraphicsContext.restoreGraphicsState()
     return True
 
