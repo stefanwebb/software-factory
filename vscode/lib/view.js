@@ -89,12 +89,22 @@ const BOARD_STYLE = "html, body { margin: 0; padding: 0; width: 100%; height: 10
 // { type: "reloadWindow" } go to the extension as { type } only, from the frame alone.
 // A job tab passes `state` ({ repo, job, issue, title }), kept for VS Code to restore it with.
 //
-// Zoom: the frame is laid out at 1/factor of the tab's size and scaled by `factor`, starting at the one given here
-// and then at each { type: "zoom", factor } from the extension (a finite number in 0.05–20; never sent on to the
-// frame).
+// Zoom: the Factory factor is the one given here and then each { type: "zoom", factor } from the extension (a finite
+// number in 0.05–20; never sent on to the frame). It is independent of the window's zoom, which the script measures:
+// window.devicePixelRatio is the display's scale × the workbench's page zoom (1.2 ** level), which reaches the
+// webview's iframe. At load the reading is split into a display scale (a multiple of 0.25 in 1–4, within 0.5%) and
+// the window's zoom level nearest `windowLevel` (the window.zoomLevel setting) that leaves one; if none does, the
+// level is `windowLevel`. Then a matchMedia resolution query, registered again after each change, follows the
+// reading: a change by a factor of 1.2 ** n (n a whole number ≠ 0, within 0.5%) is a window zoom by n levels, unless
+// the new reading at the same level is a display scale too, and any other change is a display change, which leaves
+// the size alone. The frame is laid out at 1/F of the tab's size and scaled by F = factor / 1.2 ** level. What can't
+// be told apart is taken as a display change: moving between displays whose scales differ by 1.2 ** n (125%↔150%,
+// 250%↔300%), which also means zooming the window to a reading that looks like a display's (one step in on a 125%
+// display) isn't offset; editing window.zoomLevel by a fraction of a step while a tab is open; and, at load, a
+// per-window zoom that also reads as a plausible display scale.
 // The page's { type: "zoomKey", action } (a zoom key pressed inside it) goes to the extension as a new object, for
 // action "in", "out" or "reset" only.
-function frameScript(origin, state, factor) {
+function frameScript(origin, state, factor, windowLevel) {
   return `(function () {
   const vscode = acquireVsCodeApi();
   const ORIGIN = ${scriptLiteral(origin)};
@@ -102,13 +112,58 @@ function frameScript(origin, state, factor) {
   const IDS = ${scriptLiteral(THEME_COLOR_IDS)};
   const JOB_ID = ${JOB_ID};
   const EXTENSION_STATES = ${scriptLiteral(EXTENSION_STATES)};
+  const HINT = ${scriptLiteral(windowLevel)};
   const frame = document.getElementById("board");
-  function applyZoom(f) {
+  let level = 1;  // the Factory factor
+  let z = HINT;  // the window's zoom level
+  const near = (a, b) => Math.abs(a / b - 1) <= 0.005;
+  const inLevels = (v) => v >= -8 && v <= 8;
+  function reading() {
+    const d = window.devicePixelRatio;
+    return typeof d === "number" && Number.isFinite(d) && d > 0 ? d : null;
+  }
+  function plausibleScale(s) {
+    const q = Math.round(s * 4) / 4;
+    return q >= 1 && q <= 4 && near(s, q);
+  }
+  function measure(d) {
+    const candidates = [];
+    for (let n = -16; n <= 16; n++) if (inLevels(HINT + n)) candidates.push(HINT + n);
+    candidates.sort((a, b) => Math.abs(a - HINT) - Math.abs(b - HINT) || Math.abs(a) - Math.abs(b));
+    return candidates.find((c) => plausibleScale(d / 1.2 ** c)) ?? HINT;
+  }
+  function watch(d) {
+    if (typeof window.matchMedia !== "function") return;
+    const query = window.matchMedia("(resolution: " + d + "dppx)");
+    if (!query || typeof query.addEventListener !== "function") return;
+    query.addEventListener("change", function changed() {
+      query.removeEventListener("change", changed);
+      const next = reading();
+      if (next === null) return watch(d);
+      // a window zoom, unless the new reading at the same level is a display scale too; anything else is a display's
+      const n = Math.round(Math.log(next / d) / Math.log(1.2));
+      if (n !== 0 && near(next / d, 1.2 ** n) && inLevels(z + n) && !plausibleScale(next / 1.2 ** z)) {
+        z += n;
+        render();
+      }
+      watch(next);
+    });
+  }
+  function render() {
+    const f = level / 1.2 ** z;
+    if (!Number.isFinite(f) || f < 0.05 || f > 20) return;
     frame.style.width = frame.style.height = (100 / f) + "%";
     frame.style.transform = "scale(" + f + ")";
     frame.style.transformOrigin = "0 0";
   }
-  applyZoom(${scriptLiteral(factor)});${state ? `
+  function applyZoom(f) {
+    level = f;
+    render();
+  }
+  const first = reading();
+  if (first !== null) z = measure(first);
+  applyZoom(${scriptLiteral(factor)});
+  if (first !== null) watch(first);${state ? `
   vscode.setState(${scriptLiteral(state)});` : ""}
   let jobTab = null;
   let extState = null;
@@ -236,26 +291,27 @@ function frameScript(origin, state, factor) {
 })();`;
 }
 
-function frameHtml(src, origin, nonce, title, state, factor) {
+function frameHtml(src, origin, nonce, title, state, factor, windowLevel) {
   return `${head(csp(origin, nonce), nonce, BOARD_STYLE)}
 <body>
 <iframe id="board" title="${escapeHtml(title)}" src="${escapeHtml(src)}"></iframe>
-<script nonce="${escapeHtml(nonce)}">${frameScript(origin, state, factor)}</script>
+<script nonce="${escapeHtml(nonce)}">${frameScript(origin, state, factor, windowLevel)}</script>
 </body>
 </html>
 `;
 }
 
-// The board: one full-size frame pointed straight at the server, zoomed by `factor` (see frameScript).
-function boardHtml(src, origin, nonce, factor = 1) {
-  return frameHtml(src, origin, nonce, "Factory board", null, factor);
+// The board: one full-size frame pointed straight at the server, zoomed by `factor` whatever the window's zoom
+// (see frameScript; `windowLevel` is the window.zoomLevel setting, where its measurement starts).
+function boardHtml(src, origin, nonce, factor = 1, windowLevel = 0) {
+  return frameHtml(src, origin, nonce, "Factory board", null, factor, windowLevel);
 }
 
 // The job tab beside the board: the same frame on one job's address. `target` is the checked
 // { repo, job, issue, title }, kept as the webview's state so that VS Code can restore the tab after a reload.
-function jobHtml(src, origin, nonce, target, factor = 1) {
+function jobHtml(src, origin, nonce, target, factor = 1, windowLevel = 0) {
   const { repo, job, issue, title } = target;
-  return frameHtml(src, origin, nonce, "Factory job", { repo, job, issue, title }, factor);
+  return frameHtml(src, origin, nonce, "Factory job", { repo, job, issue, title }, factor, windowLevel);
 }
 
 const SCREEN_STYLE = `

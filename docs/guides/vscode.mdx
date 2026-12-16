@@ -94,11 +94,26 @@ whether you clicked inside the page or on the tab's title. So do the commands **
 Out** and **Factory: Reset Zoom**. The status bar shows the new level for a few seconds. With a text editor, the
 terminal, a side bar or the panel focused, the same keys zoom the window as usual.
 
-The page lays itself out for the zoomed size: at 80%, the board has room for more columns. The level
-applies on top of the window's zoom: when you zoom the window, whether with the `window.zoomLevel` setting or with
-the zoom keys while an editor has focus (a per-window zoom, `window.zoomPerWindow`), the Factory tabs grow or shrink
-with it. The board in a browser has no zoom control of its own: use the
-browser's.
+The page lays itself out for the zoomed size: at 80%, the board has room for more columns. The level is
+independent of the window's zoom: when you zoom the window, whether with the `window.zoomLevel` setting, **View: Zoom
+In/Out/Reset** or the zoom keys while an editor has focus (a per-window zoom, `window.zoomPerWindow`), the Factory
+tabs keep their size, and at 100% they look as they do with the window unzoomed. Moving the window to another
+display leaves their size as it is too. The board in a browser has no zoom control of its own: use the browser's.
+
+No API gives the window's zoom, so the tab measures it from the display's pixel ratio (the display's scale times the
+window's zoom, 1.2 per step), and takes a change by whole zoom steps as a window zoom and any other change as a move
+to another display. A few cases can't be told apart. These are taken as a move to another display, so the tab keeps
+its size and a zoom among them isn't offset:
+
+- moving the window between displays whose scales differ by a zoom step (a factor of 1.2, 1.44, …), for example
+  125% and 150%, or 250% and 300%: it looks like a zoom, so zooming the window the same way (one step in on a 125%
+  display, which reads as a 150% display) isn't offset;
+- changing `window.zoomLevel` by a fraction of a step while a Factory tab is open (a tab opened afterwards is
+  offset);
+- opening a tab while the window's own zoom differs from `window.zoomLevel` in a way that also reads as a display's
+  scale, for example zoomed in one step on a 125% display.
+
+The Factory zoom keys correct the size in any of these cases.
 
 ## Starting the server
 
