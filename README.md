@@ -62,15 +62,11 @@ There is one server per machine. `factory init` puts the repository on its
 list, and every repository on the list shows up in the same page, which you
 can install as a desktop app. It notifies you when a job needs you.
 
-On a Mac, `factory serve` also adds an icon to the menu bar that shows whether the server is up, how many jobs are
-running and whether one needs you; its **Quit Factory** stops the server and the icon. It also checks GitHub for a newer commit of the factory, at start and when it
+On a Mac, where it comes with every install, `factory serve` also adds an icon to the menu bar that shows whether
+the server is up, how many jobs are running and whether one needs you; its **Quit Factory** stops the server and the icon. It also checks GitHub for a newer commit of the factory, at start and when it
 connects to a server, and its menu shows **Update to `<hash>`…** when there is one, or **Check for updates…**.
-On a `uv tool` install like the one below, or a checkout of `main`, it installs the update after you confirm and
-restarts a running server in the background, and restarts itself. It needs the `menubar` extra:
-
-```bash
-uv tool install --reinstall 'software-factory[menubar] @ git+https://github.com/stefanwebb/software-factory'
-```
+On a `uv tool` install like the one above, or a checkout of `main`, it installs the update after you confirm and
+restarts a running server in the background, and restarts itself.
 
 `factory init` guesses your checks from `pyproject.toml`, `package.json`,
 `Cargo.toml`, `go.mod` or a `Makefile` and writes them into a starter GitHub
