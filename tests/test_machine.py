@@ -988,7 +988,7 @@ def test_a_menubar_icon_that_fails_to_start_is_a_warning(spawned, tmp_path, monk
                         f"{machine.menubar_log_path()}:")
     assert "  no status bar here" in lines
     assert lines[-1] == ("factory: warning: the server is running, but the menu bar icon didn't start; "
-                         "try `factory menubar`")
+                         "run `factory serve` again to retry")
     assert len(icon_starts(tmp_path)) == 1 and icon_lock_free()
 
 

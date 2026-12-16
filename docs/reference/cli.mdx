@@ -53,7 +53,7 @@ factory serve [--repo PATH] [--host HOST] [--port N] [--open] [--tailnet] [--wat
 ```
 
 By default it starts the server as a detached process, returns once the server answers, and then starts the
-[menu bar icon](#factory-menubar) on a Mac: to you, the icon is the factory, and its **Quit Factory** stops both.
+[menu bar icon](#the-menu-bar-icon) on a Mac: to you, the icon is the factory, and its **Quit Factory** stops both.
 `--foreground` runs the server in the terminal instead, until Ctrl+C.
 
 - Run inside a repository that has a `factory/` folder (or with `--repo`), it
@@ -83,7 +83,7 @@ By default it starts the server as a detached process, returns once the server a
   or, on a Mac whose install is missing PyObjC, `No menu bar icon: PyObjC is missing, so this install is broken;
   reinstall the factory with: …`.
 - If the icon doesn't start, it prints why with the end of `menubar.log`, then
-  ``warning: the server is running, but the menu bar icon didn't start; try `factory menubar` ``. The exit status
+  ``warning: the server is running, but the menu bar icon didn't start; run `factory serve` again to retry``. The exit status
   stays 0.
 
 It refuses a watch interval that isn't `0` or a whole number of at least 30 seconds.
@@ -141,52 +141,11 @@ It refuses a watch interval that isn't `0` or a whole number of at least 30 seco
   Don't start the menu bar icon, and say nothing about it.
 </ParamField>
 
-## factory stop
+### The menu bar icon
 
-Stop this machine's factory server, whichever terminal or command started it.
-
-```bash
-factory stop [--yes]
-```
-
-It asks the server holding the machine's lock to shut down, as Ctrl+C does, prints
-`Stopping the factory server (pid <pid>)…`, and waits until the server has ended and the lock is free: then it prints
-`The factory server has stopped.` Then it ends the [menu bar icon](#factory-menubar), if one is running, and prints
-`The menu bar icon has quit.`
-
-- When no server is running it prints `No factory server is running on this machine.` and exits with status 0. It
-  never signals a process just because a leftover `server.lock` names it.
-- When jobs are running, it says how many (`<n> job(s) are running; stopping the server cancels their steps, and you
-  can resume them later.`) and asks `Stop the factory server? [y/N]`. If it can't tell whether jobs are running, it
-  says so and asks too. Without a terminal to ask in, it prints
-  ``not stopped; run `factory stop --yes` to stop it anyway`` and exits with status 1.
-- A server from an older version, which doesn't take the lock, answering on the configured port can't be stopped
-  this way: `stop` says so (`… doesn't hold the machine's lock (an older version)`) and exits with status 1.
-- A server that is still starting gets `is still starting; try again in a moment`.
-- If the server hasn't ended after 30 seconds (it gives its running steps up to 15 seconds), `stop` prints
-  `the factory server (pid <pid>) hasn't stopped after 30 seconds` and exits with status 1. It never kills the server.
-- The icon is left alone whenever no server was stopped. It is asked to quit (`SIGTERM`) only when it holds
-  `menubar.lock`, never because a leftover `menubar.lock` names a process. An icon that hasn't quit within 5 seconds
-  gets `warning: the menu bar icon (pid <pid>) hasn't quit; choose Quit Factory in its menu`, and one still starting
-  gets `warning: couldn't end the menu bar icon (it is still starting); choose Quit Factory in its menu`. Neither
-  changes the exit status.
-- The icon's own stops (**Quit Factory**, and the restart after an update) pass a hidden `--keep-menubar` flag, so
-  they never end the icon.
-- **Shut down server…** in the web page's [Settings](/guides/web-ui#settings) (`POST /api/shutdown`) stops the
-  server the same way, and the server ends the icon itself on its way out, before it frees `server.lock`.
-
-<ParamField path="--yes, -y" type="flag">
-  Don't ask when jobs are running; stop anyway.
-</ParamField>
-
-## factory menubar
-
-Put an icon in the macOS menu bar that shows how this machine's factory is doing. [`factory serve`](#factory-serve)
-starts it already; this command starts only the icon.
-
-```bash
-factory menubar
-```
+The icon `factory serve` starts runs as its own detached process, writing to `menubar.log` in the machine's folder,
+and keeps running after the terminal closes. There is one per machine: `factory serve` leaves a running one alone and
+prints `The factory's menu bar icon is already running.`
 
 It needs macOS. PyObjC is installed with the factory on a Mac; if it's missing, reinstall:
 
@@ -195,13 +154,8 @@ uv tool install --reinstall git+https://github.com/stefanwebb/software-factory
 uv sync   # in a checkout of this repository
 ```
 
-The icon runs as its own detached process, writing to `menubar.log` in the machine's folder, and keeps running
-after the terminal closes; `factory menubar` returns once it is in the menu bar
-(`The factory's menu bar icon is running. Quit Factory in its menu stops it and the server.`). There is one per
-machine: a second
-`factory menubar` prints `The factory's menu bar icon is already running.` and exits with status 0. On another
-system, or without the extra, it says so and exits with status 1. If the icon doesn't come up within 15 seconds it
-prints `the menu bar icon didn't start (<reason>)` with the last lines of `menubar.log` and exits with status 1.
+If the icon isn't up within 15 seconds, `serve` prints `the menu bar icon didn't start (<reason>)` with the last
+lines of `menubar.log`, then the warning above.
 
 The icon only talks to the server's HTTP API, found through `server.lock`, so it works with a server started any
 way, and says `off` (dimmed) while there is none. With a server it shows the factory's mark (a factory between curly braces), the number
@@ -265,6 +219,44 @@ When the server reports a different commit in `/api/ping` (`commit`), the panel 
 
 The icon never sends notifications and doesn't count as an open page, so the server's own
 [notifications](/guides/web-ui#notifications) are unchanged.
+
+## factory stop
+
+Stop this machine's factory server, whichever terminal or command started it.
+
+```bash
+factory stop [--yes]
+```
+
+It asks the server holding the machine's lock to shut down, as Ctrl+C does, prints
+`Stopping the factory server (pid <pid>)…`, and waits until the server has ended and the lock is free: then it prints
+`The factory server has stopped.` Then it ends the [menu bar icon](#the-menu-bar-icon), if one is running, and prints
+`The menu bar icon has quit.`
+
+- When no server is running it prints `No factory server is running on this machine.` and exits with status 0. It
+  never signals a process just because a leftover `server.lock` names it.
+- When jobs are running, it says how many (`<n> job(s) are running; stopping the server cancels their steps, and you
+  can resume them later.`) and asks `Stop the factory server? [y/N]`. If it can't tell whether jobs are running, it
+  says so and asks too. Without a terminal to ask in, it prints
+  ``not stopped; run `factory stop --yes` to stop it anyway`` and exits with status 1.
+- A server from an older version, which doesn't take the lock, answering on the configured port can't be stopped
+  this way: `stop` says so (`… doesn't hold the machine's lock (an older version)`) and exits with status 1.
+- A server that is still starting gets `is still starting; try again in a moment`.
+- If the server hasn't ended after 30 seconds (it gives its running steps up to 15 seconds), `stop` prints
+  `the factory server (pid <pid>) hasn't stopped after 30 seconds` and exits with status 1. It never kills the server.
+- The icon is left alone whenever no server was stopped. It is asked to quit (`SIGTERM`) only when it holds
+  `menubar.lock`, never because a leftover `menubar.lock` names a process. An icon that hasn't quit within 5 seconds
+  gets `warning: the menu bar icon (pid <pid>) hasn't quit; choose Quit Factory in its menu`, and one still starting
+  gets `warning: couldn't end the menu bar icon (it is still starting); choose Quit Factory in its menu`. Neither
+  changes the exit status.
+- The icon's own stops (**Quit Factory**, and the restart after an update) pass a hidden `--keep-menubar` flag, so
+  they never end the icon.
+- **Shut down server…** in the web page's [Settings](/guides/web-ui#settings) (`POST /api/shutdown`) stops the
+  server the same way, and the server ends the icon itself on its way out, before it frees `server.lock`.
+
+<ParamField path="--yes, -y" type="flag">
+  Don't ask when jobs are running; stop anyway.
+</ParamField>
 
 ## factory add
 

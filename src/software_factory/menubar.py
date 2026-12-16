@@ -1,4 +1,4 @@
-"""`factory menubar`: an icon in the macOS menu bar that shows how this machine's factory is doing.
+"""The macOS menu bar icon that `factory serve` starts: it shows how this machine's factory is doing.
 
 The icon is a separate process and only a client of the server: it finds the server through server.lock,
 checks it with /api/ping and follows /api/events (without `notify=1`, so it never counts as a page and never
@@ -38,7 +38,7 @@ PING_TIMEOUT = 3.0
 STREAM_TIMEOUT = 15.0  # the server sends a keep-alive every 5 s, so this long a silence means it's gone
 POST_TIMEOUT = 30.0
 RETRY = 2.0  # seconds between looks for a server while there is none
-READY_WAIT = 15.0  # how long `factory menubar` waits for its icon to be up
+READY_WAIT = 15.0  # how long `factory serve` waits for its icon to be up
 READY_POLL = 0.25
 KILL_WAIT = 5.0
 LOG_TAIL = 20
@@ -584,7 +584,7 @@ def restart(installed: selfupdate.Installed, connected: bool, info: dict | None,
     return selfupdate.Outcome(installed, connected, start_error=start_server(run, selfupdate.restart_flags(info)))
 
 
-# ---- the command ---------------------------------------------------------------------
+# ---- starting the icon ---------------------------------------------------------------
 
 def has_pyobjc() -> bool:
     return importlib.util.find_spec("AppKit") is not None
@@ -600,17 +600,6 @@ def unavailable() -> str | None:
         return ("No menu bar icon: PyObjC is missing, so this install is broken; reinstall the factory with: "
                 f"{INSTALL} (in a checkout: uv sync)")
     return None
-
-
-def command() -> int:
-    if sys.platform != "darwin" and not os.environ.get("FACTORY_MENUBAR"):
-        print("factory: factory menubar is for macOS only", file=sys.stderr)
-        return 1
-    if unavailable() is not None:
-        print(f"factory: factory menubar needs PyObjC, which this install is missing. Reinstall the factory with:\n"
-              f"  {INSTALL}\n(in a checkout: uv sync)", file=sys.stderr)
-        return 1
-    return launch()
 
 
 def launch() -> int:
@@ -706,8 +695,8 @@ def relaunch(fd: int, notice: updates.Dialog) -> str | None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """The detached child `factory menubar` starts: it holds the lock on `--lock-fd` for as long as it runs. After an
-    update the icon before it passes the dialog to show once it is up (`--notice-title`, `--notice-text`)."""
+    """The detached child `factory serve` starts (and an icon hands over to after an update): it holds the lock on
+    `--lock-fd` for as long as it runs. After an update the icon before it passes the dialog to show once it is up (`--notice-title`, `--notice-text`)."""
     parser = argparse.ArgumentParser(prog="software_factory.menubar")
     parser.add_argument("--lock-fd", type=int, required=True)
     parser.add_argument("--notice-title")
