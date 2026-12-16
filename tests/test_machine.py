@@ -1581,8 +1581,8 @@ def test_the_app_icons_are_drawn_large_and_match_the_script(tmp_path):
         xs, ys = [i for i, _ in drawn], [j for _, j in drawn]
         x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
         across = (x1 - x0 + 1) / width
-        if name == "icon-maskable-512.png":
-            assert 0.70 <= across <= 0.72, (name, across)
+        if name == "icon-maskable-512.png":  # a little smaller, so that the braces' bends stay in the safe circle
+            assert 0.76 <= across <= 0.79, (name, across)
             farthest = max(((i + 0.5 - width / 2) ** 2 + (j + 0.5 - width / 2) ** 2) ** 0.5 for i, j in drawn)
             assert farthest / width <= 0.40, (name, farthest / width)
         else:

@@ -3,7 +3,7 @@
 // other request goes straight to the server.
 "use strict";
 
-const CACHE = "factory-offline-v2";  // change the name when offline.html changes, so it is fetched again
+const CACHE = "factory-offline-v3";  // change the name when offline.html changes, so it is fetched again
 const OFFLINE = "/static/offline.html";
 
 self.addEventListener("install", (event) => {
