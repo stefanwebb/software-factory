@@ -197,10 +197,11 @@ const ext = require(EXTENSION);
 const reviewLib = require(require("path").join(require("path").dirname(EXTENSION), "lib", "review.js"));
 const context = { subscriptions: [], globalState, extensionUri: Uri.file(require("path").dirname(EXTENSION)) };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// Waits for check() by steps of 20 ms, up to `ms` of them in all: counted rather than read from the clock, so a pause of
+// the whole machine (which moves the clock on but runs no timers) doesn't use up the wait.
 async function until(check, ms = 15000) {
-  const end = Date.now() + ms;
-  while (!check()) {
-    if (Date.now() > end) throw new Error("timed out waiting for " + check);
+  for (let waited = 0; !check(); waited += 20) {
+    if (waited > ms) throw new Error("timed out waiting for " + check);
     await sleep(20);
   }
 }
@@ -1296,6 +1297,8 @@ def test_page_hears_the_state_again_after_an_ignored_update(machine_home, tmp_pa
     served, blank = tmp_path / "served", tmp_path / "blank"  # the build the ping names; made once it named none
     served.write_text(SERVED)
 
+    # the server's /api/ping: names the build in `served` (none when it is empty), and creates `blank` once it has
+    # answered with none, for the extension's script below to wait for
     def ping():
         build = served.read_text() or None
         if build is None:
