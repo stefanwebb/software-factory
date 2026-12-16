@@ -140,9 +140,10 @@ function activate(context) {
   const extensionState = () => update.pageState(own, found && found.running ? found.extension : null, run);
 
   // Tells the board's page the extension's state, unless there is none or it was the last one sent (`force`: a new
-  // page, which hasn't heard it).
+  // page, which hasn't heard it, or one that may show another state). With none, the next one is always sent.
   function tellExtensionState(force) {
     const state = extensionState();
+    if (!state) lastSent = null;
     if (!board || !state) return;
     const message = { type: "extension", ...state };
     const json = JSON.stringify(message);
@@ -589,7 +590,12 @@ function activate(context) {
     // Settings' Update extension: only while there is a build to install; that build isn't offered again
     if (message.type === "updateExtension") {
       const state = extensionState();
-      if (!state || !["available", "failed"].includes(state.state)) return;
+      if (!state || !["available", "failed"].includes(state.state)) {
+        // the page shows "updating" since the click: it hears the real state again, unless that is "updating" too
+        // (with none, the next one is sent whatever it is)
+        if (state && state.state !== "updating") tellExtensionState(true);
+        return;
+      }
       offered = found.extension;
       runExtensionUpdate("settings");
       return;

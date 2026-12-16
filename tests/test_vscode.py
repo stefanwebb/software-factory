@@ -265,15 +265,16 @@ def http_server(status: int, body: str, content_type: str = "application/json"):
 
 
 @contextlib.contextmanager
-def routed_server(routes: dict[str, tuple[int, str]]):
-    """A small HTTP server that answers GET <path> with routes[path]'s (status, JSON body), and 404 for any other
-    path; yields its base URL and the list of paths it was asked for."""
+def routed_server(routes: dict):
+    """A small HTTP server that answers GET <path> with routes[path]'s (status, JSON body), or with what calling it
+    returns, and 404 for any other path; yields its base URL and the list of paths it was asked for."""
     requested: list[str] = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             requested.append(self.path)
-            status, body = routes.get(self.path, (404, '{"detail": "Not Found"}'))
+            route = routes.get(self.path, (404, '{"detail": "Not Found"}'))
+            status, body = route() if callable(route) else route
             data = body.encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -1242,10 +1243,10 @@ def test_settings_update_failure_shows_last_line(machine_home, tmp_path, script,
 
 
 def test_notification_and_settings_share_one_run(machine_home, tmp_path):
-    factory, runs = counting_factory(tmp_path, "sleep 4\necho installed\n")
+    factory, runs = counting_factory(tmp_path, "sleep 6\necho installed\n")
     with routed_server({"/api/ping": (200, ping_with(SERVED))}) as (url, _):
         write_lock(machine_home, url)
-        # the notification's Update comes a second after it shows, while the Settings run is going
+        # the notification's Update comes two seconds after it shows, while the Settings run is going
         out = in_vscode(OPEN_SETTINGS_BOARD + """
             await until(() => states().length);
             board.send({ type: "updateExtension" });
@@ -1253,7 +1254,7 @@ def test_notification_and_settings_share_one_run(machine_home, tmp_path):
             await sleep(300);
             done({ states: states(), infoItems: rec.infoItems, warnings: rec.warnings, executed: rec.executed });
         """, config={"settings": {"softwareFactory.path": str(factory)}, "chooseInfo": ["Update", "Reload Window"],
-                     "infoDelay": 1000}, ext=extension_copy(tmp_path))
+                     "infoDelay": 2000}, ext=extension_copy(tmp_path))
     assert run_count(runs) == ["vscode"]
     assert out == {"states": [AVAILABLE, UPDATING, UPDATED_STATE], "infoItems": [{"message": OFFER, "items": ["Update"]}],
                    "warnings": [], "executed": []}
@@ -1282,7 +1283,38 @@ def test_update_extension_ignored_when_current(machine_home, tmp_path):
             await sleep(500);
             done(states());
         """, config={"settings": {"softwareFactory.path": str(factory)}}, ext=extension_copy(tmp_path))
-    assert out == [{"type": "extension", "state": "current"}] and run_count(runs) == []
+    # sent again: the page, which shows "updating" since the click, hears the real state
+    assert out == [{"type": "extension", "state": "current"}] * 2 and run_count(runs) == []
+
+
+def test_page_hears_the_state_again_after_an_ignored_update(machine_home, tmp_path):
+    factory, runs = counting_factory(tmp_path, "echo installed\n")
+    served, blank = tmp_path / "served", tmp_path / "blank"  # the build the ping names; made once it named none
+    served.write_text(SERVED)
+
+    def ping():
+        build = served.read_text() or None
+        if build is None:
+            blank.touch()
+        return 200, ping_with(build)
+
+    with routed_server({"/api/ping": ping}) as (url, _):
+        write_lock(machine_home, url)
+        out = in_vscode(OPEN_SETTINGS_BOARD + f"""
+            await until(() => states().length);
+            const html = board.htmls.length;
+            const served = {json.dumps(str(served))};
+            require("fs").writeFileSync(served, "");  // the server no longer says which build it has
+            await until(() => require("fs").existsSync({json.dumps(str(blank))}));
+            await sleep(500);  // the poll that got that answer has finished
+            board.send({{ type: "updateExtension" }});  // ignored, while the page shows "updating"
+            await sleep(300);
+            const ignored = states().length;
+            require("fs").writeFileSync(served, {json.dumps(SERVED)});  // the same build as before
+            await until(() => states().length === 2);
+            done({{ states: states(), ignored, newHtml: board.htmls.length !== html }});
+        """, config={"settings": {"softwareFactory.path": str(factory)}}, ext=extension_copy(tmp_path))
+    assert out == {"states": [AVAILABLE, AVAILABLE], "ignored": 1, "newHtml": False} and run_count(runs) == []
 
 
 # ---- reviewing a job's changes --------------------------------------------------------------------------------
