@@ -1,4 +1,4 @@
-"""The menu bar icon's AppKit side: the only module that imports PyObjC (the optional `menubar` extra).
+"""The menu bar icon's AppKit side: the only module that imports PyObjC (a macOS-only dependency).
 
 menubar.py decides what the icon and menu say; this module only draws them and runs what is chosen. AppKit
 objects are touched on the main thread only: the event stream, every request and every subprocess run on

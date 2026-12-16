@@ -8,10 +8,13 @@ requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",
     "uvicorn>=0.30",
+    "pyobjc-framework-Cocoa>=10; sys_platform == 'darwin'",
 ]
 
 [project.optional-dependencies]
-menubar = ["pyobjc-framework-Cocoa>=10; sys_platform == 'darwin'"]
+# Empty: PyObjC is a dependency on macOS. The extra exists only so that older install and update commands naming
+# `[menubar]` or `--extra menubar` keep working, including an existing checkout's self-update, which runs its old code.
+menubar = []
 
 [project.scripts]
 factory = "software_factory.cli:main"

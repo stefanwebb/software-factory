@@ -3,7 +3,7 @@ anywhere).
 
 Two kinds of install can be updated: a `uv tool` install from the factory's GitHub repository with no pinned
 revision (`uv tool upgrade software-factory`), and a checkout of `main` that runs from its own `.venv`
-(`gitops.update_checkout`, fast-forward only, then `uv sync --extra menubar`). Anything else is "other", and the
+(`gitops.update_checkout`, fast-forward only, then `uv sync`). Anything else is "other", and the
 menu only says how to update it by hand. The restart of the server lives in menubar.py, with Start and Stop.
 """
 
@@ -162,10 +162,10 @@ def install(kind: Kind, checkout: Path | None, latest: str | None,
             print(f"menubar: updating {checkout}: {update.outcome}", file=sys.stderr, flush=True)
             if update.outcome not in ("updated", "current"):
                 return Installed(False, reason=_checkout_reason(update), output=update.detail)
-            ok, reason, output = _uv(run, ["sync", "--extra", "menubar"], checkout)
+            ok, reason, output = _uv(run, ["sync"], checkout)
             if not ok:
                 return Installed(False, reason=(f"The checkout's files were moved to {update.new[:7]}, but "
-                                                f"`uv sync --extra menubar` failed: {reason}"), output=output)
+                                                f"`uv sync` failed: {reason}"), output=output)
             return Installed(True, update.new, output=output)
         return Installed(False, reason="This install can't be updated from the menu.")
     except Exception as e:

@@ -964,9 +964,9 @@ def test_serve_menubar_foreground_and_background_together_is_a_usage_error(spawn
 
 @pytest.mark.parametrize("platform, pyobjc, line", [
     ("linux", True, "No menu bar icon: it's for macOS only."),
-    ("darwin", False, "No menu bar icon: it needs the menubar extra; install it with: "
-                      "uv tool install --reinstall 'software-factory[menubar] @ "
-                      "git+https://github.com/stefanwebb/software-factory' (in a checkout: uv sync --extra menubar)")])
+    ("darwin", False, "No menu bar icon: PyObjC is missing, so this install is broken; reinstall the factory with: "
+                      "uv tool install --reinstall git+https://github.com/stefanwebb/software-factory "
+                      "(in a checkout: uv sync)")])
 def test_serve_without_a_menubar_icon_says_why(spawned, tmp_path, monkeypatch, capsys, platform, pyobjc, line):
     from software_factory import menubar
     monkeypatch.delenv("FACTORY_MENUBAR")

@@ -6,12 +6,14 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
 import sys
 import threading
 import time
+import tomllib
 from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -731,6 +733,8 @@ def test_the_kinds_of_install(tmp_path):
     vcs = DIRECT["vcs_info"]
     uv_tool = dict(receipt_text=receipt(), checkout=False, venv=tmp_path / "tools" / "software-factory")
     assert kind_of(tmp_path, **uv_tool) == "uv-tool"
+    without_extras = REQUIREMENT.replace(' extras = ["menubar"],', '') + " }"
+    assert kind_of(tmp_path, **uv_tool | {"receipt_text": receipt(without_extras)}) == "uv-tool"
     assert kind_of(tmp_path, **(uv_tool | {"direct": DIRECT | {"url": "git+https://github.com/stefanwebb/"
                                                                         "software-factory.git"}})) == "other"
     for direct in (DIRECT | {"vcs_info": vcs | {"requested_revision": "v1"}},  # pinned
@@ -1025,12 +1029,12 @@ def test_a_checkout_fast_forwards_main_and_syncs(machine_home, fake_uv, tmp_path
     outcome = updatable("checkout", LOCK, True, checkout=checkout).update(recording(calls))
     assert outcome.installed.ok and outcome.installed.commit == new
     assert sh(checkout, "git", "rev-parse", "HEAD").strip() == new and (checkout / "feature.py").exists()
-    assert fake_uv() == [{"argv": ["sync", "--extra", "menubar"], "cwd": str(checkout.resolve())}]
+    assert fake_uv() == [{"argv": ["sync"], "cwd": str(checkout.resolve())}]
     assert factory_calls(calls)[0] == ["stop", "--yes", "--keep-menubar"]
     # Already current: only the sync.
     outcome = updatable("checkout", None, False, checkout=checkout).update(recording(calls))
     assert outcome.installed.ok and outcome.installed.commit == new
-    assert [c["argv"] for c in fake_uv()] == [["sync", "--extra", "menubar"]] * 2
+    assert [c["argv"] for c in fake_uv()] == [["sync"]] * 2
 
 
 def test_a_checkout_that_cant_fast_forward_changes_nothing(machine_home, fake_uv, tmp_path):
@@ -1071,7 +1075,8 @@ def test_restart_flags():
 # ---- the command ---------------------------------------------------------------------------
 
 def test_importing_never_loads_pyobjc():
-    code = ("import software_factory.cli, software_factory.menubar, software_factory.updates, sys; "
+    code = ("import software_factory.cli, software_factory.menubar, software_factory.updates, "
+            "software_factory.selfupdate, sys; "
             "assert not {'objc','AppKit','Foundation','PyObjCTools'} & set(sys.modules)")
     subprocess.run([sys.executable, "-c", code], check=True)
 
@@ -1083,15 +1088,38 @@ def test_menubar_is_for_macos_only(monkeypatch, capsys):
     assert capsys.readouterr().err == "factory: factory menubar is for macOS only\n"
 
 
-def test_menubar_needs_its_extra(monkeypatch, capsys):
+def test_menubar_without_pyobjc_says_reinstall(monkeypatch, capsys):
     monkeypatch.delenv("FACTORY_MENUBAR")
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(menubar, "has_pyobjc", lambda: False)
     assert cli.main(["menubar"]) == 1
     assert capsys.readouterr().err == (
-        "factory: factory menubar needs the menubar extra. Install it with:\n"
-        "  uv tool install --reinstall 'software-factory[menubar] @ git+https://github.com/stefanwebb/software-factory'\n"
-        "(in a checkout: uv sync --extra menubar)\n")
+        "factory: factory menubar needs PyObjC, which this install is missing. Reinstall the factory with:\n"
+        "  uv tool install --reinstall git+https://github.com/stefanwebb/software-factory\n"
+        "(in a checkout: uv sync)\n")
+
+
+def test_install_hints_never_mention_the_menubar_extra(machine_home, fake_uv, tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("FACTORY_MENUBAR")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(menubar, "has_pyobjc", lambda: False)
+    assert menubar.command() == 1
+    checkout, other = scratch_checkout(tmp_path)
+    push_commit(other, "feature.py")
+    monkeypatch.setenv("FAKE_UV_FAIL", "error: no network")
+    outcome = updatable("checkout", LOCK, True, checkout=checkout).update(recording([]))
+    assert not outcome.installed.ok
+    texts = [menubar.unavailable(), capsys.readouterr().err, menubar.INSTALL, outcome.installed.reason,
+             selfupdate.__doc__]
+    for text in texts:
+        assert "[menubar]" not in text and "--extra" not in text, text
+        assert not re.search(r"menubar extra", text, re.IGNORECASE), text
+
+
+def test_pyobjc_is_a_macos_dependency():
+    project = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text())["project"]
+    assert "pyobjc-framework-Cocoa>=10; sys_platform == 'darwin'" in project["dependencies"]
+    assert project["optional-dependencies"]["menubar"] == []
 
 
 def test_one_menubar_per_machine(monkeypatch, capsys):
