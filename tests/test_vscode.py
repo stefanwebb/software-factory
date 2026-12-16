@@ -840,6 +840,63 @@ def vector_svg_paints(path: Path) -> set[str]:
     return paints
 
 
+def svg_painted_extent(path: Path) -> tuple[float, float, float, float]:
+    """(xmin, ymin, xmax, ymax) of what the SVG at `path` paints: each path's points, widened by half its stroke
+    width if stroked. Exact because only lines and axis-aligned quarter-circle arcs are allowed; anything else fails."""
+    root = ET.fromstring(path.read_text())
+    xs: list[float] = []
+    ys: list[float] = []
+    for el in root.iter():
+        assert el.tag.rsplit("}", 1)[-1] in ("svg", "path") and "transform" not in el.attrib
+        if el.tag.rsplit("}", 1)[-1] != "path":
+            continue
+        tokens = re.findall(r"[A-Za-z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?", el.get("d", ""))
+        x = y = sx = sy = 0.0
+        points: list[tuple[float, float]] = []
+        i = 0
+        while i < len(tokens):
+            cmd = tokens[i]
+            assert cmd in "MLHVZAmlhvza", f"unsupported path command {cmd!r}"
+            i += 1
+            args = []
+            while i < len(tokens) and not tokens[i].isalpha():
+                args.append(float(tokens[i]))
+                i += 1
+            rel = cmd.islower()
+            op = cmd.upper()
+            size = {"M": 2, "L": 2, "H": 1, "V": 1, "Z": 0, "A": 7}[op]
+            if size == 0:
+                assert not args
+                x, y = sx, sy
+                points.append((x, y))
+                continue
+            assert args and len(args) % size == 0, f"{cmd} with {len(args)} numbers"
+            for n in range(0, len(args), size):
+                a = args[n:n + size]
+                if op in ("M", "L"):
+                    x, y = (x + a[0], y + a[1]) if rel else (a[0], a[1])
+                    if op == "M" and n == 0:
+                        sx, sy = x, y
+                elif op == "H":
+                    x = x + a[0] if rel else a[0]
+                elif op == "V":
+                    y = y + a[0] if rel else a[0]
+                else:
+                    r, ry, rot, large, _sweep, ex, ey = a
+                    nx, ny = (x + ex, y + ey) if rel else (ex, ey)
+                    assert abs(r - ry) < 1e-9 and abs(rot) < 1e-9 and abs(large) < 1e-9
+                    assert abs(abs(nx - x) - r) < 1e-9 and abs(abs(ny - y) - r) < 1e-9, "arc is not a quarter circle"
+                    x, y = nx, ny
+                points.append((x, y))
+        half = 0.0
+        if el.get("stroke") not in (None, "none"):
+            assert el.get("stroke-width") is not None
+            half = float(el.get("stroke-width")) / 2
+        xs += [min(p[0] for p in points) - half, max(p[0] for p in points) + half]
+        ys += [min(p[1] for p in points) - half, max(p[1] for p in points) + half]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
 def test_activity_bar_icon_svg():
     path = EXT / "media" / "factory.svg"
     assert ET.fromstring(path.read_text()).get("viewBox") == "0 0 24 24"
@@ -861,6 +918,13 @@ def test_tab_icon_svgs(name, blue):
             same(a, b)
 
     same(ET.fromstring((EXT / "media" / "factory.svg").read_text()), ET.fromstring(path.read_text()))
+
+
+def test_activity_bar_icon_fills_the_box():
+    # Drawn straight in the 24-unit grid, the mark is as big as VS Code's own icons (the tab icons are the same tree)
+    xmin, ymin, xmax, ymax = svg_painted_extent(EXT / "media" / "factory.svg")
+    assert xmax - xmin >= 20 and ymax - ymin >= 20
+    assert 0 <= xmin and 0 <= ymin and xmax <= 24 and ymax <= 24
 
 
 # ---- updating the extension -----------------------------------------------------------------------------------
