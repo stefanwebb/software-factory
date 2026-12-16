@@ -1243,16 +1243,20 @@ def test_settings_update_failure_shows_last_line(machine_home, tmp_path, script,
 
 
 def test_notification_and_settings_share_one_run(machine_home, tmp_path):
-    factory, runs = counting_factory(tmp_path, "sleep 6\necho installed\n")
+    gate = tmp_path / "gate"  # the Settings run finishes once this exists
+    factory, runs = counting_factory(tmp_path, f"while [ ! -e {gate} ]; do sleep 0.1; done\necho installed\n")
     with routed_server({"/api/ping": (200, ping_with(SERVED))}) as (url, _):
         write_lock(machine_home, url)
         # the notification's Update comes two seconds after it shows, while the Settings run is going
-        out = in_vscode(OPEN_SETTINGS_BOARD + """
+        out = in_vscode(OPEN_SETTINGS_BOARD + f"""
             await until(() => states().length);
-            board.send({ type: "updateExtension" });
+            board.send({{ type: "updateExtension" }});
+            await until(() => require("fs").existsSync({json.dumps(str(runs))}));
+            await sleep(2500);  // the notification has answered Update
+            require("fs").writeFileSync({json.dumps(str(gate))}, "");
             await until(() => states().some((m) => m.state === "updated"));
             await sleep(300);
-            done({ states: states(), infoItems: rec.infoItems, warnings: rec.warnings, executed: rec.executed });
+            done({{ states: states(), infoItems: rec.infoItems, warnings: rec.warnings, executed: rec.executed }});
         """, config={"settings": {"softwareFactory.path": str(factory)}, "chooseInfo": ["Update", "Reload Window"],
                      "infoDelay": 2000}, ext=extension_copy(tmp_path))
     assert run_count(runs) == ["vscode"]
