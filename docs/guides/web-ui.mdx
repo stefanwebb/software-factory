@@ -217,9 +217,10 @@ A running job's page has **Pause** next to **Cancel** (except while it is
 **Don't pause** replaces Pause while the request is pending and withdraws it;
 **Resume at `<stage>`** continues a paused job. Pause, and Don't pause while a
 pause is pending, are also on a running job's card on the board (again except
-while it is `merging`). The button sits at the end of the card's top line, and
-when that line is too narrow it wraps onto a row of its own, the same way as a
-queued card's **Run** button. Cancel and Resume, including
+while it is `merging`). On the card, Pause is a small pause icon just left of
+the stage badge on the card's top line. While a pause is pending the icon shows
+as pressed (highlighted), and clicking it again is **Don't pause**; hovering it
+names the action. Cancel and Resume, including
 Resume at `<stage>`, are only on the job's page.
 
 A queue card whose issue [depends on another](/concepts/pipeline#dependencies-between-issues)

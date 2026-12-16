@@ -88,7 +88,8 @@ const NO_ICON = "No menu bar icon:";
 const MACOS_ONLY = "No menu bar icon: it's for macOS only.";
 const DIDNT_START = "the menu bar icon didn't start";
 
-// The warning to show for serve's output on this platform, or null when there is none (or not on a Mac).
+// The warning to show for serve's output on this platform, or null when there is none (or not on a Mac). A "didn't
+// start" line loses its prefix and its pointer to the log's end, and starts with a capital.
 function iconWarning(output, platform) {
   if (platform !== "darwin") return null;
   const lines = String(output || "").split("\n").map((line) => line.replace(/\r$/, ""))
@@ -98,8 +99,9 @@ function iconWarning(output, platform) {
   const failed = lines.filter((line) => line.startsWith("factory: ") && line.includes(DIDNT_START));
   const line = failed.find((l) => l.includes(`${DIDNT_START} (`)) || failed[0];
   if (!line) return null;
-  if (line.startsWith("factory: warning: ")) return line.slice("factory: warning: ".length);
-  return line.slice("factory: ".length);
+  const prefix = line.startsWith("factory: warning: ") ? "factory: warning: " : "factory: ";
+  const text = line.slice(prefix.length).replace(/; the end of .*:\s*$/, "");  // as menubar.py shortens it
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 module.exports = { findFactory, cleanEnv, startServer, iconWarning, isExecutableFile };

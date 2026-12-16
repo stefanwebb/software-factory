@@ -526,8 +526,10 @@ STARTED = ("The factory server is running in the background:\n  http://127.0.0.1
 @pytest.mark.parametrize("output, platform, expected", [
     (f"{STARTED}{NO_PYOBJC}\n", "darwin", NO_PYOBJC),
     (f"{STARTED}{NO_PYOBJC}\r\n", "darwin", NO_PYOBJC),
-    (STARTED + AWAIT_BLOCK, "darwin", AWAIT_LINE.removeprefix("factory: ")),
-    (f"{STARTED}{START_WARNING}\n", "darwin", START_WARNING.removeprefix("factory: warning: ")),
+    (STARTED + AWAIT_BLOCK, "darwin", "The menu bar icon didn't start (it exited with status 3)"),
+    (f"{STARTED}{AWAIT_LINE}\n", "darwin", "The menu bar icon didn't start (it exited with status 3)"),
+    (f"{STARTED}{START_WARNING}\n", "darwin",
+     "The server is running, but the menu bar icon didn't start; run `factory serve` again to retry"),
     (f"{STARTED}{MACOS_ONLY}\n", "darwin", None),
     (f"{STARTED}{NO_PYOBJC}\n", "linux", None),
     (STARTED + AWAIT_BLOCK, "linux", None),
