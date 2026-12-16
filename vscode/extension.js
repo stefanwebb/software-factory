@@ -132,7 +132,7 @@ function activate(context) {
   // ---- the Factory tabs' own zoom ----
 
   const zoomSetting = () => vscode.workspace.getConfiguration("softwareFactory").get("zoom");
-  const zoomFactor = () => zoom.factor(zoomSetting(), vscode.workspace.getConfiguration("window").get("zoomLevel"));
+  const zoomFactor = () => zoom.factor(zoomSetting());
 
   async function setZoom(value) {
     await vscode.workspace.getConfiguration("softwareFactory").update("zoom", value, vscode.ConfigurationTarget.Global);
@@ -145,7 +145,7 @@ function activate(context) {
 
   // A new zoom reaches the open tabs as a message: their HTML isn't replaced, so the page doesn't reload.
   context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
-    if (!e.affectsConfiguration("softwareFactory.zoom") && !e.affectsConfiguration("window.zoomLevel")) return;
+    if (!e.affectsConfiguration("softwareFactory.zoom")) return;
     const message = { type: "zoom", factor: zoomFactor() };
     for (const tab of [board, jobTab]) {
       if (tab) tab.panel.webview.postMessage(message);

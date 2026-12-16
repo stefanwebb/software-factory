@@ -86,10 +86,10 @@ whether you clicked inside the page or on the tab's title. So do the commands **
 Out** and **Factory: Reset Zoom**. The status bar shows the new level for a few seconds. With a text editor, the
 terminal, a side bar or the panel focused, the same keys zoom the window as usual.
 
-The page lays itself out for the zoomed size: at 80%, the board has room for more columns. The level is the tab's
-own size, compensated for the window's zoom in the `window.zoomLevel` setting: at 100%, a Factory tab looks as it
-does at the window's normal zoom, however far the window is zoomed. A per-window zoom (`window.zoomPerWindow`)
-isn't compensated, so the level applies on top of it. The board in a browser has no zoom control of its own: use the
+The page lays itself out for the zoomed size: at 80%, the board has room for more columns. The level
+applies on top of the window's zoom: when you zoom the window, whether with the `window.zoomLevel` setting or with
+the zoom keys while an editor has focus (a per-window zoom, `window.zoomPerWindow`), the Factory tabs grow or shrink
+with it. The board in a browser has no zoom control of its own: use the
 browser's.
 
 ## Starting the server
@@ -97,7 +97,7 @@ browser's.
 With no server running, the tab says so, lists the repositories on the machine's list, and offers two buttons:
 
 - **Start server** runs `factory serve --background`. The server keeps running after VS Code closes; stop it with
-  `factory stop`. On a Mac it also brings up the [menu bar icon](/reference/cli#factory-menubar); when the icon
+  `factory stop`. On a Mac it also brings up the [menu bar icon](/reference/cli#the-menu-bar-icon); when the icon
   can't start, VS Code shows a warning that says why, and the board still opens. If the server doesn't start, the
   tab shows what the command printed, with **Try again** and **Show log** (`server.log` in the machine folder).
 - **Start in a terminal** runs `factory serve --foreground` in an editor terminal named "Factory server". That

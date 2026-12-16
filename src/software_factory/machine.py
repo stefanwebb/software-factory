@@ -14,8 +14,8 @@ repository on a list kept in the machine's factory folder, ~/.software-factory/ 
     server.log    the output of a server started with `factory serve --background`; each background start
                   begins a new one (rotate_log)
     server.log.1  the previous background start's log
-    menubar.lock  held with an OS lock by the running `factory menubar` icon (lock_menubar), which writes its
-                  {"pid"} there once its icon is in the menu bar
+    menubar.lock  held with an OS lock by the running menu bar icon that `factory serve` starts (lock_menubar),
+                  which writes its {"pid"} there once its icon is in the menu bar
     menubar.log   the menu bar icon's output, begun anew on each start
     local-token   proof that a request to the server comes from a program run by this computer's user: `factory
                   queue-pr` sends it, and the server compares it (local_token). Sandboxed agents can't read it.

@@ -1,5 +1,5 @@
-"""`factory menubar`: the icon and menu worked out from the server's state, following its events, the actions,
-and the command's checks. Nothing here imports menubar_app (PyObjC) or opens a port."""
+"""The menu bar icon: the icon and menu worked out from the server's state, following its events, the actions,
+and starting the icon. Nothing here imports menubar_app (PyObjC) or opens a port."""
 
 from __future__ import annotations
 
@@ -1072,7 +1072,7 @@ def test_restart_flags():
     assert selfupdate.restart_flags({"host": 7, "port": "8765", "flags": None}) == []
 
 
-# ---- the command ---------------------------------------------------------------------------
+# ---- starting the icon -------------------------------------------------------------------
 
 def test_importing_never_loads_pyobjc():
     code = ("import software_factory.cli, software_factory.menubar, software_factory.updates, "
@@ -1081,35 +1081,28 @@ def test_importing_never_loads_pyobjc():
     subprocess.run([sys.executable, "-c", code], check=True)
 
 
-def test_menubar_is_for_macos_only(monkeypatch, capsys):
-    monkeypatch.delenv("FACTORY_MENUBAR")
-    monkeypatch.setattr(sys, "platform", "linux")
-    assert cli.main(["menubar"]) == 1
-    assert capsys.readouterr().err == "factory: factory menubar is for macOS only\n"
+def test_factory_menubar_is_not_a_command(capsys):
+    with pytest.raises(SystemExit) as exited:
+        cli.main(["menubar"])
+    assert exited.value.code == 2
+    assert "invalid choice: 'menubar'" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as exited:
+        cli.main(["--help"])
+    assert exited.value.code == 0
+    choices = re.search(r"\{([^}]*)\}", capsys.readouterr().out).group(1).split(",")
+    assert "serve" in choices and "menubar" not in choices
 
 
-def test_menubar_without_pyobjc_says_reinstall(monkeypatch, capsys):
-    monkeypatch.delenv("FACTORY_MENUBAR")
-    monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setattr(menubar, "has_pyobjc", lambda: False)
-    assert cli.main(["menubar"]) == 1
-    assert capsys.readouterr().err == (
-        "factory: factory menubar needs PyObjC, which this install is missing. Reinstall the factory with:\n"
-        "  uv tool install --reinstall git+https://github.com/stefanwebb/software-factory\n"
-        "(in a checkout: uv sync)\n")
-
-
-def test_install_hints_never_mention_the_menubar_extra(machine_home, fake_uv, tmp_path, monkeypatch, capsys):
+def test_install_hints_never_mention_the_menubar_extra(machine_home, fake_uv, tmp_path, monkeypatch):
     monkeypatch.delenv("FACTORY_MENUBAR")
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(menubar, "has_pyobjc", lambda: False)
-    assert menubar.command() == 1
     checkout, other = scratch_checkout(tmp_path)
     push_commit(other, "feature.py")
     monkeypatch.setenv("FAKE_UV_FAIL", "error: no network")
     outcome = updatable("checkout", LOCK, True, checkout=checkout).update(recording([]))
     assert not outcome.installed.ok
-    texts = [menubar.unavailable(), capsys.readouterr().err, menubar.INSTALL, outcome.installed.reason,
+    texts = [menubar.unavailable(), menubar.INSTALL, outcome.installed.reason,
              selfupdate.__doc__]
     for text in texts:
         assert "[menubar]" not in text and "--extra" not in text, text
@@ -1122,12 +1115,10 @@ def test_pyobjc_is_a_macos_dependency():
     assert project["optional-dependencies"]["menubar"] == []
 
 
-def test_one_menubar_per_machine(monkeypatch, capsys):
-    monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setattr(menubar, "has_pyobjc", lambda: True)
+def test_one_menubar_per_machine(capsys):
     fd = machine.lock_menubar()
     try:
-        assert cli.main(["menubar"]) == 0
+        assert menubar.launch() == 0
     finally:
         os.close(fd)
     assert capsys.readouterr().out == "The factory's menu bar icon is already running.\n"
@@ -1150,13 +1141,11 @@ sys.exit(3)
 
 
 def test_menubar_starts_a_detached_child_that_holds_the_lock(monkeypatch, capsys):
-    monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setattr(menubar, "has_pyobjc", lambda: True)
     assert menubar._child_argv(7) == [os.environ["FACTORY_MENUBAR"], "--lock-fd", "7"]  # the tests' stand-in
     monkeypatch.delenv("FACTORY_MENUBAR")
     assert menubar._child_argv(7) == [sys.executable, "-m", "software_factory.menubar", "--lock-fd", "7"]
     monkeypatch.setattr(menubar, "_child_argv", lambda fd, *extra: [sys.executable, "-c", READY, str(fd)])
-    assert cli.main(["menubar"]) == 0
+    assert menubar.launch() == 0
     assert capsys.readouterr().out == ("The factory's menu bar icon is running. Quit Factory in its menu stops it and "
                                        "the server.\n")
     pid = machine.read_menubar()["pid"]
@@ -1170,10 +1159,8 @@ def test_menubar_starts_a_detached_child_that_holds_the_lock(monkeypatch, capsys
 
 
 def test_menubar_says_why_its_child_didnt_start(monkeypatch, capsys):
-    monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setattr(menubar, "has_pyobjc", lambda: True)
     monkeypatch.setattr(menubar, "_child_argv", lambda fd, *extra: [sys.executable, "-c", FAILS])
-    assert cli.main(["menubar"]) == 1
+    assert menubar.launch() == 1
     assert capsys.readouterr().err == (f"factory: the menu bar icon didn't start (it exited with status 3); the end of "
                                        f"{machine.menubar_log_path()}:\n  no window server\n")
     fd = machine.lock_menubar()
