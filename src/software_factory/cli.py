@@ -1,5 +1,5 @@
-"""`factory` command line: init, serve (--foreground), stop, menubar, add, remove, repos, status, replay, doctor,
-vscode, token."""
+"""`factory` command line: init, serve (--foreground), stop, add, remove, repos, status, replay, doctor, vscode,
+token."""
 
 from __future__ import annotations
 
@@ -317,8 +317,8 @@ def _start_menubar() -> None:
         print(why)
         return
     if menubar.launch() != 0:
-        print("factory: warning: the server is running, but the menu bar icon didn't start; try `factory menubar`",
-              file=sys.stderr)
+        print("factory: warning: the server is running, but the menu bar icon didn't start; "
+              "run `factory serve` again to retry", file=sys.stderr)
 
 
 def _menubar_when_up(port: int, done: threading.Event) -> None:
@@ -651,11 +651,6 @@ def _serve(args: argparse.Namespace, host: str, port: int, url: str, remote: boo
             except Exception as e:  # noqa: BLE001
                 print(f"factory: warning: couldn't end the menu bar icon: {e}", file=sys.stderr)
     return 0
-
-
-def cmd_menubar(args: argparse.Namespace) -> int:
-    from . import menubar
-    return menubar.command()
 
 
 def cmd_add(args: argparse.Namespace) -> int:
@@ -1080,13 +1075,6 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--yes", "-y", action="store_true", help="don't ask when jobs are running")
     p.add_argument("--keep-menubar", action="store_true", help=argparse.SUPPRESS)  # the icon's own stops
     p.set_defaults(func=cmd_stop)
-
-    p = sub.add_parser("menubar", help="show the factory's state in the macOS menu bar",
-                       description="Puts an icon in the macOS menu bar that shows whether this machine's factory "
-                                   "server is up, how many jobs are running, and whether a job needs you or "
-                                   "something is broken. It runs detached until you "
-                                   "choose Quit Factory in its menu, which stops the server too. Needs macOS.")
-    p.set_defaults(func=cmd_menubar)
 
     p = sub.add_parser("add", help="put a repository on the list this machine's server serves")
     p.add_argument("path", nargs="?", help="a path inside the repository (default: the current one)")
