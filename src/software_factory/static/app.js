@@ -38,6 +38,7 @@ const S = {
   usageSort: { key: "cost_usd", dir: -1 },  // the Usage view's job table order
   beside: null,  // embedded: the { repo, job } open in the editor's job tab beside this board (its jobTab message)
   comments: null,  // embedded: { repo, job, list }, the shown job's unsent line comments (its comments message)
+  extension: null,  // embedded: { state, detail }, the extension's update state for Settings (its extension message)
   changeShas: null,  // { repo, job, base, head }: the commits of the shown job's last /changes
   stopped: false,  // the server was shut down from this page: no reconnecting, and #stopped instead of #down
 };
@@ -281,6 +282,10 @@ function applyTheme({ scheme, tokens: values }) {
 //       the job open in the editor's job tab beside the board (both null: none is); invalid unless validJobTab(data)
 //       { type: "comments", repo, job, comments: [{ id, path, line, end_line, side, commit, text }, …] }
 //       the line comments written in the editor's diff of that job and not sent yet; invalid unless validComments(data)
+//       { type: "extension", state: "current" | "available" | "updating" | "updated" | "failed" | "hand-built",
+//         detail?: string }
+//       whether the extension is up to date, for Settings; detail (a failed update's last line) only when failed, and
+//       cut to MAX_DETAIL characters; invalid unless validExtension(data)
 //   out (page → parent): { type: "open", url: "https://…" }
 //       open this address outside the page (an outside link was clicked)
 //       { type: "openJob", repo: string, job: string, issue: number, title: string }
@@ -293,6 +298,8 @@ function applyTheme({ scheme, tokens: values }) {
 //       drop that comment / the comments that went with the feedback just accepted
 //       { type: "zoomKey", action: "in" | "out" | "reset" }
 //       a zoom key (Ctrl/Cmd +, -, 0) was pressed in the page, which the editor's keybindings can't see
+//       { type: "updateExtension" }  /  { type: "reloadWindow" }
+//       Settings' Update extension (run factory vscode) / Reload Window was pressed
 // Only a vscode-webview:// parent is listened to, and the page posts only to the origin of the last message it
 // accepted, never to "*" and never before one: it can't read its parent's origin otherwise.
 function acceptMessage(event, parent, self) {
@@ -305,8 +312,21 @@ function acceptMessage(event, parent, self) {
   if (data.type === "theme" && themeTokens(data.kind, data.colors)) return data;
   if (data.type === "jobTab" && validJobTab(data)) return data;
   if (data.type === "comments" && validComments(data)) return data;
+  if (data.type === "extension" && validExtension(data)) return data;
   return null;
 }
+
+// The extension's update states, and the most characters of a failed update's detail kept.
+const EXTENSION_STATES = ["current", "available", "updating", "updated", "failed", "hand-built"];
+const MAX_DETAIL = 500;
+
+// An extension message has one of the states, and a string detail when, and only when, it is failed.
+function validExtension(data) {
+  return EXTENSION_STATES.includes(data.state)
+    && (data.state === "failed" ? typeof data.detail === "string" : data.detail === undefined);
+}
+
+const cutDetail = (s) => Array.from(s).slice(0, MAX_DETAIL).join("");
 
 // A job id as the extension accepts it, and a repository name: 1–100 characters, no control characters.
 const JOB_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
@@ -2509,8 +2529,10 @@ async function renderSettings() {
     h("h3", {}, "Repositories"),
     h("div", { id: "settings-repos" }),
     h("h3", {}, "Server and notifications"),
-    h("div", { id: "settings-server" }, h("p", { class: "fine" }, "Loading…"))));
+    h("div", { id: "settings-server" }, h("p", { class: "fine" }, "Loading…")),
+    EMBED ? h("div", { id: "settings-extension" }) : null));
   renderSettingsRepos();
+  renderExtensionSection();
   let data;
   try {
     data = await api("GET", "/api/settings");
@@ -2563,6 +2585,45 @@ function renderSettingsRepos() {
     $("repo-path").focus();
     $("repo-path").setSelectionRange(...typing);
   }
+}
+
+// What Settings says about the VS Code extension's state `ext` ({ state, detail }), and which button it offers:
+// { text, button: "update" | "reload" | null, busy }.
+function extensionSection(ext) {
+  switch (ext.state) {
+    case "current": return { text: "The VS Code extension is up to date.", button: null, busy: false };
+    case "available": return { text: "A newer build of the extension is available.", button: "update", busy: false };
+    case "updating": return { text: "Updating the extension…", button: "update", busy: true };
+    case "updated":
+      return { text: "Updated. Reload the window to use the new build.", button: "reload", busy: false };
+    case "failed":
+      return { text: `Couldn't update the extension: ${cutDetail(ext.detail || "")}`, button: "update", busy: false };
+    default:
+      return { text: "This extension was built by hand. Update it with factory vscode.", button: null, busy: false };
+  }
+}
+
+// Settings' VS Code extension section, in VS Code only and once the extension has said how it is.
+function renderExtensionSection() {
+  const el = $("settings-extension");
+  if (!el) return;
+  if (!S.extension) {
+    fill(el);
+    return;
+  }
+  const { text, button, busy } = extensionSection(S.extension);
+  let control = null;
+  if (button === "update") {
+    control = h("button", { type: "button", class: "primary", disabled: busy, onclick: () => {
+      postToParent({ type: "updateExtension" });
+      S.extension = { state: "updating" };  // until the extension says otherwise: a second click can't send again
+      renderExtensionSection();
+    } }, busy ? "…" : "Update extension");
+  } else if (button === "reload") {
+    control = h("button", { type: "button", class: "primary", onclick: () => postToParent({ type: "reloadWindow" }) },
+      "Reload Window");
+  }
+  fill(el, h("h3", {}, "VS Code extension"), h("p", {}, text), control);
 }
 
 async function addRepo() {
@@ -2935,6 +2996,10 @@ if (EMBED) {
     if (msg.type === "comments" && msg.repo === S.repo && msg.job === S.selected) {  // another job's list is ignored
       S.comments = { repo: msg.repo, job: msg.job, list: msg.comments };
       if (S.jobs[S.selected]) renderComments(S.jobs[S.selected]);
+    }
+    if (msg.type === "extension") {
+      S.extension = { state: msg.state, detail: msg.state === "failed" ? cutDetail(msg.detail) : undefined };
+      if (S.view === "settings") renderExtensionSection();
     }
     // the parent has spoken: the shown job's Changed files now open the editor's diff, and it has comments to ask for
     const job = first ? S.jobs[S.selected] : null;

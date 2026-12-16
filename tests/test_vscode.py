@@ -157,11 +157,14 @@ const vscode = {
     registerWebviewPanelSerializer(viewType, serializer) { rec.serializers[viewType] = serializer; return { dispose() {} }; },
     createTerminal(options) { const t = { options, shown: false, show() { t.shown = true; } }; rec.terminals.push(t); return t; },
     async showOpenDialog() { rec.dialogs++; return CONFIG.pick ? [Uri.file(CONFIG.pick)] : undefined; },
-    // resolves to the first of its buttons that CONFIG.chooseInfo (a list of labels) presses, else undefined
+    // resolves to the first of its buttons that CONFIG.chooseInfo (a list of labels) presses, else undefined; after
+    // CONFIG.infoDelay ms when that is given
     showInformationMessage(message, ...items) {
       rec.info.push(message);
       rec.infoItems.push({ message, items });
-      return Promise.resolve(items.find((item) => (CONFIG.chooseInfo || []).includes(item)));
+      const choice = items.find((item) => (CONFIG.chooseInfo || []).includes(item));
+      return CONFIG.infoDelay ? new Promise((resolve) => setTimeout(() => resolve(choice), CONFIG.infoDelay))
+        : Promise.resolve(choice);
     },
     showWarningMessage(message, ...items) { rec.warnings.push({ message, items }); return Promise.resolve(CONFIG.choose); },
     setStatusBarMessage(text, ms) { rec.statusMessages.push([text, ms]); return { dispose() {} }; },
@@ -202,6 +205,9 @@ async function until(check, ms = 15000) {
   }
 }
 const panel = () => rec.panels[rec.panels.length - 1];
+// What a panel was sent of one type, and of the jobTab type.
+const postedOf = (p, type) => p.posted.filter((m) => m.type === type);
+const jobTabs = (p) => postedOf(p, "jobTab");
 // A panel's tab icon, as the fsPaths of its light and dark files.
 const icon = (p) => p.iconPath ? { light: p.iconPath.light.fsPath, dark: p.iconPath.dark.fsPath } : null;
 const status = () => rec.statusItems[0];
@@ -1026,6 +1032,29 @@ def test_update_helpers(tmp_path):
     got = node_value(f"{json.dumps([c[:3] for c in cases])}.map(([o, s, d]) => update.shouldOffer(o, s, d))")
     assert got == [c[3] for c in cases]
     assert node_value("['a\\nlast \\n\\n', '', null, 'one'].map(update.lastLine)") == ["last", "", "", "one"]
+    other = "1111111111111111"
+    idle = {"phase": "idle", "served": None, "detail": ""}
+    page_cases = [
+        (None, SERVED, idle, {"state": "hand-built"}),
+        ("abc", None, {"phase": "updating", "served": SERVED, "detail": ""}, {"state": "hand-built"}),
+        (OWN, None, idle, None),
+        (OWN, "abc", {"phase": "updating", "served": SERVED, "detail": ""}, None),
+        (OWN, SERVED, {"phase": "updating", "served": SERVED, "detail": ""}, {"state": "updating"}),
+        (OWN, other, {"phase": "updating", "served": SERVED, "detail": ""}, {"state": "updating"}),
+        (OWN, SERVED, {"phase": "updated", "served": SERVED, "detail": ""}, {"state": "updated"}),
+        (OWN, SERVED, {"phase": "failed", "served": SERVED, "detail": "boom"}, {"state": "failed", "detail": "boom"}),
+        (OWN, SERVED, {"phase": "failed", "served": SERVED, "detail": "😀" * 600},
+         {"state": "failed", "detail": "😀" * 500}),
+        (OWN, other, {"phase": "updated", "served": SERVED, "detail": ""}, {"state": "available"}),  # a newer build
+        (OWN, other, {"phase": "failed", "served": SERVED, "detail": "boom"}, {"state": "available"}),
+        (OWN, OWN, {"phase": "updated", "served": SERVED, "detail": ""}, {"state": "current"}),
+        (OWN, OWN, idle, {"state": "current"}),
+        (OWN, SERVED, idle, {"state": "available"}),
+    ]
+    got = node_value(f"{json.dumps([c[:3] for c in page_cases])}.map(([o, s, r]) => update.pageState(o, s, r))")
+    assert got == [c[3] for c in page_cases]
+    assert node_value("[update.EXTENSION_STATES, update.MAX_DETAIL]") == [
+        ["current", "available", "updating", "updated", "failed", "hand-built"], 500]
 
 
 def run_update(factory: Path | str, timeout_ms: int = 10000):
@@ -1123,6 +1152,135 @@ def test_update_failure_shows_last_line(machine_home, tmp_path, script, expected
             env={"PATH": str(tmp_path / "empty"), "HOME": str(tmp_path)}, ext=extension_copy(tmp_path))
     assert out == {"infoItems": [{"message": OFFER, "items": ["Update"]}],
                    "warnings": [{"message": f"Couldn't update the extension: {expected}", "items": []}], "executed": []}
+
+
+# ---- the board's Settings: the extension's state and its own Update -------------------------------------------
+
+# Opens the board and waits for its first extension message.
+OPEN_SETTINGS_BOARD = """
+    rec.commands["softwareFactory.openBoard"]();
+    const board = rec.panels[0];
+    await until(() => board.webview.html.includes("<iframe"));
+    const states = () => postedOf(board, "extension");
+"""
+AVAILABLE = {"type": "extension", "state": "available"}
+UPDATING = {"type": "extension", "state": "updating"}
+UPDATED_STATE = {"type": "extension", "state": "updated"}
+
+
+def counting_factory(tmp_path: Path, body: str) -> tuple[Path, Path]:
+    """A fake factory that notes each run in a file, then runs `body`; returns it and the file."""
+    runs = tmp_path / "runs"
+    return executable(tmp_path / "factory", f"#!/bin/sh\necho \"$@\" >> {runs}\n{body}"), runs
+
+
+def run_count(runs: Path) -> list[str]:
+    return runs.read_text().splitlines() if runs.exists() else []
+
+
+@pytest.mark.parametrize("own,served,expected", [
+    (OWN, SERVED, [AVAILABLE]),
+    (OWN, OWN, [{"type": "extension", "state": "current"}]),
+    (None, SERVED, [{"type": "extension", "state": "hand-built"}]),
+    (OWN, None, []),
+])
+def test_extension_state_sent_to_board(machine_home, tmp_path, own, served, expected):
+    with routed_server({"/api/ping": (200, ping_with(served))}) as (url, _):
+        write_lock(machine_home, url)
+        out = in_vscode(OPEN_SETTINGS_BOARD + """
+            await sleep(3500);  // another poll finds the same: not sent again
+            done(states());
+        """, ext=extension_copy(tmp_path, own))
+    assert out == expected
+
+
+def test_settings_update_runs_factory_vscode_once(machine_home, tmp_path):
+    factory, runs = counting_factory(tmp_path, "echo installed\n")
+    with routed_server({"/api/ping": (200, ping_with(SERVED))}) as (url, _):
+        write_lock(machine_home, url)
+        out = in_vscode(OPEN_SETTINGS_BOARD + """
+            await until(() => states().length);
+            board.send({ type: "updateExtension" });
+            board.send({ type: "updateExtension" });
+            await until(() => states().some((m) => m.state === "updated"));
+            await sleep(3500);  // a later poll: the same build, neither sent nor offered again
+            const executedBefore = rec.executed.slice();
+            board.send({ type: "reloadWindow", extra: 1 });
+            done({ states: states(), infoItems: rec.infoItems, warnings: rec.warnings, executedBefore,
+                   executed: rec.executed });
+        """, config={"settings": {"softwareFactory.path": str(factory)}}, ext=extension_copy(tmp_path))
+    assert run_count(runs) == ["vscode"]
+    assert out["states"] == [AVAILABLE, UPDATING, UPDATED_STATE]
+    # only the window's first offer (not taken): the Settings run shows no notification of its own
+    assert out["infoItems"] == [{"message": OFFER, "items": ["Update"]}] and out["warnings"] == []
+    assert out["executedBefore"] == [] and out["executed"] == [["workbench.action.reloadWindow"]]
+
+
+@pytest.mark.parametrize("script,expected", [
+    ("echo working\necho 'factory: code failed: boom' >&2\nexit 1\n", "factory: code failed: boom"),
+    ("exit 3\n", "exit 3"),
+    (None, "the factory command wasn't found"),
+])
+def test_settings_update_failure_shows_last_line(machine_home, tmp_path, script, expected):
+    factory, runs = counting_factory(tmp_path, script) if script else (tmp_path / "missing", tmp_path / "runs")
+    with routed_server({"/api/ping": (200, ping_with(SERVED))}) as (url, _):
+        write_lock(machine_home, url)
+        out = in_vscode(OPEN_SETTINGS_BOARD + """
+            await until(() => states().length);
+            board.send({ type: "updateExtension" });
+            await until(() => states().some((m) => m.state === "failed"));
+            board.send({ type: "updateExtension" });  // a retry runs again
+            await until(() => states().filter((m) => m.state === "failed").length === 2);
+            done({ states: states(), warnings: rec.warnings, infoItems: rec.infoItems.length });
+        """, config={"settings": {"softwareFactory.path": str(factory)}},
+            env={"PATH": str(tmp_path / "empty"), "HOME": str(tmp_path)}, ext=extension_copy(tmp_path))
+    failed = {"type": "extension", "state": "failed", "detail": expected}
+    assert out == {"states": [AVAILABLE, UPDATING, failed, UPDATING, failed], "warnings": [], "infoItems": 1}
+    assert run_count(runs) == (["vscode", "vscode"] if script else [])
+
+
+def test_notification_and_settings_share_one_run(machine_home, tmp_path):
+    factory, runs = counting_factory(tmp_path, "sleep 4\necho installed\n")
+    with routed_server({"/api/ping": (200, ping_with(SERVED))}) as (url, _):
+        write_lock(machine_home, url)
+        # the notification's Update comes a second after it shows, while the Settings run is going
+        out = in_vscode(OPEN_SETTINGS_BOARD + """
+            await until(() => states().length);
+            board.send({ type: "updateExtension" });
+            await until(() => states().some((m) => m.state === "updated"));
+            await sleep(300);
+            done({ states: states(), infoItems: rec.infoItems, warnings: rec.warnings, executed: rec.executed });
+        """, config={"settings": {"softwareFactory.path": str(factory)}, "chooseInfo": ["Update", "Reload Window"],
+                     "infoDelay": 1000}, ext=extension_copy(tmp_path))
+    assert run_count(runs) == ["vscode"]
+    assert out == {"states": [AVAILABLE, UPDATING, UPDATED_STATE], "infoItems": [{"message": OFFER, "items": ["Update"]}],
+                   "warnings": [], "executed": []}
+
+    # an update started from the notification shows in Settings too
+    (tmp_path / "ext").rename(tmp_path / "first")
+    factory, runs = counting_factory(tmp_path / "second", "echo installed\n")
+    with routed_server({"/api/ping": (200, ping_with(SERVED))}) as (url, _):
+        write_lock(machine_home, url)
+        out = in_vscode(OPEN_SETTINGS_BOARD + """
+            await until(() => rec.infoItems.length === 2);
+            done({ states: states(), infoItems: rec.infoItems.map((i) => i.message) });
+        """, config={"settings": {"softwareFactory.path": str(factory)}, "chooseInfo": ["Update"]},
+            ext=extension_copy(tmp_path))
+    assert run_count(runs) == ["vscode"]
+    assert out == {"states": [AVAILABLE, UPDATING, UPDATED_STATE], "infoItems": [OFFER, UPDATED]}
+
+
+def test_update_extension_ignored_when_current(machine_home, tmp_path):
+    factory, runs = counting_factory(tmp_path, "echo installed\n")
+    with routed_server({"/api/ping": (200, ping_with(OWN))}) as (url, _):
+        write_lock(machine_home, url)
+        out = in_vscode(OPEN_SETTINGS_BOARD + """
+            await until(() => states().length);
+            board.send({ type: "updateExtension" });
+            await sleep(500);
+            done(states());
+        """, config={"settings": {"softwareFactory.path": str(factory)}}, ext=extension_copy(tmp_path))
+    assert out == [{"type": "extension", "state": "current"}] and run_count(runs) == []
 
 
 # ---- reviewing a job's changes --------------------------------------------------------------------------------
@@ -1819,7 +1977,7 @@ def test_open_job_opens_one_tab_beside_the_board(job_server):
         await until(() => jobPanel() && jobPanel().webview.html.includes("<iframe"));
         const p = jobPanel();
         done({{ panels: rec.panels.length, column: p.column, title: p.title, html: p.webview.html, options: p.options,
-                webviewOptions: p.webview.options, icon: icon(p), posted: board.posted, jobPosted: p.posted }});
+                webviewOptions: p.webview.options, icon: icon(p), posted: jobTabs(board), jobPosted: p.posted }});
     """)
     assert out["panels"] == 2 and out["column"] == -2  # ViewColumn.Beside
     assert out["title"] == "#12 Fix it"
@@ -1840,7 +1998,7 @@ def test_another_job_reuses_the_tab(job_server):
         const before = p.htmls.length;
         p.send({json.dumps(OTHER)});  // a job link inside the job tab goes the same way
         done({{ panels: rec.panels.length, title: p.title, html: p.webview.html, htmls: p.htmls.length - before,
-                reveals: p.revealedTo, posted: board.posted, icon: icon(p), webviewOptions: p.webview.options }});
+                reveals: p.revealedTo, posted: jobTabs(board), icon: icon(p), webviewOptions: p.webview.options }});
     """)
     assert out["panels"] == 2 and out["title"] == "#13 Other" and out["htmls"] == 1
     assert job_src(job_server, "013-other") in out["html"] and "012-fix-it" not in out["html"]
@@ -1855,9 +2013,9 @@ def test_same_job_only_reveals(job_server):
         board.send({json.dumps(FIX_IT)});
         await until(() => jobPanel() && jobPanel().webview.html.includes("<iframe"));
         const p = jobPanel();
-        const before = {{ reveals: p.reveals, htmls: p.htmls.length, posted: board.posted.length }};
+        const before = {{ reveals: p.reveals, htmls: p.htmls.length, posted: jobTabs(board).length }};
         board.send({json.dumps({**FIX_IT, "title": "Renamed"})});
-        done({{ before, reveals: p.reveals, htmls: p.htmls.length, posted: board.posted.length, title: p.title,
+        done({{ before, reveals: p.reveals, htmls: p.htmls.length, posted: jobTabs(board).length, title: p.title,
                 panels: rec.panels.length, icon: icon(p) }});
     """)
     before = out.pop("before")
@@ -1872,7 +2030,7 @@ def test_closing_the_job_tab_tells_the_board(job_server):
         jobPanel().dispose();
         board.send({json.dumps(OTHER)});  // a new job tab after the old one closed
         await until(() => rec.panels.length === 3);
-        done({{ posted: board.posted, last: rec.panels[2].title }});
+        done({{ posted: jobTabs(board), last: rec.panels[2].title }});
     """)
     assert out["posted"] == [{"type": "jobTab", "repo": "my repo", "job": "012-fix-it"},
                              {"type": "jobTab", "repo": None, "job": None},
@@ -1891,7 +2049,7 @@ def test_malformed_open_job_is_refused(job_server):
     out = in_vscode(OPEN_BOARD + f"""
         for (const message of {json.dumps(bad)}) board.send(message);
         await sleep(100);
-        const refused = {{ panels: rec.panels.length, posted: board.posted.length }};
+        const refused = {{ panels: rec.panels.length, posted: jobTabs(board).length }};
         board.send({json.dumps({**FIX_IT, "url": "https://evil.example/"})});
         await until(() => jobPanel() && jobPanel().webview.html.includes("<iframe"));
         done({{ refused, html: jobPanel().webview.html, opened: rec.opened }});
@@ -1952,9 +2110,9 @@ def test_job_tab_is_restored(job_server):
         await rec.serializers["softwareFactory.job"].deserializeWebviewPanel(missing, undefined);
         rec.commands["softwareFactory.openBoard"]();
         const board = rec.panels[3];
-        await until(() => board.webview.html.includes("<iframe") && board.posted.length);
+        await until(() => board.webview.html.includes("<iframe") && jobTabs(board).length);
         done({{ title: restored.title, html: restored.webview.html, disposed: [restored.disposed, bad.disposed,
-                missing.disposed], htmls: [bad.htmls.length, missing.htmls.length], posted: board.posted,
+                missing.disposed], htmls: [bad.htmls.length, missing.htmls.length], posted: jobTabs(board),
                 icon: icon(restored), webviewOptions: restored.webview.options }});
     """)
     assert out["title"] == "#12 Fix it" and job_src(job_server, "012-fix-it") in out["html"]
@@ -1977,8 +2135,8 @@ def test_job_tab_follows_the_server(machine_home, tmp_path):
             p.send({{ command: "nonsense" }});
             require("fs").writeFileSync(process.env.FACTORY_HOME + "/server.lock", JSON.stringify({{ url: {json.dumps(url)} }}));
             await until(() => p.webview.html.includes("<iframe") && board.webview.html.includes("<iframe"));
-            await until(() => board.posted.length === 2);
-            done({{ off, on: p.webview.html, title: p.title, posted: board.posted }});
+            await until(() => jobTabs(board).length === 2);
+            done({{ off, on: p.webview.html, title: p.title, posted: jobTabs(board) }});
         """)
     assert "Start server" in out["off"] and "<iframe" not in out["off"]
     assert job_src(url, "012-fix-it") in out["on"] and out["title"] == "#12 Fix it"
@@ -2065,6 +2223,23 @@ def test_frame_script_relays_and_forwards():
                            {"type": "commentsSent", "repo": "r", "job": "012-j", "ids": ["c-1", "c-2"]}]
     assert out["toFrame"] == [[{"type": "comments", "repo": "r", "job": "012-j", "comments": [c]}, origin]]
 
+    # the extension's state, rebuilt and kept for the next load; the page's update and reload, as { type } only
+    out = run_frame_script(board, """
+        fromExtension({ type: "extension", state: "available", detail: "x" });
+        fromExtension({ type: "extension", state: "failed" });
+        fromExtension({ type: "extension", state: "failed", detail: 3 });
+        fromExtension({ type: "extension", state: "sideways" });
+        fromExtension({ type: "extension", state: "current", extra: 1 });
+        fromExtension({ type: "extension", state: "failed", detail: "😀".repeat(600), extra: 1 });
+        loads.forEach((fn) => fn());
+        fromFrame({ type: "updateExtension", extra: 1 });
+        fromFrame({ type: "reloadWindow", url: "https://evil/" });
+        console.log(JSON.stringify({ sent, toFrame: toFrame.filter(([d]) => d.type !== "theme") }));
+    """)
+    failed = {"type": "extension", "state": "failed", "detail": "😀" * 500}
+    assert out["toFrame"] == [[{"type": "extension", "state": "current"}, origin], [failed, origin], [failed, origin]]
+    assert out["sent"] == [{"type": "updateExtension"}, {"type": "reloadWindow"}]
+
     target = {"repo": "r", "job": "j", "issue": 3, "title": "t"}
     job = node_value(f"view.jobHtml('http://localhost:8765/?embed=vscode&tab=job#/r/r/job/j', 'http://localhost:8765', "
                      f"'n', {json.dumps({**target, 'label': '#3 t'})})")
@@ -2078,7 +2253,7 @@ def test_frame_script_ignores_other_senders():
     out = run_frame_script(board, f"""
         const style = Object.assign({{}}, frame.style);
         const messages = [{{ type: "zoom", factor: 2 }}, {{ type: "jobTab", repo: "r", job: "012-j" }},
-                          {json.dumps(comments)}];
+                          {json.dumps(comments)}, {{ type: "extension", state: "current" }}];
         const nested = {{ postMessage: () => {{}} }};
         for (const m of messages) {{
             for (const origin of ["https://evil", "http://localhost:8765", "null"]) {{
@@ -2089,13 +2264,24 @@ def test_frame_script_ignores_other_senders():
             fromFrame(m);
             fromFrame(m, "vscode-webview://x");
         }}
+        // the page's messages from anything but the frame at the server's origin
+        for (const m of [{{ type: "updateExtension" }}, {{ type: "reloadWindow" }}]) {{
+            fromExtension(m);
+            fromOther(m);
+            fromOther(m, nested, "http://localhost:8765");
+            for (const source of [null, undefined]) listeners.message({{ source, origin: "http://localhost:8765", data: m }});
+            fromFrame(m, "vscode-webview://x");
+            fromFrame(m, "https://evil");
+        }}
         loads.forEach((fn) => fn());
         const before = {{ sent: sent.slice(), toFrame: toFrame.filter(([d]) => d.type !== "theme"),
                           same: JSON.stringify(frame.style) === JSON.stringify(style) }};
         fromExtension({{ type: "jobTab", repo: "r", job: "012-j" }});
         fromExtension({json.dumps(comments)});
         fromExtension({{ type: "zoom", factor: 2 }});
+        fromExtension({{ type: "extension", state: "available" }});
         fromOther({{ type: "jobTab", repo: "r", job: "013-other" }});
+        fromOther({{ type: "extension", state: "current" }});
         loads.forEach((fn) => fn());
         console.log(JSON.stringify({{ before, sent, toFrame: toFrame.filter(([d]) => d.type !== "theme"),
                                       transform: frame.style.transform }}));
@@ -2103,8 +2289,9 @@ def test_frame_script_ignores_other_senders():
     assert out["before"] == {"sent": [], "toFrame": [], "same": True}
     origin = "http://localhost:8765"
     tab = [{"type": "jobTab", "repo": "r", "job": "012-j"}, origin]
-    # the extension's: the tab on receipt and again on load, the comments, and the zoom
-    assert out["sent"] == [] and out["toFrame"] == [tab, [comments, origin], tab]
+    ext = [{"type": "extension", "state": "available"}, origin]
+    # the extension's: the tab and its state on receipt and again on load, the comments, and the zoom
+    assert out["sent"] == [] and out["toFrame"] == [tab, [comments, origin], ext, tab, ext]
     assert out["transform"] == "scale(2)"
 
 

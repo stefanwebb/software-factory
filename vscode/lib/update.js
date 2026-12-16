@@ -65,4 +65,28 @@ function runUpdate(factoryPath, { env, cwd, timeoutMs }) {
   });
 }
 
-module.exports = { validFingerprint, readFingerprint, shouldOffer, lastLine, runUpdate };
+// The states the board's Settings view shows for the extension ({ type: "extension", state, detail? }), and the most
+// characters (code points) of a failed update's detail that any step passes on.
+const EXTENSION_STATES = ["current", "available", "updating", "updated", "failed", "hand-built"];
+const MAX_DETAIL = 500;
+
+// s cut to MAX_DETAIL characters.
+function cutDetail(s) {
+  return Array.from(s).slice(0, MAX_DETAIL).join("");
+}
+
+// What the page's Settings view says about this build `own` and the server's `served`, given the window's last update
+// run ({ phase: "idle" | "updating" | "updated" | "failed", served, detail }): { state, detail? }, or null when the
+// server's build isn't known. A finished run counts only while the server still has the build it ran against.
+function pageState(own, served, run) {
+  if (!validFingerprint(own)) return { state: "hand-built" };
+  if (!validFingerprint(served)) return null;
+  if (run.phase === "updating") return { state: "updating" };
+  if (run.phase === "updated" && run.served === served) return { state: "updated" };
+  if (run.phase === "failed" && run.served === served) return { state: "failed", detail: cutDetail(run.detail) };
+  return { state: own === served ? "current" : "available" };
+}
+
+module.exports = {
+  validFingerprint, readFingerprint, shouldOffer, lastLine, runUpdate, EXTENSION_STATES, MAX_DETAIL, cutDetail, pageState,
+};

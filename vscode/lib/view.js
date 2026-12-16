@@ -3,6 +3,7 @@
 // Pure functions of their arguments; every text from a file or a command is escaped.
 
 const { JOB_ID, MAX_REPO, MAX_TITLE } = require("./repos");
+const { EXTENSION_STATES, MAX_DETAIL } = require("./update");
 
 // The VS Code colour ids the page's THEME_MAP (static/app.js) reads; a test keeps the two in step.
 const THEME_COLOR_IDS = [
@@ -82,6 +83,10 @@ const BOARD_STYLE = "html, body { margin: 0; padding: 0; width: 100%; height: 10
 // frame. VS Code's webview host forwards the extension's messages from its own window at that origin, and sets
 // window.parent, window.top and window.frameElement in the webview's document to the document's own window (or
 // null), so they can't name the sender. A message from any sender but the extension and the frame is dropped.
+// The extension's well-formed { type: "extension", state, detail? } (its update state, for the board's Settings) is
+// taken only from the extension too, rebuilt with only those fields and detail cut to MAX_DETAIL characters, and goes
+// to the frame on receipt and on every load, as jobTab does. The page's { type: "updateExtension" } and
+// { type: "reloadWindow" } go to the extension as { type } only, from the frame alone.
 // A job tab passes `state` ({ repo, job, issue, title }), kept for VS Code to restore it with.
 //
 // Zoom: the frame is laid out at 1/factor of the tab's size and scaled by `factor`, starting at the one given here
@@ -96,6 +101,7 @@ function frameScript(origin, state, factor) {
   const SELF = window.origin;
   const IDS = ${scriptLiteral(THEME_COLOR_IDS)};
   const JOB_ID = ${JOB_ID};
+  const EXTENSION_STATES = ${scriptLiteral(EXTENSION_STATES)};
   const frame = document.getElementById("board");
   function applyZoom(f) {
     frame.style.width = frame.style.height = (100 / f) + "%";
@@ -105,6 +111,7 @@ function frameScript(origin, state, factor) {
   applyZoom(${scriptLiteral(factor)});${state ? `
   vscode.setState(${scriptLiteral(state)});` : ""}
   let jobTab = null;
+  let extState = null;
   function kind() {
     const c = document.body.classList;
     if (c.contains("vscode-high-contrast-light")) return "high-contrast-light";
@@ -126,6 +133,14 @@ function frameScript(origin, state, factor) {
   }
   function sendJobTab() {
     if (jobTab && frame.contentWindow) frame.contentWindow.postMessage(jobTab, ORIGIN);
+  }
+  function sendExtState() {
+    if (extState && frame.contentWindow) frame.contentWindow.postMessage(extState, ORIGIN);
+  }
+  // { state } of the known states, and a string detail when, and only when, the state is failed
+  function validExtension(data) {
+    return EXTENSION_STATES.includes(data.state)
+      && (data.state === "failed" ? typeof data.detail === "string" : data.detail === undefined);
   }
   function validJobTab(data) {
     if (data.repo === null && data.job === null) return true;
@@ -162,6 +177,7 @@ function frameScript(origin, state, factor) {
   frame.addEventListener("load", () => {
     sendTheme();
     sendJobTab();
+    sendExtState();
   });
   new MutationObserver(sendTheme).observe(document.body, { attributes: true, attributeFilter: ["class"] });
   new MutationObserver(sendTheme).observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
@@ -177,6 +193,13 @@ function frameScript(origin, state, factor) {
       if (data.type === "comments") {
         const list = cleanComments(data);
         if (list && frame.contentWindow) frame.contentWindow.postMessage(list, ORIGIN);
+        return;
+      }
+      if (data.type === "extension") {
+        if (!validExtension(data)) return;
+        extState = { type: "extension", state: data.state };
+        if (data.state === "failed") extState.detail = Array.from(data.detail).slice(0, ${MAX_DETAIL}).join("");
+        sendExtState();
         return;
       }
       if (data.type !== "jobTab" || !validJobTab(data)) return;
@@ -208,6 +231,7 @@ function frameScript(origin, state, factor) {
     if (data.type === "zoomKey" && ["in", "out", "reset"].includes(data.action)) {
       vscode.postMessage({ type: "zoomKey", action: data.action });
     }
+    if (data.type === "updateExtension" || data.type === "reloadWindow") vscode.postMessage({ type: data.type });
   });
 })();`;
 }
