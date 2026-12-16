@@ -316,7 +316,7 @@ def test_package_json_and_activation():
     assert setting["type"] == "string" and setting["default"] == "" and setting["scope"] == "machine"
     zoom = contributes["configuration"]["properties"]["softwareFactory.zoom"]
     assert (zoom["type"], zoom["default"], zoom["minimum"], zoom["maximum"]) == ("number", 100, 50, 200)
-    assert "on top of the window's zoom" in zoom["description"] and "compensated" not in zoom["description"]
+    assert "independent of the window's zoom" in zoom["description"] and "on top of" not in zoom["description"]
     assert (EXT / "LICENSE").read_text() == (ROOT / "LICENSE").read_text()
 
     # the zoom commands, in the palette, and their keys only while a Factory tab is the focused editor
@@ -2018,15 +2018,28 @@ const hostWindow = {};
 global.window = { origin: "vscode-webview://x", addEventListener: (type, fn) => { listeners[type] = fn; } };
 window.parent = window.top = window;
 window.frameElement = null;
+// the display's scale × the window's zoom, and the resolution queries the script watches it with; setDpr changes it
+// and fires the latest query's listener
+const queries = [], mediaListeners = [];
+window.devicePixelRatio = 1;
+window.matchMedia = (query) => {
+  queries.push(query);
+  return { addEventListener: (type, fn) => mediaListeners.push(fn), removeEventListener() {} };
+};
+const setDpr = (v) => {
+  window.devicePixelRatio = v;
+  mediaListeners[mediaListeners.length - 1]();
+};
 const fromFrame = (data, origin = "http://localhost:8765") => listeners.message({ source: frameWindow, origin, data });
 const fromExtension = (data) => listeners.message({ source: hostWindow, origin: "vscode-webview://x", data });
 const fromOther = (data, source = {}, origin = "https://evil") => listeners.message({ source, origin, data });
 """
 
 
-def run_frame_script(page: str, body: str):
+def run_frame_script(page: str, body: str, pre: str = ""):
+    """`pre` runs before the page's script, to change the stand-in's defaults."""
     script = re.search(r'<script nonce="[^"]*">(.*?)</script>', page, re.S).group(1)
-    return run_node(FRAME_SCRIPT + script + "\n" + body)
+    return run_node(FRAME_SCRIPT + pre + "\n" + script + "\n" + body)
 
 
 def test_frame_script_relays_and_forwards():
@@ -2132,6 +2145,7 @@ def test_zoom_level_and_factor():
     assert node_value("[zoom.factor(80), zoom.factor(250), zoom.factor('x'), zoom.factor(undefined)]") == [0.8, 2, 1, 1]
     assert node_value("[zoom.statusMessage(110), zoom.statusMessage(104.6)]") == ["Factory zoom: 110%",
                                                                                   "Factory zoom: 105%"]
+    assert node_value("[0, 1.5, -9, 12, 'x', null, NaN].map(zoom.windowLevel)") == [0, 1.5, -8, 8, 0, 0, 0]
 
 
 def test_zoom_commands_change_and_clamp_the_setting():
@@ -2165,7 +2179,8 @@ def test_zoom_change_reaches_open_tabs_without_new_html(job_server):
         done({{ htmls, after: [board.htmls.length, p.htmls.length], board: board.posted, job: p.posted }});
     """)
     assert out["after"] == out["htmls"]
-    # the window's zoom isn't compensated, and the editor's font size doesn't reach the page
+    # nothing is posted for window.zoomLevel (the webview measures the window's zoom), and the editor's font size
+    # doesn't reach the page
     for posted in (out["board"], out["job"]):
         assert posted == [{"type": "zoom", "factor": 0.8}]
 
@@ -2192,6 +2207,14 @@ def test_new_board_starts_at_the_current_zoom(job_server):
     assert "applyZoom(0.8);" in out["html"]
     style = run_frame_script(out["html"], "console.log(JSON.stringify(frame.style))")
     assert style == {"width": "125%", "height": "125%", "transform": "scale(0.8)", "transformOrigin": "0 0"}
+    assert "const HINT = 0;" in out["html"]  # window.zoomLevel unset
+
+    # window.zoomLevel 2 reaches the HTML, and at its pixel ratio the board starts offset
+    out = in_vscode(OPEN_BOARD + "done({ html: board.webview.html });",
+                    config={"settings": {"softwareFactory.zoom": 80, "window.zoomLevel": 2}})
+    assert "const HINT = 2;" in out["html"]
+    style = run_frame_script(out["html"], "console.log(JSON.stringify(frame.style))", "window.devicePixelRatio = 1.44;")
+    assert scale_of(style) == pytest.approx(0.8 / 1.44)
 
 
 def test_frame_script_zoom_from_vscode_host():
@@ -2235,3 +2258,88 @@ def test_frame_script_zoom():
     style = run_frame_script(node_value("view.boardHtml('http://localhost:8765/', 'http://localhost:8765', 'n')"),
                              "console.log(JSON.stringify(frame.style))")
     assert style == {"width": "100%", "height": "100%", "transform": "scale(1)", "transformOrigin": "0 0"}
+
+
+def scale_of(style: dict) -> float:
+    """The factor in a frame style's scale(…) transform."""
+    return float(re.fullmatch(r"scale\((.*)\)", style["transform"]).group(1))
+
+
+ZOOM_BOARD = "view.boardHtml('http://localhost:8765/?embed=vscode', 'http://localhost:8765', 'n', {factor}, {level})"
+
+
+def test_frame_script_zoom_compensates_window_zoom():
+    board = node_value(ZOOM_BOARD.format(factor=1, level=0))
+    style = run_frame_script(board, "console.log(JSON.stringify(frame.style))", "window.devicePixelRatio = 1.44;")
+    assert scale_of(style) == pytest.approx(1 / 1.44)
+    assert float(style["width"].rstrip("%")) == pytest.approx(144) and style["height"] == style["width"]
+    # 2.4 reads as a 2× display at window zoom 1
+    board = node_value(ZOOM_BOARD.format(factor=0.8, level=0))
+    style = run_frame_script(board, "console.log(JSON.stringify(frame.style))", "window.devicePixelRatio = 2.4;")
+    assert scale_of(style) == pytest.approx(0.8 / 1.2)
+
+
+def test_frame_script_window_zoom_change_rescales_in_place():
+    board = node_value(ZOOM_BOARD.format(factor=1, level=0))
+    out = run_frame_script(board, """
+        frame.src = "board";
+        const styles = [Object.assign({}, frame.style)];
+        setDpr(1.2);
+        styles.push(Object.assign({}, frame.style));
+        const afterFirst = queries.slice();
+        setDpr(1);
+        styles.push(Object.assign({}, frame.style));
+        setDpr(1.2);
+        fromExtension({ type: "zoom", factor: 1.2 });
+        styles.push(Object.assign({}, frame.style));
+        console.log(JSON.stringify({ styles, afterFirst, queries, src: frame.src, loads: loads.length,
+                                     listeners: mediaListeners.length }));
+    """)
+    assert [scale_of(s) for s in out["styles"]] == pytest.approx([1, 1 / 1.2, 1, 1])
+    assert float(out["styles"][1]["width"].rstrip("%")) == pytest.approx(120)
+    assert out["src"] == "board" and out["loads"] == 1  # the frame isn't replaced or reloaded
+    assert out["afterFirst"] == ["(resolution: 1dppx)", "(resolution: 1.2dppx)"]
+    assert out["queries"] == ["(resolution: 1dppx)", "(resolution: 1.2dppx)", "(resolution: 1dppx)",
+                              "(resolution: 1.2dppx)"]
+    assert out["listeners"] == 4  # a fresh query after each change
+
+
+def test_frame_script_display_change_does_not_rescale():
+    board = node_value(ZOOM_BOARD.format(factor=1, level=0))
+    out = run_frame_script(board, """
+        const styles = [Object.assign({}, frame.style)];
+        for (const d of [2, 1.5, 1.25]) {
+            setDpr(d);
+            styles.push(Object.assign({}, frame.style));
+        }
+        console.log(JSON.stringify({ styles, queries }));
+    """)
+    assert all(s == out["styles"][0] for s in out["styles"]) and scale_of(out["styles"][0]) == 1
+    assert out["queries"][-1] == "(resolution: 1.25dppx)"
+    # from a 2× display at zoom 0, zooming the window in one step still rescales
+    out = run_frame_script(board, """
+        const before = frame.style.transform;
+        setDpr(2.4);
+        console.log(JSON.stringify({ before, after: frame.style }));
+    """, "window.devicePixelRatio = 2;")
+    assert out["before"] == "scale(1)" and scale_of(out["after"]) == pytest.approx(1 / 1.2)
+
+
+@pytest.mark.parametrize("level, dpr, expected", [(0, 1.2 ** 2 * 2, 1 / 1.44), (1, 1.2 * 1.5, 1 / 1.2), (0, 1.5, 1)])
+def test_frame_script_opened_while_zoomed(level, dpr, expected):
+    # the window's own zoom differs from window.zoomLevel; 1.5 at level 0 could be either, and reads as a display
+    board = node_value(ZOOM_BOARD.format(factor=1, level=level))
+    style = run_frame_script(board, "console.log(JSON.stringify(frame.style))", f"window.devicePixelRatio = {dpr};")
+    assert scale_of(style) == pytest.approx(expected)
+
+
+def test_frame_script_without_device_pixel_ratio():
+    board = node_value(ZOOM_BOARD.format(factor=1, level=1))
+    out = run_frame_script(board, "console.log(JSON.stringify({ style: frame.style, queries }))",
+                           "window.devicePixelRatio = undefined;")
+    assert scale_of(out["style"]) == pytest.approx(1 / 1.2) and out["queries"] == []
+    # without matchMedia, the reading at load still applies
+    board = node_value(ZOOM_BOARD.format(factor=1, level=0))
+    style = run_frame_script(board, "console.log(JSON.stringify(frame.style))",
+                             "window.devicePixelRatio = 1.44; delete window.matchMedia;")
+    assert scale_of(style) == pytest.approx(1 / 1.44)

@@ -107,8 +107,10 @@ function activate(context) {
     tab.watching = null;  // a new page asks again
     const nonce = crypto.randomBytes(18).toString("base64");
     let html;
-    if (state.name === "board") html = view.boardHtml(state.src, found.origin, nonce, zoomFactor());
-    else if (state.name === "job") html = view.jobHtml(state.src, found.origin, nonce, tab.target, zoomFactor());
+    if (state.name === "board") html = view.boardHtml(state.src, found.origin, nonce, zoomFactor(), windowLevel());
+    else if (state.name === "job") {
+      html = view.jobHtml(state.src, found.origin, nonce, tab.target, zoomFactor(), windowLevel());
+    }
     else if (state.name === "starting") html = view.startingHtml(nonce);
     else if (state.name === "failed") html = view.failedHtml(failure, nonce);
     else if (state.name === "notFound") html = view.notFoundHtml(state.looked, nonce);
@@ -133,6 +135,8 @@ function activate(context) {
 
   const zoomSetting = () => vscode.workspace.getConfiguration("softwareFactory").get("zoom");
   const zoomFactor = () => zoom.factor(zoomSetting());
+  // where the webview's measurement of the window's zoom starts (see frameScript in lib/view.js)
+  const windowLevel = () => zoom.windowLevel(vscode.workspace.getConfiguration("window").get("zoomLevel"));
 
   async function setZoom(value) {
     await vscode.workspace.getConfiguration("softwareFactory").update("zoom", value, vscode.ConfigurationTarget.Global);

@@ -34,8 +34,20 @@ workspace's settings can't change it.
 
 `softwareFactory.zoom`: the Factory tabs' own zoom, as a percentage from 50 to 200 (100 by default), set with
 Ctrl/Cmd `+`, `-` and `0` while a Factory tab has focus, or with **Factory: Zoom In**, **Zoom Out** and **Reset Zoom**.
-It applies on top of the window's zoom: zooming the window, by `window.zoomLevel` or the zoom keys, zooms the Factory
-tabs too.
+It is independent of the window's zoom: zooming the window, by `window.zoomLevel`, **View: Zoom In/Out/Reset** or the
+zoom keys with an editor focused, leaves the Factory tabs' size as it is, and so does moving the window to another
+display. The tab measures the window's zoom from the display's pixel ratio, which can't tell a few cases apart.
+These are taken as a move to another display, so the tab keeps its size and a zoom among them isn't offset:
+
+- moving the window between displays whose scales differ by a zoom step (a factor of 1.2, 1.44, …), for example
+  125% and 150%, or 250% and 300%: it looks like a zoom, so zooming the window the same way (one step in on a 125%
+  display, which reads as a 150% display) isn't offset;
+- changing `window.zoomLevel` by a fraction of a step while a Factory tab is open (a tab opened afterwards is
+  offset);
+- opening a tab while the window's own zoom differs from `window.zoomLevel` in a way that also reads as a display's
+  scale, for example zoomed in one step on a 125% display.
+
+The Factory zoom keys correct the size in any of these cases.
 
 ## Install and update
 
