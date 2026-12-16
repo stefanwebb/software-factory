@@ -90,8 +90,8 @@ built by the factory itself. Read `DESIGN.md` for how it works and why.
 
 - Python 3.11+, standard library plus FastAPI/uvicorn only. Type hints,
   `from __future__ import annotations`, f-strings, line length about 120.
-  Exception, approved by the operator: the optional `menubar` extra (`pyobjc-framework-Cocoa`, macOS only),
-  imported only by `menubar_app.py`.
+  Exception, approved by the operator: PyObjC (`pyobjc-framework-Cocoa`), a macOS-only dependency, imported only
+  by `menubar_app.py`.
 - Every GitHub call goes through `github.py` (bodies via stdin). Every git
   call that changes state goes through `gitops.py`. Agents never push:
   `roles.DENY` denies `git push` and `gh` in every permission mode.

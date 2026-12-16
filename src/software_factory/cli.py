@@ -1085,8 +1085,7 @@ def main(argv: list[str] | None = None) -> int:
                        description="Puts an icon in the macOS menu bar that shows whether this machine's factory "
                                    "server is up, how many jobs are running, and whether a job needs you or "
                                    "something is broken. It runs detached until you "
-                                   "choose Quit Factory in its menu, which stops the server too. Needs the menubar "
-                                   "extra.")
+                                   "choose Quit Factory in its menu, which stops the server too. Needs macOS.")
     p.set_defaults(func=cmd_menubar)
 
     p = sub.add_parser("add", help="put a repository on the list this machine's server serves")

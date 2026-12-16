@@ -43,7 +43,7 @@ READY_POLL = 0.25
 KILL_WAIT = 5.0
 LOG_TAIL = 20
 UNREACHABLE = "Couldn't reach the factory server"
-INSTALL = "uv tool install --reinstall 'software-factory[menubar] @ git+https://github.com/stefanwebb/software-factory'"
+INSTALL = "uv tool install --reinstall git+https://github.com/stefanwebb/software-factory"
 
 
 # ---- what the server says, as an icon and a menu -------------------------------------
@@ -597,8 +597,8 @@ def unavailable() -> str | None:
     if sys.platform != "darwin":
         return "No menu bar icon: it's for macOS only."
     if not has_pyobjc():
-        return (f"No menu bar icon: it needs the menubar extra; install it with: {INSTALL} "
-                "(in a checkout: uv sync --extra menubar)")
+        return ("No menu bar icon: PyObjC is missing, so this install is broken; reinstall the factory with: "
+                f"{INSTALL} (in a checkout: uv sync)")
     return None
 
 
@@ -607,8 +607,8 @@ def command() -> int:
         print("factory: factory menubar is for macOS only", file=sys.stderr)
         return 1
     if unavailable() is not None:
-        print(f"factory: factory menubar needs the menubar extra. Install it with:\n  {INSTALL}\n"
-              "(in a checkout: uv sync --extra menubar)", file=sys.stderr)
+        print(f"factory: factory menubar needs PyObjC, which this install is missing. Reinstall the factory with:\n"
+              f"  {INSTALL}\n(in a checkout: uv sync)", file=sys.stderr)
         return 1
     return launch()
 
