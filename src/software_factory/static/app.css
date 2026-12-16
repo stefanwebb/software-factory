@@ -567,6 +567,9 @@ table.usage-jobs th button.sort:hover { color: var(--text); }
 .card .id, .card .by, .card .pr { color: var(--muted); font: 12px var(--mono); }
 .card .by { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }  /* long logins shrink first */
 .card .line1 > button { flex: none; }
+.card .line1 button.pause-toggle { width: 24px; height: 24px; }
+.card .line1 button.pause-toggle svg { width: 14px; height: 14px; }
+.card .line1 button.pause-toggle[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 .card .pill { max-width: 100%; white-space: normal; }  /* a pill wider than its card wraps its text */
 /* a Queue card's top line also holds the drag handle and Move up/down: tighter, so it fits a narrow column */
 .card .line1.reorder { gap: 4px; }
@@ -817,6 +820,7 @@ table.usage tfoot td { font-weight: 650; border-bottom: none; }
 @media (max-width: 600px), (max-width: 900px) and (max-height: 500px) {
   :where(:root:not(.embedded)) button.icon { width: 44px; height: 44px; }
   :where(:root:not(.embedded)) .card.suggestion .actions button.icon { width: 44px; height: 44px; }
+  :where(:root:not(.embedded)) .card .line1 button.pause-toggle { width: 44px; height: 44px; }
   :where(:root:not(.embedded)) .brand { min-width: 44px; min-height: 44px; justify-content: center; }
   :where(:root:not(.embedded)) .top-actions a.ghost { display: inline-flex; align-items: center; min-height: 44px; }
   :where(:root:not(.embedded)) .top-actions a#settings-link { width: 44px; height: 44px; }
