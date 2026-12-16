@@ -82,4 +82,24 @@ function startServer(factoryPath, { env, cwd }) {
   });
 }
 
-module.exports = { findFactory, cleanEnv, startServer, isExecutableFile };
+// The lines `factory serve` prints when no menu bar icon started: menubar.unavailable (stdout), menubar._await and
+// cli._start_menubar (stderr). The log tail that follows _await's line is indented and never matched.
+const NO_ICON = "No menu bar icon:";
+const MACOS_ONLY = "No menu bar icon: it's for macOS only.";
+const DIDNT_START = "the menu bar icon didn't start";
+
+// The warning to show for serve's output on this platform, or null when there is none (or not on a Mac).
+function iconWarning(output, platform) {
+  if (platform !== "darwin") return null;
+  const lines = String(output || "").split("\n").map((line) => line.replace(/\r$/, ""))
+    .filter((line) => /^\S/.test(line));
+  const noIcon = lines.find((line) => line.startsWith(NO_ICON) && line !== MACOS_ONLY);
+  if (noIcon) return noIcon;
+  const failed = lines.filter((line) => line.startsWith("factory: ") && line.includes(DIDNT_START));
+  const line = failed.find((l) => l.includes(`${DIDNT_START} (`)) || failed[0];
+  if (!line) return null;
+  if (line.startsWith("factory: warning: ")) return line.slice("factory: warning: ".length);
+  return line.slice("factory: ".length);
+}
+
+module.exports = { findFactory, cleanEnv, startServer, iconWarning, isExecutableFile };

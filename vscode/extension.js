@@ -4,7 +4,7 @@
 // It finds the machine's one server (server.lock, then /api/ping) every few seconds and frames its page with
 // ?embed=vscode. It starts a server only when someone presses a button, with `factory serve --background` (or
 // `factory serve --foreground` in a terminal), and never stops one: closing the tab or VS Code leaves the server
-// running.
+// running. When serve's output says no menu bar icon started on a Mac, it shows a warning with the reason.
 // A job chosen on the board opens in one job tab beside it (?embed=vscode&tab=job), reused for the next job.
 // The Software Factory icon in the activity bar shows a view of welcome buttons only; showing it opens the board.
 //
@@ -213,8 +213,11 @@ function activate(context) {
     if (!active) return;
     phase = result.ok ? "idle" : "failed";
     failure = result.ok ? "" : result.output;
-    if (result.ok) await check();
-    else renderAll(false);
+    if (result.ok) {
+      const warning = cli.iconWarning(result.output, process.platform);
+      if (warning !== null) vscode.window.showWarningMessage(warning);
+      await check();
+    } else renderAll(false);
   }
 
   function startInTerminal() {

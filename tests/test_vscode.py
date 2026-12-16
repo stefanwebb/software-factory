@@ -505,6 +505,57 @@ def test_start_button_spawns_with_a_clean_environment_from_the_root(tmp_path, co
         assert "&lt;b&gt;boom&lt;/b&gt;" in last and "<b>boom" not in last
 
 
+# What `factory serve` prints when no menu bar icon started (menubar.unavailable, menubar._await, cli._start_menubar).
+NO_PYOBJC = ("No menu bar icon: PyObjC is missing, so this install is broken; reinstall the factory with: "
+             "uv tool install --reinstall git+https://github.com/stefanwebb/software-factory (in a checkout: uv sync)")
+MACOS_ONLY = "No menu bar icon: it's for macOS only."
+AWAIT_LINE = "factory: the menu bar icon didn't start (it exited with status 3); the end of /h/menubar.log:"
+START_WARNING = ("factory: warning: the server is running, but the menu bar icon didn't start; "
+                 "run `factory serve` again to retry")
+AWAIT_BLOCK = (f"{AWAIT_LINE}\n  Traceback: the menu bar icon didn't start here\n  boom\n{START_WARNING}\n")
+STARTED = ("The factory server is running in the background:\n  http://127.0.0.1:8765\n  log: /h/server.log\n"
+           "Stop it with `factory stop`.\n")
+
+
+@pytest.mark.parametrize("output, platform, expected", [
+    (f"{STARTED}{NO_PYOBJC}\n", "darwin", NO_PYOBJC),
+    (f"{STARTED}{NO_PYOBJC}\r\n", "darwin", NO_PYOBJC),
+    (STARTED + AWAIT_BLOCK, "darwin", AWAIT_LINE.removeprefix("factory: ")),
+    (f"{STARTED}{START_WARNING}\n", "darwin", START_WARNING.removeprefix("factory: warning: ")),
+    (f"{STARTED}{MACOS_ONLY}\n", "darwin", None),
+    (f"{STARTED}{NO_PYOBJC}\n", "linux", None),
+    (STARTED + AWAIT_BLOCK, "linux", None),
+    (f"{STARTED}{START_WARNING}\n", "linux", None),
+    (f"{STARTED}{MACOS_ONLY}\n", "linux", None),
+    (STARTED, "darwin", None),
+    ("", "darwin", None),
+    (f"{STARTED}  factory: the menu bar icon didn't start (from the log)\n", "darwin", None),
+])
+def test_icon_warning(output, platform, expected):
+    assert node_value(f"cli.iconWarning({json.dumps(output)}, {json.dumps(platform)})") == expected
+
+
+@pytest.mark.parametrize("say, platform, code, expected", [
+    (f"echo '{NO_PYOBJC}'", "darwin", 0, [{"message": NO_PYOBJC, "items": []}]),
+    (f"echo '{NO_PYOBJC}'", "linux", 0, []),
+    (f"echo \"{MACOS_ONLY}\"", "darwin", 0, []),
+    (f"echo '{NO_PYOBJC}' >&2", "darwin", 1, []),
+])
+def test_start_warns_when_no_menu_bar_icon_started(tmp_path, say, platform, code, expected):
+    factory = executable(tmp_path / "factory", f"#!/bin/sh\n{say}\nexit {code}\n")
+    out = in_vscode(f"""
+        Object.defineProperty(process, "platform", {{ value: {json.dumps(platform)} }});
+        rec.commands["softwareFactory.openBoard"]();
+        await until(() => panel().webview.html.includes("isn't running"));
+        panel().send({{ command: "start" }});
+        await until(() => !panel().webview.html.includes("Starting") && panel().htmls.some((h) => h.includes("Starting")));
+        done({{ warnings: rec.warnings, html: panel().webview.html }});
+    """, config={"settings": {"softwareFactory.path": str(factory)}})
+    assert out["warnings"] == expected
+    if code:
+        assert "The factory server didn't start" in out["html"]
+
+
 def test_missing_factory_shows_where_it_looked_and_a_chosen_one_is_saved(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
@@ -603,6 +654,14 @@ def test_server_outlives_the_process_that_started_it(real_server, tmp_path):
     # node_value's node process has exited by now
     time.sleep(1)
     assert answers(real_server)
+
+
+def test_start_server_starts_the_menu_bar_icon(real_server, machine_home, tmp_path):
+    out = start(FACTORY)  # spawned as the extension spawns it; run_node's timeout fails the test if it hangs
+    assert out["ok"] is True, out
+    lines = (tmp_path / "menubar.jsonl").read_text().splitlines()
+    assert len(lines) == 1 and json.loads(lines[0]), lines
+    assert node_value(f"cli.iconWarning({json.dumps(out['output'])}, 'darwin')") is None
 
 
 # ---- choosing the repository ----------------------------------------------------------------------------------
