@@ -173,7 +173,7 @@
           "default": 100,
           "minimum": 50,
           "maximum": 200,
-          "description": "The Factory tabs' own zoom, as a percentage. It is independent of the window's zoom: zooming the window, by `window.zoomLevel` or the zoom keys, leaves the Factory tabs' size as it is. A few display changes can't be told from a zoom."
+          "description": "The Factory tabs' own zoom, as a percentage. It is independent of the window's zoom: zooming the window, by `window.zoomLevel` or the zoom keys, leaves the Factory tabs' size as it is. A few window zooms can't be told from a display change and aren't offset; the Factory zoom keys set the size you want."
         }
       }
     },

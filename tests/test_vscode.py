@@ -325,6 +325,8 @@ def test_package_json_and_activation():
     zoom = contributes["configuration"]["properties"]["softwareFactory.zoom"]
     assert (zoom["type"], zoom["default"], zoom["minimum"], zoom["maximum"]) == ("number", 100, 50, 200)
     assert "independent of the window's zoom" in zoom["description"] and "on top of" not in zoom["description"]
+    assert ("A few window zooms can't be told from a display change" in zoom["description"]
+            and "display changes can't be told from a zoom" not in zoom["description"])
     assert (EXT / "LICENSE").read_text() == (ROOT / "LICENSE").read_text()
 
     # the zoom commands, in the palette, and their keys only while a Factory tab is the focused editor
