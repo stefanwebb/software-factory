@@ -40,6 +40,14 @@ changes again, or a new window opens. You can always update by hand with `factor
 hand from the source, as the extension's README describes for development, has no fingerprint, so it never shows
 the notification.
 
+The board's [Settings](/guides/web-ui#settings) (the gear) shows the same thing in a **VS Code extension** section:
+whether the extension is up to date, or that a newer build is available with an **Update extension** button. It works
+even after you dismissed the notification. While it runs the section says so; afterwards it offers **Reload
+Window**, or shows the last line `factory vscode` printed if the update failed, with **Update extension** to try
+again. An update started there shows no notification. Only one update runs at a time in a window: pressing the
+notification's **Update** while one is running does nothing more, and the section follows whichever started it. A
+hand-built extension says there that it was built by hand and is updated with `factory vscode`.
+
 ## Open the board
 
 Run **Factory: Open Board** from the command palette, click **Factory** in the status bar at the bottom of the

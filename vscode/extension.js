@@ -17,7 +17,10 @@
 // went (commentsSent). Nothing goes to the server from here.
 //
 // When the server's copy of the extension is a different build from this one (fingerprint.json, written by
-// `factory vscode`), it offers Update once per server build and window; Update runs `factory vscode`.
+// `factory vscode`), it offers Update once per server build and window; Update runs `factory vscode`. The board's
+// Settings view shows the same state ({ type: "extension", state, detail? }, sent to the board on each render and on
+// each change) and has its own Update extension (updateExtension) and Reload Window (reloadWindow). Both Updates share
+// one run per window; one started from Settings shows no notifications, and counts as that build's offer.
 
 const crypto = require("crypto");
 const fs = require("fs");
@@ -57,6 +60,9 @@ function activate(context) {
   let active = true;
   const own = update.readFingerprint(__dirname); // this build's fingerprint; null for a hand-built extension
   let offered = null; // the server's build already offered in this window
+  // the window's last `factory vscode` run: its phase, the server build it ran against and a failure's last line
+  let run = { phase: "idle", served: null, detail: "" };
+  let lastSent = null; // the JSON of the last extension message sent to the board
   // The tabs' icon: the activity bar's mark (a factory between braces), in the logo's dark blue on light themes, light
   // blue on dark.
   const tabIcon = {
@@ -117,6 +123,7 @@ function activate(context) {
     else html = view.notRunningHtml(repos.readRepos(home()), nonce);
     tab.panel.webview.html = html;
     if (tab === board && jobTab) tellBoard();  // a new page: it needs to hear which job is beside it again
+    if (tab === board) tellExtensionState(true);  // and the extension's state
   }
 
   function renderAll(force) {
@@ -129,6 +136,22 @@ function activate(context) {
     if (!board) return;
     const target = jobTab && jobTab.target;
     board.panel.webview.postMessage({ type: "jobTab", repo: target ? target.repo : null, job: target ? target.job : null });
+  }
+
+  // What the board's Settings view says about this extension (update.pageState), or null.
+  const extensionState = () => update.pageState(own, found && found.running ? found.extension : null, run);
+
+  // Tells the board's page the extension's state, unless there is none or it was the last one sent (`force`: a new
+  // page, which hasn't heard it, or one that may show another state). With none, the next one is always sent.
+  function tellExtensionState(force) {
+    const state = extensionState();
+    if (!state) lastSent = null;
+    if (!board || !state) return;
+    const message = { type: "extension", ...state };
+    const json = JSON.stringify(message);
+    if (!force && json === lastSent) return;
+    lastSent = json;
+    board.panel.webview.postMessage(message);
   }
 
   // ---- the Factory tabs' own zoom ----
@@ -167,20 +190,43 @@ function activate(context) {
       offered = found.extension;
       offerUpdate();
     }
+    tellExtensionState(false);
   }
 
   // ---- updating the extension ----
 
-  // Offers the server's build of the extension once per window (`offered`); Update runs `factory vscode`.
+  // Runs `factory vscode` against the server's current build, telling the board each step, unless a run is already
+  // going (then { started: false }). `source` is who asked: "settings" or "notification". Resolves
+  // { started: true, result } with runUpdate's { ok, output }.
+  async function runExtensionUpdate(source) {
+    if (run.phase === "updating") return { started: false, result: null };
+    const served = found && found.running ? found.extension : null;
+    run = { phase: "updating", served, detail: "" };
+    tellExtensionState(false);
+    let result;
+    try {
+      const factory = findFactory();
+      result = factory.path
+        ? await update.runUpdate(factory.path, { env: cli.cleanEnv(process.env), cwd: "/", timeoutMs: UPDATE_TIMEOUT })
+        : { ok: false, output: "the factory command wasn't found" };
+    } catch (err) {
+      result = { ok: false, output: String(err && err.message) };
+    }
+    run = result.ok ? { phase: "updated", served, detail: "" }
+      : { phase: "failed", served, detail: update.cutDetail(update.lastLine(result.output)) };
+    tellExtensionState(false);
+    return { started: true, result };
+  }
+
+  // Offers the server's build of the extension once per window (`offered`); Update runs `factory vscode`, unless a
+  // run (from Settings) is already going, whose progress Settings shows.
   async function offerUpdate() {
     try {
       const choice = await vscode.window.showInformationMessage(
         "A newer Software Factory extension is available", "Update");
       if (choice !== "Update" || !active) return;
-      const factory = findFactory();
-      const result = factory.path
-        ? await update.runUpdate(factory.path, { env: cli.cleanEnv(process.env), cwd: "/", timeoutMs: UPDATE_TIMEOUT })
-        : { ok: false, output: "the factory command wasn't found" };
+      const { started, result } = await runExtensionUpdate("notification");
+      if (!started) return;
       if (!result.ok) {
         vscode.window.showWarningMessage(`Couldn't update the extension: ${update.lastLine(result.output)}`);
         return;
@@ -543,6 +589,23 @@ function activate(context) {
       if (message.action === "in") zoomIn();
       else if (message.action === "out") zoomOut();
       else if (message.action === "reset") zoomReset();
+      return;
+    }
+    // Settings' Update extension: only while there is a build to install; that build isn't offered again
+    if (message.type === "updateExtension") {
+      const state = extensionState();
+      if (!state || !["available", "failed"].includes(state.state)) {
+        // the page shows "updating" since the click: it hears the real state again, unless that is "updating" too
+        // (with none, the next one is sent whatever it is)
+        if (state && state.state !== "updating") tellExtensionState(true);
+        return;
+      }
+      offered = found.extension;
+      runExtensionUpdate("settings");
+      return;
+    }
+    if (message.type === "reloadWindow") {
+      vscode.commands.executeCommand("workbench.action.reloadWindow");
       return;
     }
     if (message.type === "review") {

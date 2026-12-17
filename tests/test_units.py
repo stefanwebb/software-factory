@@ -1268,6 +1268,40 @@ def test_app_js_accept_comments():
     assert _run_app_js(names, setup) == [True] * len(good) + [False] * (len(bad) + 1)
 
 
+EXTENSION_STATES = ["current", "available", "updating", "updated", "failed", "hand-built"]
+
+
+def test_app_js_accepts_extension_messages():
+    names = ("isColor", "THEME_MAP", "themeTokens", "acceptMessage", "EXTENSION_STATES", "validExtension")
+    good = [*({"state": s} for s in EXTENSION_STATES if s != "failed"),
+            {"state": "failed", "detail": "boom"}, {"state": "failed", "detail": ""}]
+    bad = [{"state": "sideways"}, {"state": "Current"}, {}, {"state": "failed"}, {"state": "failed", "detail": 3},
+           {"state": "failed", "detail": None}, {"state": "current", "detail": "x"}, {"state": "updated", "detail": ""}]
+    messages = [{"type": "extension", **m} for m in good + bad]
+    setup = (f"(() => {{ const parent = {{}}; const at = (data, origin = 'vscode-webview://abc', p = parent) =>"
+             f" acceptMessage({{ origin, data, source: parent }}, p, {{}}) !== null;"
+             f" return [...{json.dumps(messages)}.map((m) => at(m)),"
+             f" at({{ type: 'extension', state: 'current' }}, 'https://x'),"
+             f" at({{ type: 'extension', state: 'current' }}, 'vscode-webview://abc', {{}})]; }})()")
+    assert _run_app_js(names, setup) == [True] * len(good) + [False] * (len(bad) + 2)
+
+
+def test_app_js_extension_section():
+    names = ("EXTENSION_STATES", "MAX_DETAIL", "cutDetail", "extensionSection")
+    cases = [{"state": s} for s in EXTENSION_STATES if s != "failed"]
+    cases += [{"state": "failed", "detail": "factory: code failed: <b>boom</b>"}, {"state": "failed", "detail": "😀" * 600}]
+    out = _run_app_js(names, f"{json.dumps(cases)}.map(extensionSection)")
+    assert out == [
+        {"text": "The VS Code extension is up to date.", "button": None, "busy": False},
+        {"text": "A newer build of the extension is available.", "button": "update", "busy": False},
+        {"text": "Updating the extension…", "button": "update", "busy": True},
+        {"text": "Updated. Reload the window to use the new build.", "button": "reload", "busy": False},
+        {"text": "This extension was built by hand. Update it with factory vscode.", "button": None, "busy": False},
+        {"text": "Couldn't update the extension: factory: code failed: <b>boom</b>", "button": "update", "busy": False},
+        {"text": "Couldn't update the extension: " + "😀" * 500, "button": "update", "busy": False},
+    ]
+
+
 def test_app_js_comment_place():
     cases = [PAGE_COMMENT, {**PAGE_COMMENT, "end_line": 7}, {**PAGE_COMMENT, "side": "old"},
              {**PAGE_COMMENT, "line": 1, "end_line": 2, "side": "old"}]
