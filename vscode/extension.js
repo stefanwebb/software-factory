@@ -5,7 +5,7 @@
 // ?embed=vscode. It starts a server only when someone presses a button, with `factory serve --background` (or
 // `factory serve --foreground` in a terminal), and never stops one: closing the tab or VS Code leaves the server
 // running. When serve's output says no menu bar icon started on a Mac, it shows a warning with the reason.
-// A job chosen on the board opens in one job tab beside it (?embed=vscode&tab=job), reused for the next job.
+// A job chosen on the board opens in one job tab in the board's editor group (?embed=vscode&tab=job), reused for the next job.
 // The Software Factory icon in the activity bar shows a view of welcome buttons only; showing it opens the board.
 //
 // The page's Review changes asks for a job's changes by name only. The extension fetches the job's /changes itself,
@@ -122,7 +122,7 @@ function activate(context) {
     else if (state.name === "notFound") html = view.notFoundHtml(state.looked, nonce);
     else html = view.notRunningHtml(repos.readRepos(home()), nonce);
     tab.panel.webview.html = html;
-    if (tab === board && jobTab) tellBoard();  // a new page: it needs to hear which job is beside it again
+    if (tab === board && jobTab) tellBoard();  // a new page: it needs to hear which job is open in the job tab again
     if (tab === board) tellExtensionState(true);  // and the extension's state
   }
 
@@ -661,12 +661,13 @@ function activate(context) {
 
   const listedNames = () => repos.readRepos(home()).map((r) => r.name);
 
-  // The page's openJob: shows that job in the job tab beside the board, opening the tab or reusing it wherever it is.
+  // The page's openJob: shows that job in the job tab, opening it as a new tab in the board's editor group (the active
+  // group without a board) or reusing it wherever it is.
   function openJob(message) {
     const target = repos.jobTarget(message, listedNames());
     if (!target) return;
     if (!jobTab) {
-      adoptJob(vscode.window.createWebviewPanel(JOB_VIEW_TYPE, target.label, vscode.ViewColumn.Beside, {
+      adoptJob(vscode.window.createWebviewPanel(JOB_VIEW_TYPE, target.label, (board && board.panel.viewColumn) || vscode.ViewColumn.Active, {
         enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [],
       }), target);
       return;

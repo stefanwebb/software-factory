@@ -307,7 +307,7 @@ function boardHtml(src, origin, nonce, factor = 1, windowLevel = 0) {
   return frameHtml(src, origin, nonce, "Factory board", null, factor, windowLevel);
 }
 
-// The job tab beside the board: the same frame on one job's address. `target` is the checked
+// The job tab, in the board's editor group: the same frame on one job's address. `target` is the checked
 // { repo, job, issue, title }, kept as the webview's state so that VS Code can restore the tab after a reload.
 function jobHtml(src, origin, nonce, target, factor = 1, windowLevel = 0) {
   const { repo, job, issue, title } = target;
