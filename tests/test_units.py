@@ -1090,6 +1090,48 @@ def test_embed_mode():
     assert out == [True, True, False, False, False, False, False]
 
 
+def test_app_js_repo_label():
+    cases = [["software-factory", 0, None], ["software-factory", 2, None], ["broken", 0, "boom"], ["repo", 2, "boom"]]
+    out = _run_app_js(("repoLabel",), f"{json.dumps(cases)}.map((c) => repoLabel(...c))")
+    assert out == ["software-factory", "software-factory (2)", "broken (can't load)", "repo (2) (can't load)"]
+
+
+def test_app_js_repo_picker():
+    names = ("RUNNING", "WAITING", "holdsSlot", "stopped", "onHold", "setAside", "bucket", "waitingIn",
+             "repoLabel", "pickerRepo", "repoPicker")
+    repos = {
+        "a": {"path": "/r/a", "error": None, "jobs": {"1": {"stage": "needs-human"}, "2": {"stage": "build"}},
+              "state": {"outside": [{"status": "needs-you"}]}},
+        "b": {"path": "/r/b", "error": "can't read it", "jobs": {}, "state": None},
+    }
+    order = ["b", "a"]
+    cases = [[order, repos, "a", None], [order, repos, None, "a"], [order, repos, None, "gone"],
+             [order, repos, None, None], [order, repos, "gone", ""], [["a"], {"a": repos["a"]}, "a", None],
+             [[], {}, None, "a"]]
+    out = _run_app_js(names, f"{json.dumps(cases)}.map((c) => repoPicker(...c))")
+    shown, remembered, unlisted, nothing, unknown, one, empty = out
+    assert shown == {"options": [{"value": "b", "label": "b (can't load)"}, {"value": "a", "label": "a (2)"}],
+                     "value": "a", "title": "/r/a"}
+    assert remembered["value"] == "a"
+    for picker in (unlisted, nothing, unknown):
+        assert picker["value"] == "b" and picker["title"] == "/r/b\ncan't read it"
+    assert one == {"options": [{"value": "a", "label": "a (2)"}], "value": "a", "title": "/r/a"}
+    assert empty is None
+
+
+def test_app_js_pick_address():
+    import shutil
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    code = 'const S = { repo: "a", front: "graph" };' + _app_js_declarations("FRONT_VIEWS", "here", "frontRest",
+                                                                               "pickAddress")
+    script = code + ('const graph = [pickAddress("b"), pickAddress("my repo"), pickAddress("x/y")];'
+                     'S.front = "board"; console.log(JSON.stringify([...graph, pickAddress("b")]));')
+    out = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    assert out == ["#/r/b/graph", "#/r/my%20repo/graph", "#/r/x%2Fy/graph", "#/r/b"]
+
+
 def test_zoom_key():
     def key(k, ctrl=False, meta=False, alt=False, shift=False):
         return {"key": k, "ctrlKey": ctrl, "metaKey": meta, "altKey": alt, "shiftKey": shift}

@@ -505,7 +505,10 @@ function renderRepos() {
   const selected = S.view === "settings" ? null : S.repo;  // Settings is the machine's: no repository tab is the current page
   let total = 0;
   $("subbar").hidden = !EMBED && !S.order.length;  // embedded, it holds Settings: always shown
-  fill($("repos"), S.order.map((name) => {
+  if (EMBED) {
+    for (const name of S.order) total += waitingIn(S.repos[name]);
+    renderRepoSelect(repoPicker(S.order, S.repos, S.repo, recall("factory.repo")));
+  } else fill($("repos"), S.order.map((name) => {
     const r = S.repos[name];
     const n = waitingIn(r);
     total += n;
@@ -531,6 +534,55 @@ function renderRepos() {
   revealInRow(toggle, toggle.querySelector('[aria-current="page"]'));
   document.title = total ? `(${total}) Software factory` : "Software factory";
   if (navigator.setAppBadge) (total ? navigator.setAppBadge(total) : navigator.clearAppBadge()).catch(() => {});
+}
+
+// Embedded in a VS Code tab, the switcher is one drop-down: a window works in one repository, and a row of tabs
+// would push the view tabs onto a second line.
+function repoLabel(name, n, error) {
+  return `${name}${n ? ` (${n})` : ""}${error ? " (can't load)" : ""}`;
+}
+
+// The repository the drop-down names: the one showing, else (Settings opened directly) the one route() falls back to.
+function pickerRepo(order, repos, shown, last) {
+  if (shown && Object.hasOwn(repos, shown)) return shown;
+  if (last && Object.hasOwn(repos, last)) return last;
+  return order[0] ?? null;
+}
+
+function repoPicker(order, repos, shown, last) {
+  if (!order.length) return null;
+  const value = pickerRepo(order, repos, shown, last);
+  const r = repos[value];
+  return {
+    options: order.map((name) => ({ value: name, label: repoLabel(name, waitingIn(repos[name]), repos[name].error) })),
+    value,
+    title: r.error ? `${r.path}\n${r.error}` : r.path,
+  };
+}
+
+// Where choosing a repository goes: that repository, on the current front view.
+function pickAddress(name) {
+  return here(frontRest(), name);
+}
+
+// One select for the page's life, so a re-render on a hub event neither closes an open list nor resets it.
+let repoSelect = null;
+
+function renderRepoSelect(picker) {
+  if (!picker) {
+    fill($("repos"));
+    return;
+  }
+  repoSelect ??= h("select", { id: "repo-select", "aria-label": "Repository",
+    onchange: () => { location.hash = pickAddress(repoSelect.value); } });
+  const key = JSON.stringify(picker.options);
+  if (repoSelect.dataset.options !== key) {
+    fill(repoSelect, picker.options.map((o) => h("option", { value: o.value }, o.label)));
+    repoSelect.dataset.options = key;
+  }
+  repoSelect.value = picker.value;
+  repoSelect.title = picker.title;
+  if (repoSelect.parentNode !== $("repos")) fill($("repos"), repoSelect);
 }
 
 // Scrolls a sideways-scrolling row just enough that `el` shows in full. Only the row moves, never the page,
