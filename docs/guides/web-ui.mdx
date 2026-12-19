@@ -719,6 +719,9 @@ Embedded, the page differs from the normal one in these ways:
   keeps a tab for each repository. The row is shown even with no repositories, so Settings is always in reach, and
   it wraps onto another line when it runs out of room. The banners (server not answering, tailnet, browser
   warnings) and notices still show.
+- **Auto-refresh** and **Settings** show the page's own tooltip, after a short hover or at once on keyboard focus,
+  because the browser's tooltip doesn't show inside VS Code. There the two buttons carry no `title`; Escape,
+  scrolling or a click hides the tooltip.
 - There is no phone layout, however narrow the tab: controls keep their desktop size.
 - Colours follow the editor's theme once VS Code sends it: backgrounds, borders, text, muted text and the accent
   come from the theme's colours, and the stage and verdict colours keep the page's own, in their light or dark
