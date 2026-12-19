@@ -231,6 +231,63 @@ if (JOB_TAB) document.documentElement.classList.add("job-tab");
 // the job the extension opened this tab on: choosing it again shows it here rather than asking the editor
 const TAB_JOB = JOB_TAB ? jobAddress(location.hash)?.job ?? null : null;
 
+// Inside VS Code's frames the browser's own `title` tooltip doesn't show, so embedded, a control opted in by
+// addTip keeps its label in data-tip (no title, so two tooltips never show) and the page draws the tooltip.
+function labelTip(el, text, embed) {
+  if (embed) {
+    el.removeAttribute("title");
+    el.setAttribute("data-tip", text);
+  } else {
+    el.setAttribute("title", text);
+  }
+}
+
+// Where the tooltip goes: 6px below the anchor and centred on it, above it if it doesn't fit, inside the view.
+function tipPosition(anchor, tip, view) {
+  const gap = 6, margin = 4;
+  let top = anchor.bottom + gap;
+  if (top + tip.height > view.height - margin) top = anchor.top - gap - tip.height;
+  top = Math.max(margin, top);
+  const centred = anchor.left + anchor.width / 2 - tip.width / 2;
+  const left = Math.max(margin, Math.min(centred, view.width - margin - tip.width));
+  return { left, top };
+}
+
+const TIP_DELAY = 500;
+let tipEl = null, tipTimer = null, tipWired = false;
+
+function showTip(el) {
+  hideTip();
+  const text = el.getAttribute("data-tip");
+  if (!text) return;
+  if (!tipEl) tipEl = h("div", { class: "tip", "aria-hidden": "true" });
+  tipEl.textContent = text;
+  tipEl.style.left = tipEl.style.top = "0px";
+  document.body.append(tipEl);
+  const r = el.getBoundingClientRect(), t = tipEl.getBoundingClientRect();
+  const { left, top } = tipPosition(r, { width: t.width, height: t.height }, { width: innerWidth, height: innerHeight });
+  tipEl.style.left = `${left}px`;
+  tipEl.style.top = `${top}px`;
+}
+
+function hideTip() {
+  clearTimeout(tipTimer);
+  tipTimer = null;
+  if (tipEl) tipEl.remove();
+}
+
+// One call opts a control in: its tooltip shows after a short hover, or at once on keyboard focus.
+function addTip(el) {
+  if (!tipWired) {
+    tipWired = true;
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideTip(); });  // the key still does its job
+    window.addEventListener("scroll", hideTip, true);  // any scrolling pane
+  }
+  el.addEventListener("pointerenter", () => { hideTip(); tipTimer = setTimeout(() => showTip(el), TIP_DELAY); });
+  el.addEventListener("focus", () => { if (el.matches(":focus-visible")) showTip(el); });
+  for (const type of ["pointerleave", "blur", "pointerdown", "click"]) el.addEventListener(type, hideTip);
+}
+
 // A colour from the editor's theme, used only as a CSS custom property's value: hex, rgb() or hsl(), nothing else.
 function isColor(v) {
   return typeof v === "string" && v.length <= 64
@@ -844,9 +901,13 @@ function renderAuto() {
   btn.disabled = !auto || btn.classList.contains("busy");
   btn.classList.toggle("on", on);
   btn.setAttribute("aria-pressed", String(on));
-  const label = on ? "Auto-refresh on: click to turn off" : "Auto-refresh off: click to turn on";
+  const label = autoLabel(on);
   btn.setAttribute("aria-label", label);
-  btn.title = label;
+  labelTip(btn, label, EMBED);
+}
+
+function autoLabel(on) {
+  return on ? "Auto-refresh on: click to turn off" : "Auto-refresh off: click to turn on";
 }
 
 // Whether the job is the one open in the editor's job tab, beside this board.
@@ -2986,6 +3047,10 @@ if (EMBED) {
   // no top bar: its base pill, Auto-refresh and Settings join the row of tabs, listeners and all
   $("repos").after($("base-checks"));
   $("subbar").append($("auto-refresh"), $("settings-link"));
+  for (const el of [$("auto-refresh"), $("settings-link")]) {  // drawn tooltips: the browser's don't show in VS Code
+    labelTip(el, el.getAttribute("title"), true);
+    addTip(el);
+  }
   window.addEventListener("message", (e) => {
     const msg = acceptMessage(e, window.parent, window);
     if (!msg) return;

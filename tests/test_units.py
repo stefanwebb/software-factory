@@ -1090,6 +1090,66 @@ def test_embed_mode():
     assert out == [True, True, False, False, False, False, False]
 
 
+AUTO_ON, AUTO_OFF = "Auto-refresh on: click to turn off", "Auto-refresh off: click to turn on"
+SETTINGS_TIP = "Settings: this machine's repositories and server settings"
+
+
+def test_app_js_auto_label():
+    assert _run_app_js(("autoLabel",), "[autoLabel(true), autoLabel(false)]") == [AUTO_ON, AUTO_OFF]
+
+
+def test_app_js_label_tip():
+    stub = ("const stub = (attrs) => ({ attrs, setAttribute(k, v) { this.attrs[k] = String(v); },"
+            " getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },"
+            " removeAttribute(k) { delete this.attrs[k]; } });")
+    expr = ("(() => {" + stub
+            + f"const settings = stub({{ title: {json.dumps(SETTINGS_TIP)} }});"
+              "labelTip(settings, settings.getAttribute('title'), true);"
+            + f"const auto = stub({{ title: {json.dumps(AUTO_OFF)} }});"
+              "labelTip(auto, auto.getAttribute('title'), true);"
+              "labelTip(auto, autoLabel(true), true); labelTip(auto, autoLabel(false), true);"
+              "const plain = stub({}); labelTip(plain, autoLabel(true), false);"
+              "return [settings.attrs, auto.attrs, plain.attrs]; })()")
+    out = _run_app_js(("autoLabel", "labelTip"), expr)
+    assert out == [{"data-tip": SETTINGS_TIP}, {"data-tip": AUTO_OFF}, {"title": AUTO_ON}]
+
+
+def test_app_js_tip_position():
+    view, tip = {"width": 800, "height": 600}, {"width": 100, "height": 20}
+    cases = [
+        {"left": 300, "top": 10, "right": 334, "bottom": 44, "width": 34},  # room below
+        {"left": 300, "top": 560, "right": 334, "bottom": 594, "width": 34},  # no room below: above
+        {"left": 760, "top": 10, "right": 794, "bottom": 44, "width": 34},  # right edge
+        {"left": 0, "top": 10, "right": 34, "bottom": 44, "width": 34},  # left edge
+    ]
+    out = _run_app_js(("tipPosition",),
+                      f"{json.dumps(cases)}.map((a) => tipPosition(a, {json.dumps(tip)}, {json.dumps(view)}))")
+    assert out == [{"left": 267, "top": 50}, {"left": 267, "top": 534}, {"left": 696, "top": 50},
+                   {"left": 4, "top": 50}]
+
+
+def test_app_js_tips_only_embedded():
+    from importlib import resources
+    static = resources.files("software_factory").joinpath("static")
+    js = static.joinpath("app.js").read_text()
+    start = js.index("\nif (EMBED) {\n")
+    embed_block = js[start:js.index("\n}\n", start)]
+    definition = js.index("\nfunction addTip(")
+    calls = [i for i in range(len(js)) if js.startswith("addTip(", i) and not js.startswith("function addTip(", i - 9)]
+    assert calls and all(start < i < start + len(embed_block) for i in calls), "addTip( called outside if (EMBED)"
+    start = js.index("function renderAuto(")
+    body = js[start:js.index("\n}\n", start)]
+    assert "labelTip(btn, label, EMBED)" in body and ".title =" not in body
+    start = js.index("\nfunction labelTip(")
+    tips = js[start:js.index("\nfunction addTip(")]
+    tips += js[definition:js.index("\n}\n", definition)]
+    assert "innerHTML" not in tips and "textContent" in tips
+    html = static.joinpath("index.html").read_text()
+    for id_ in ("settings-link", "auto-refresh"):
+        tag = html[html.index(f'id="{id_}"'):]
+        assert "title=" in tag[:tag.index(">")]
+
+
 def test_zoom_key():
     def key(k, ctrl=False, meta=False, alt=False, shift=False):
         return {"key": k, "ctrlKey": ctrl, "metaKey": meta, "altKey": alt, "shiftKey": shift}

@@ -241,6 +241,12 @@ body[data-view="job"] .view-toggle, body[data-view="blank"] .view-toggle { displ
 .embedded .view-toggle { flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }  /* narrower than its tabs */
 .embedded .subbar #auto-refresh { margin-left: auto; }
 .embedded .subbar #settings-link { margin-left: -8px; }  /* the subbar's 16px gap, halved like .top-actions' */
+/* the page's own tooltip (addTip): the browser's title tooltip doesn't show inside VS Code's frames */
+.embedded .tip {
+  position: fixed; z-index: 20; pointer-events: none; max-width: calc(100vw - 8px); box-sizing: border-box;
+  padding: 3px 7px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel); color: var(--text);
+  font-size: 12px; line-height: 1.4; overflow-wrap: anywhere;
+}
 
 /* a question asked in the page (ask() in app.js), instead of the browser's confirm */
 dialog.ask {
