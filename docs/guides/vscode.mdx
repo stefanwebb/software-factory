@@ -60,7 +60,9 @@ the board and starts the server as the board's own button does. **Factory: Start
 does the same.
 
 When the window's folder is in a repository on the machine's list (`factory repos`), the board opens on that
-repository. The tab's title bar has a button that opens the same board in your browser.
+repository. The drop-down at the start of the board's row switches to another repository for as long as the tab is
+open; reloading the board opens it on the window's repository again. The tab's title bar has a button that opens
+the same board in your browser.
 
 The status bar shows **Factory** while a server is running and **Factory off** while none is. The extension checks
 every 3 seconds: it reads `server.lock` in the machine folder (`~/.software-factory`, or `$FACTORY_HOME`) and asks
@@ -75,9 +77,9 @@ shows just brings it to the front. The board marks the job that is open beside i
 mark goes when you close the job tab.
 
 The job tab shows the job's page without the list of jobs at its side or the link back to the board, and Escape
-doesn't leave the job. Its row of repository and view tabs still works inside it. When the server stops, the job
-tab shows the same screens and buttons as the board, and shows its job again when the server is back. After a
-window reload, both tabs come back, the job tab on the same job.
+doesn't leave the job. Its row, with the repository drop-down and view tabs, still works inside it. When the server
+stops, the job tab shows the same screens and buttons as the board, and shows its job again when the server is back.
+After a window reload, both tabs come back, the job tab on the same job.
 
 The page asks the extension for a job by repository name and job id only. The extension opens a job only for a
 repository on the machine's list and builds the job's address itself, so the page can't make the editor show

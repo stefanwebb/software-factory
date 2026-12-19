@@ -238,6 +238,20 @@ body[data-view="job"] .view-toggle, body[data-view="blank"] .view-toggle { displ
 .embedded .topbar { display: none; }
 .embedded .subbar { flex-wrap: wrap; row-gap: 4px; }
 .embedded .subbar .base-checks { flex: 0 1 auto; }
+.embedded .repos { flex: 0 1 auto; overflow: visible; }  /* one drop-down, not a row of tabs (renderRepoSelect) */
+.embedded #repo-select {
+  height: 34px;
+  max-width: 220px;
+  padding: 0 8px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+}
+.embedded #repo-select:hover, .embedded #repo-select:focus { border-color: var(--accent); }
 .embedded .view-toggle { flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }  /* narrower than its tabs */
 .embedded .subbar #auto-refresh { margin-left: auto; }
 .embedded .subbar #settings-link { margin-left: -8px; }  /* the subbar's 16px gap, halved like .top-actions' */

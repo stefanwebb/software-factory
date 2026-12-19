@@ -1631,6 +1631,20 @@ def test_settings_selects_no_repository_tab():
     assert settings.index('S.view = document.body.dataset.view = "settings"') < settings.index("renderRepos();")
 
 
+def test_embedded_repo_switcher_is_a_select():
+    js = STATIC.joinpath("app.js").read_text()
+    body = js[js.index("function renderRepos("):]
+    body = body[:body.index("\n}\n")]
+    assert "if (EMBED) {" in body
+    assert 'renderRepoSelect(repoPicker(S.order, S.repos, S.repo, recall("factory.repo")))' in body
+    select = js[js.index("function renderRepoSelect("):]
+    select = select[:select.index("\n}\n")]
+    # One long-lived select: re-renders don't close an open list. Repository names are untrusted text.
+    assert "innerHTML" not in select
+    assert 'h("select", { id: "repo-select", "aria-label": "Repository"' in select
+    assert "if (repoSelect.parentNode !== $(\"repos\")) fill($(\"repos\"), repoSelect);" in select
+
+
 def test_page_script_registers_the_worker_and_notifies():
     js = STATIC.joinpath("app.js").read_text()
     assert 'navigator.serviceWorker.register("/sw.js")' in js
