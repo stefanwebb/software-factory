@@ -51,7 +51,7 @@ function boardUrl(serverUrl, name, embed) {
   return serverUrl + (embed ? "?embed=vscode" : "") + (name ? "#/r/" + encodeURIComponent(name) : "");
 }
 
-// A job's tab: the job alone, beside the board.
+// A job's tab: the job alone, in the board's editor group.
 function jobUrl(serverUrl, repo, job) {
   return serverUrl + "?embed=vscode&tab=job#/r/" + encodeURIComponent(repo) + "/job/" + encodeURIComponent(job);
 }

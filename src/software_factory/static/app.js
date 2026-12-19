@@ -221,7 +221,7 @@ function embedMode(search) {
 const EMBED = embedMode(location.search);
 if (EMBED) document.documentElement.classList.add("embedded");
 
-// `?embed=vscode&tab=job`: the extension's job tab beside the board. It shows one job, with no job list beside it
+// `?embed=vscode&tab=job`: the extension's job tab. It shows one job, with no job list beside it
 // and no way back to the board, which has its own tab.
 function jobTabMode(search) {
   return embedMode(search) && new URLSearchParams(search).get("tab") === "job";

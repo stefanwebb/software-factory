@@ -75,9 +75,11 @@ const Uri = {
 };
 function createWebviewPanel(viewType, title, column, options) {
   const onMessage = event(), onDispose = event();
+  let current = column;
   const panel = {
     viewType, title, column, options, iconPath: undefined, reveals: 0, revealedTo: [], htmls: [], posted: [], disposed: false,
-    get viewColumn() { return column; },
+    get viewColumn() { return current; },
+    moveTo(to) { current = to; },  // the user dragging the tab elsewhere, or VS Code not knowing its column (undefined)
     webview: {
       options: {}, current: "",
       get html() { return this.current; },
@@ -1982,7 +1984,7 @@ def test_malformed_comment_messages_are_ignored(machine_home, tmp_path):
     assert relayed == {"sent": [], "toFrame": []}
 
 
-# ---- the job tab beside the board -----------------------------------------------------------------------------
+# ---- the job tab in the board's group -------------------------------------------------------------------------
 
 
 FIX_IT = {"type": "openJob", "repo": "my repo", "job": "012-fix-it", "issue": 12, "title": "Fix it"}
@@ -2014,15 +2016,16 @@ def job_src(url: str, job: str) -> str:
     return f'src="{url}?embed=vscode&amp;tab=job#/r/my%20repo/job/{job}"'
 
 
-def test_open_job_opens_one_tab_beside_the_board(job_server):
+def test_open_job_opens_one_tab_in_the_boards_group(job_server):
     out = in_vscode(OPEN_BOARD + f"""
+        board.moveTo(2);
         board.send({json.dumps(FIX_IT)});
         await until(() => jobPanel() && jobPanel().webview.html.includes("<iframe"));
         const p = jobPanel();
         done({{ panels: rec.panels.length, column: p.column, title: p.title, html: p.webview.html, options: p.options,
                 webviewOptions: p.webview.options, icon: icon(p), posted: jobTabs(board), jobPosted: p.posted }});
     """)
-    assert out["panels"] == 2 and out["column"] == -2  # ViewColumn.Beside
+    assert out["panels"] == 2 and out["column"] == 2  # the board's group, not a split beside it
     assert out["title"] == "#12 Fix it"
     assert job_src(job_server, "012-fix-it") in out["html"] and out["html"].count("<iframe") == 1
     assert f"frame-src {job_server.rstrip('/')};" in policy(out["html"])
@@ -2049,6 +2052,31 @@ def test_another_job_reuses_the_tab(job_server):
     assert out["icon"] == tab_icon() and out["webviewOptions"] == {"enableScripts": True, "localResourceRoots": []}
     assert out["posted"] == [{"type": "jobTab", "repo": "my repo", "job": "012-fix-it"},
                              {"type": "jobTab", "repo": "my repo", "job": "013-other"}]
+
+
+def test_moved_job_tab_is_reused_where_it_is(job_server):
+    out = in_vscode(OPEN_BOARD + f"""
+        board.send({json.dumps(FIX_IT)});
+        await until(() => jobPanel() && jobPanel().webview.html.includes("<iframe"));
+        const p = jobPanel();
+        p.moveTo(3);
+        board.send({json.dumps(OTHER)});
+        await until(() => p.webview.html.includes("013-other"));
+        done({{ panels: rec.panels.length, reveals: p.revealedTo, column: p.viewColumn, title: p.title,
+                html: p.webview.html }});
+    """)
+    assert out["panels"] == 2 and out["reveals"] == [None] and out["column"] == 3
+    assert out["title"] == "#13 Other" and job_src(job_server, "013-other") in out["html"]
+
+
+def test_job_tab_falls_back_to_the_active_group(job_server):
+    out = in_vscode(OPEN_BOARD + f"""
+        board.moveTo(undefined);
+        board.send({json.dumps(FIX_IT)});
+        await until(() => jobPanel() && jobPanel().webview.html.includes("<iframe"));
+        done({{ column: jobPanel().column }});
+    """)
+    assert out["column"] == -1  # ViewColumn.Active
 
 
 def test_same_job_only_reveals(job_server):

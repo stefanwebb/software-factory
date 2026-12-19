@@ -739,7 +739,7 @@ origin starts with `vscode-webview://`; it posts only to the origin of the last 
   `high-contrast-light`, and `colors` (optional) maps VS Code colour ids such as `editor.background` to CSS colours.
   Only hex, `rgb()`/`rgba()` and `hsl()`/`hsla()` colours are used; anything else is left out. Each message
   replaces the last theme whole.
-- **To the page:** `{ type: "jobTab", repo, job }`, the job open in VS Code's job tab beside the board, or both
+- **To the page:** `{ type: "jobTab", repo, job }`, the job open in VS Code's job tab, or both
   `null` when none is. The board marks that job's card and graph node.
 - **From the page:** `{ type: "open", url }`, with an `https:` address on another site, for VS Code to open; and
   `{ type: "review", repo, job, path? }`, to show a job's changes (one file's, with `path`) in the diff editor. It
@@ -749,7 +749,8 @@ origin starts with `vscode-webview://`; it posts only to the origin of the last 
   builds the job's address.
 
 With `tab=job` as well (`?embed=vscode&tab=job#/r/<repo>/job/<id>`), the page is VS Code's job tab: it shows the job
-without the side list of jobs or the link back to the board, and Escape doesn't leave the job.
+without the side list of jobs or the link back to the board, and Escape doesn't leave the job. It shows no row of
+controls above the page (repository drop-down, base-branch checks, view tabs, Auto-refresh, Settings).
 
 The server sends `Content-Security-Policy: frame-ancestors 'self' vscode-webview: vscode-file:`, so only the page
 itself and desktop VS Code can show it in a frame; other websites can't. VS Code running in a browser (vscode.dev,

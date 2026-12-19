@@ -68,16 +68,17 @@ The status bar shows **Factory** while a server is running and **Factory off** w
 every 3 seconds: it reads `server.lock` in the machine folder (`~/.software-factory`, or `$FACTORY_HOME`) and asks
 the address there for `/api/ping`. When a server starts or stops elsewhere, the tab follows within a few seconds.
 
-## Jobs open beside the board
+## Jobs open in a tab next to the board
 
-Choosing a job on the board (a card, a graph node, or a link to a job in any view) opens it in a second tab beside
-the board, titled with the issue's number and title. The board stays where it was. Choosing another job shows it in
-the same job tab, wherever you have moved it, so a window has at most two Factory tabs; choosing the job it already
-shows just brings it to the front. The board marks the job that is open beside it with a dashed outline, and the
-mark goes when you close the job tab.
+Choosing a job on the board (a card, a graph node, or a link to a job in any view) opens it in a new tab in the
+board's editor group, titled with the issue's number and title, without splitting the editor. The board stays open
+as a tab in that group. Choosing another job shows it in the same job tab, wherever you have moved it, so a window
+has at most two Factory tabs; choosing the job it already shows just brings it to the front. The board marks the job
+that is open in the job tab with a dashed outline, and the mark goes when you close the job tab.
 
 The job tab shows the job's page without the list of jobs at its side or the link back to the board, and Escape
-doesn't leave the job. Its row, with the repository drop-down and view tabs, still works inside it. When the server
+doesn't leave the job. It has no row of controls above the page: no repository drop-down, view tabs, Auto-refresh
+or Settings. Use the board tab for those. When the server
 stops, the job tab shows the same screens and buttons as the board, and shows its job again when the server is back.
 After a window reload, both tabs come back, the job tab on the same job.
 
