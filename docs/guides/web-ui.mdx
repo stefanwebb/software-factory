@@ -712,10 +712,13 @@ this way.
 
 Embedded, the page differs from the normal one in these ways:
 
-- There is no top bar: no logo, stats, connection dot, install button or bell. One row holds the repository tabs,
-  the base branch's failing-checks pill, the view tabs, **Auto-refresh** and **Settings** (the gear). The row is
-  shown even with no repositories, so Settings is always in reach, and it wraps onto another line when it runs out
-  of room. The banners (server not answering, tailnet, browser warnings) and notices still show.
+- There is no top bar: no logo, stats, connection dot, install button or bell. One row holds a drop-down of the
+  repositories (with each one's waiting count, and *can't load* for one that can't be loaded, set to the repository
+  showing; on Settings, to the last one shown), the base branch's failing-checks pill, the view tabs,
+  **Auto-refresh** and **Settings** (the gear). Choosing a repository opens it on the same view. The normal page
+  keeps a tab for each repository. The row is shown even with no repositories, so Settings is always in reach, and
+  it wraps onto another line when it runs out of room. The banners (server not answering, tailnet, browser
+  warnings) and notices still show.
 - There is no phone layout, however narrow the tab: controls keep their desktop size.
 - Colours follow the editor's theme once VS Code sends it: backgrounds, borders, text, muted text and the accent
   come from the theme's colours, and the stage and verdict colours keep the page's own, in their light or dark
