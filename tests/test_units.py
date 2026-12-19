@@ -1431,6 +1431,24 @@ def test_app_js_job_tab_mode():
     assert out == [True, True, False, False, False, False, False, False]
 
 
+def test_job_tab_hides_the_subbar():
+    from importlib import resources
+    css = resources.files("software_factory").joinpath("static/app.css").read_text()
+    medias, base, rest = [], [], css
+    while "@media" in rest:
+        before, rest = rest.split("@media", 1)
+        base.append(before)
+        end = rest.index("\n}\n")
+        medias.append("@media" + rest[:end])
+        rest = rest[end:]
+    base = "".join(base) + rest
+    rule = re.search(r"^\.job-tab #subbar \{([^}]*)\}", base, re.M)
+    assert rule and "display: none" in rule.group(1)
+    for selector, body in re.findall(r"([^{}]*)\{([^}]*)\}", base + "".join(m.split("{", 1)[1] for m in medias)):
+        if "subbar" in selector and "display: none" in body:
+            assert ".job-tab" in selector, selector  # the embedded board and the plain page keep the subbar
+
+
 def test_external_url():
     page = "http://127.0.0.1:8765"
     hrefs = ["https://github.com/o/r/issues/1", "http://github.com/o/r", f"{page}/api/x", "/api/x", "job/1",
